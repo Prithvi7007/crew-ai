@@ -1,6 +1,6 @@
 # CREW AI delivery map
 
-Browser checks in the table below are prepared and pending execution; they have not passed locally.
+Hosted verification is available on [foundation PR #1](https://github.com/Prithvi7007/crew-ai/pull/1). The baseline application passed 5 backend tests and 2 real-Chromium flow tests in CI run 47857517896 (source commit 83460e3e9d55eacd5b3c9c34887cb9d96311f420). Model responses in those browser tests are simulated. Use the current PR checks as the source of truth for later commits.
 
 ## Current milestone: M0 — versioned working chat
 
@@ -15,7 +15,7 @@ The recovered MVP is the starting point, not a released product. The GitHub foun
 | Version and revision in UI/API | Yes | API and browser checks | Pending |
 | Retry after Ollama reconnects | Yes | Browser check | Pending |
 | Smallest known model selected initially | Yes; all models stay selectable | Browser check | Pending |
-| GitHub CI | Workflow prepared | Local equivalents first; hosted run pending repository access | Pending |
+| GitHub CI | Yes | Hosted backend, browser, syntax, and package checks passed; see current PR checks | Not a deployment |
 | Release package with commit and SHA-256 | Yes | Package reproducibility and manifest verification | Pending |
 | Rich Markdown/code rendering | Planned | Not implemented | No |
 | Web search with source links | Planned | Not implemented | No |
@@ -36,8 +36,8 @@ The recovered MVP is the starting point, not a released product. The GitHub foun
 ## Verification ledger — 2026-12-07
 
 - Backend behavior: 5 tests passed locally. JavaScript syntax, dependency consistency, and whitespace checks passed.
-- Browser tests: two tests prepared; execution blocked because the workspace's Chromium wrapper has no executable and the Playwright browser download returns HTTP 403. Desktop/mobile visual and interaction verification remain pending.
-- Hosted CI, repository settings, PR, VPS deployment, rollback rehearsal, and real-model chat through CREW AI: pending.
+- Browser behavior: 2 Chromium tests passed on GitHub Actions, covering desktop chat/history/build identity and mobile reconnect/draft preservation. They use a running app with a simulated Ollama server. The local workspace could not install Chromium; hosted CI supplied the browser execution. Human visual review remains a separate check.
+- Private repository and foundation PR #1: created. Hosted CI passed on the baseline application commit. Branch protection is unconfigured. VPS deployment, rollback rehearsal, and real-model chat through CREW AI remain pending.
 - The earlier live VPS diagnostic proved only Ollama model discovery, not a deployed CREW AI chat flow.
 
 ## Sequence after M0
@@ -55,7 +55,7 @@ The recovered app accepts 2K–16K context, exposes 4K/8K/16K in the UI, request
 
 ## Current external prerequisites
 
-- Private repository `Prithvi7007/crew-ai` has been created. Source upload and a foundation PR are in progress. The official ChatGPT Codex Connector is installed with all-repository access following explicit user approval; a source write to CREW AI succeeded.
+- Private repository `Prithvi7007/crew-ai` has been created. The foundation source is uploaded and PR #1 is open. The official ChatGPT Codex Connector is installed with all-repository access following explicit user approval; a source write to CREW AI succeeded.
 - The `crew-ai` repository is not registered in the CREW bridge.
 - The local GitHub CLI has no authenticated session.
 - GitHub browser sign-in is complete. The official connector installation was verified on GitHub, and source API access was verified with the initial project README.

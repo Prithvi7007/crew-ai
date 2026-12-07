@@ -28,7 +28,7 @@ make browser
 
 `make check` exercises API authentication, streaming, history, partial failure, and build identity, then checks client JavaScript syntax. `make browser` installs Chromium and exercises the real running client on desktop and mobile using a simulated Ollama server. These tests do not establish real model quality, hardware performance, or VPS deployment.
 
-The GitHub workflow repeats these checks and packages the checked-out commit. Hosted CI is pending the first foundation PR run.
+The GitHub workflow repeats these checks and packages the checked-out commit. The baseline passed hosted backend and Chromium flow checks. Follow the current checks on [foundation PR #1](https://github.com/Prithvi7007/crew-ai/pull/1) for the latest verification status.
 
 ## Package a release
 
