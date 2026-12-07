@@ -1,0 +1,31 @@
+# Browser access over HTTPS
+
+The existing private service stays at `127.0.0.1:8091`. A new Nginx virtual host will serve `https://ai.cadacrew.fun` with the application's existing single-user login. This publication is prepared, not applied yet.
+
+## Exact DNS change
+
+Add `A ai.cadacrew.fun → 177.7.44.189`, TTL 300, using `overwrite: false`. The domain is active on Hostinger nameservers `aurora.dns-parking.com` and `nebula.dns-parking.com`; the current zone has no `ai` record. Preserve the apex, `www`, `career`, `llm`, `send`, `rsend`, and `resend._domainkey` records. The latest DNS snapshot before preparation is `201322672` (2026-12-02).
+
+The payload passed Hostinger's DNS validation. Apply it only after explicit publication approval and read back the zone afterward.
+
+## VPS publication
+
+```sh
+python3 deploy/publish_https.py --domain ai.cadacrew.fun --expected-ip 177.7.44.189 --revision fbc9db8d7e13eadc23b68769365e82c8429f5ec7
+```
+
+Review and approve the exact prepared root bridge command before running it. The script requires existing working Nginx, Certbot, one production ACME account, and the private app with its root-readable credentials. Missing prerequisites stop publication for inspection; it does not install packages or register new ACME accounts.
+
+Publication creates only `/etc/nginx/sites-available/crew-ai-https`, its enabled symlink, an ACME webroot at `/var/lib/crew-ai-acme`, and a certificate for the new hostname. It checks active configuration for conflicts and refuses existing site/certificate paths. During certificate issuance, HTTP serves only ACME challenges and a 404 for other paths. After issuance, HTTP redirects to HTTPS, and HTTPS proxies the authenticated app. Proxy buffering is disabled for streamed responses; canonical host and HTTPS forwarding preserve origin protection.
+
+The app, its credentials, its database, and the existing Open WebUI route are not changed or restarted. Nginx configuration is tested before each graceful reload. Certbot reuses the existing account and stores the webroot plus a Nginx deploy hook for subsequent renewals; existing renewal scheduling is not modified.
+
+Live checks require a trusted TLS connection, a 401 for unauthenticated API access, matching authenticated build identity, installed-model discovery, a real same-origin streamed answer, and matching saved history. One HTTPS connection-test conversation is added. Host proxies are bypassed so credentials go directly to the intended server. Evidence is written to `/opt/crew-ai/https-report.json`, with no password values.
+
+If publication fails, the script attempts to remove only its new enabled route and matching site file, then tests/reloads Nginx and records whether rollback succeeded. The private app is preserved. New DNS and certificate/ACME artifacts may remain for inspection; the script does not delete certificates or unrelated records.
+
+## Verification scope
+
+Tests cover hostname injection, existing-site protection, HTTP-phase isolation, streaming proxy directives, forwarded HTTPS/origin behavior, credential proxy isolation, scoped route rollback, and real Nginx configuration parsing in CI. They do not prove that DNS or live HTTPS publication has happened.
+
+Primary references: [Certbot webroot and deploy hooks](https://eff-certbot.readthedocs.io/en/stable/using.html), [Nginx proxy buffering and forwarding](https://nginx.org/en/docs/http/ngx_http_proxy_module.html).

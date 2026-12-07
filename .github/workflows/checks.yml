@@ -29,6 +29,10 @@ jobs:
             requirements-dev.txt
       - name: Install tested dependencies
         run: python -m pip install -r requirements-dev.txt
+      - name: Install Nginx configuration validator
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y nginx
       - name: Backend behavior
         run: python -m pytest -q
       - name: JavaScript syntax
