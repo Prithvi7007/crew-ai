@@ -2,6 +2,7 @@ import json
 import io
 from pathlib import Path
 import shutil
+import ssl
 import subprocess
 import threading
 import urllib.error
@@ -146,6 +147,72 @@ def test_healthy_web_access_is_retained_while_desktop_model_is_offline(tmp_path,
     https.activate_route(HOST, 'a' * 40, {}, '/usr/sbin/nginx', '/usr/bin/certbot', 'fixture-account', tmp_path / 'cert')
     assert https.ENABLED.is_symlink()
     assert json.loads(https.REPORT.read_text())['status'] == 'published; inference check pending'
+
+
+def test_reload_readiness_precedes_every_authenticated_public_request(monkeypatch):
+    probes = []
+    authenticated = []
+    monkeypatch.setattr(https.time, 'sleep', lambda seconds: None)
+
+    def responses(base, path, credentials=None, payload=None):
+        if credentials is None:
+            probes.append(path)
+            if len(probes) < 3:
+                raise urllib.error.URLError(ssl.SSLCertVerificationError(1, 'Hostname mismatch while old worker exits'))
+            raise urllib.error.HTTPError(base + path, 401, 'Login required', {}, None)
+        authenticated.append((path, len(probes)))
+        if path == '/api/status':
+            return io.BytesIO(json.dumps({'revision': 'a' * 40}).encode())
+        if path == '/':
+            return io.BytesIO(b'<title>CREW AI</title><form id="form"></form>')
+        raise urllib.error.HTTPError(base + path, 503, 'Model offline', {}, None)
+
+    monkeypatch.setattr(https, 'request', responses)
+    evidence = https.verify_public(HOST, 'a' * 40, {'CREW_AI_USER': 'fixture'})
+    assert evidence['inference_status'] == 'unavailable'
+    assert authenticated and all(count == 3 for path, count in authenticated)
+
+
+def test_reload_readiness_has_a_deadline_without_disabling_tls(monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(https.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(https.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def untrusted(base):
+        raise urllib.error.URLError(ssl.SSLCertVerificationError(1, 'Wrong certificate'))
+
+    monkeypatch.setattr(https, 'require_login', untrusted)
+    with pytest.raises(RuntimeError, match='did not become ready') as caught:
+        https.wait_for_public_route('https://' + HOST, timeout=2)
+    assert isinstance(caught.value.__cause__, urllib.error.URLError)
+    assert clock[0] == 2
+
+
+@pytest.mark.parametrize('certificate_host', [HOST, 'unrelated.example'])
+def test_certificate_recovery_requires_matching_valid_san(tmp_path, certificate_host):
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+                    '-subj', '/CN=' + certificate_host, '-addext', 'subjectAltName=DNS:' + certificate_host,
+                    '-keyout', str(tmp_path / 'privkey.pem'), '-out', str(tmp_path / 'fullchain.pem')],
+                   check=True, capture_output=True)
+    if certificate_host == HOST:
+        https.validate_existing_certificate(HOST, tmp_path)
+    else:
+        with pytest.raises(ValueError, match='hostname'):
+            https.validate_existing_certificate(HOST, tmp_path)
+
+
+def test_recovery_keeps_existing_certificate_and_only_reactivates_new_route(tmp_path, monkeypatch):
+    for name, value in {'AVAILABLE': tmp_path / 'available', 'ENABLED': tmp_path / 'enabled',
+                        'WEBROOT': tmp_path / 'acme', 'REPORT': tmp_path / 'report.json'}.items():
+        monkeypatch.setattr(https, name, value)
+    commands = []
+    monkeypatch.setattr(https, 'run', lambda command, **kwargs: commands.append(command))
+    monkeypatch.setattr(https, 'verify_public', lambda *args: {'inference_status': 'unavailable'})
+    https.activate_route(HOST, 'a' * 40, {}, '/usr/sbin/nginx', '/usr/bin/certbot', 'fixture', tmp_path / 'cert', reuse_certificate=True)
+    assert https.ENABLED.is_symlink()
+    assert 'listen 443 ssl;' in https.AVAILABLE.read_text()
+    assert commands == [['/usr/sbin/nginx', '-t'], ['systemctl', 'reload', 'nginx']]
+    assert json.loads(https.REPORT.read_text())['certificate_reused'] is True
 
 
 @pytest.mark.parametrize('code', [301, 302, 303, 307, 308])

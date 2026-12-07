@@ -129,9 +129,34 @@ def require_login(base):
         raise ValueError('Expected unauthenticated API status 401, received ' + str(status))
 
 
+def wait_for_public_route(base, timeout=45):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            require_login(base)
+            return
+        except (OSError, urllib.error.URLError, ValueError) as error:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError('Trusted HTTPS route did not become ready after reload.') from error
+            time.sleep(min(1, remaining))
+
+
+def validate_existing_certificate(domain, cert_dir):
+    if not all((cert_dir / name).is_file() for name in ('fullchain.pem', 'privkey.pem')):
+        raise FileNotFoundError('Recovery requires the existing certificate and private key.')
+    openssl = shutil.which('openssl')
+    if not openssl:
+        raise RuntimeError('OpenSSL is required to validate the existing certificate.')
+    metadata = run([openssl, 'x509', '-in', str(cert_dir / 'fullchain.pem'), '-noout',
+                    '-ext', 'subjectAltName', '-checkend', '86400'], capture=True).stdout
+    if domain not in re.findall(r'DNS:([^,\s]+)', metadata):
+        raise ValueError('Existing certificate does not cover the approved hostname.')
+
+
 def verify_public(domain, revision, credentials):
     base = 'https://' + domain
-    require_login(base)
+    wait_for_public_route(base)
     with request(base, '/api/status', credentials) as response:
         identity = json.load(response)
     if identity.get('revision') != revision:
@@ -198,7 +223,7 @@ def wait_for_dns(domain, expected_ip):
     raise RuntimeError('DNS has not converged to the approved VPS address.')
 
 
-def activate_route(domain, revision, credentials, nginx, certbot, account, cert_dir):
+def activate_route(domain, revision, credentials, nginx, certbot, account, cert_dir, reuse_certificate=False):
     WEBROOT.mkdir(parents=True, exist_ok=True)
     temporary = http_config(domain, WEBROOT)
     final = https_config(domain, WEBROOT, cert_dir)
@@ -206,23 +231,25 @@ def activate_route(domain, revision, credentials, nginx, certbot, account, cert_
     created = False
     try:
         with AVAILABLE.open('x') as site:
-            site.write(temporary)
+            site.write(final if reuse_certificate else temporary)
         created = True
         AVAILABLE.chmod(0o644)
         ENABLED.symlink_to(AVAILABLE)
         linked = True
         run([nginx, '-t'])
         run(['systemctl', 'reload', 'nginx'])
-        run([certbot, 'certonly', '--config', '/dev/null', '--webroot', '-w', str(WEBROOT),
-             '--cert-name', domain, '-d', domain, '--non-interactive', '--account', account,
-             '--server', 'https://acme-v02.api.letsencrypt.org/directory',
-             '--deploy-hook', shlex.quote(nginx) + ' -t && systemctl reload nginx'])
-        if AVAILABLE.read_text() != temporary:
-            raise RuntimeError('Nginx site changed during certificate issuance; refusing overwrite.')
-        replace_site(final, temporary)
-        run([nginx, '-t'])
-        run(['systemctl', 'reload', 'nginx'])
+        if not reuse_certificate:
+            run([certbot, 'certonly', '--config', '/dev/null', '--webroot', '-w', str(WEBROOT),
+                 '--cert-name', domain, '-d', domain, '--non-interactive', '--account', account,
+                 '--server', 'https://acme-v02.api.letsencrypt.org/directory',
+                 '--deploy-hook', shlex.quote(nginx) + ' -t && systemctl reload nginx'])
+            if AVAILABLE.read_text() != temporary:
+                raise RuntimeError('Nginx site changed during certificate issuance; refusing overwrite.')
+            replace_site(final, temporary)
+            run([nginx, '-t'])
+            run(['systemctl', 'reload', 'nginx'])
         evidence = verify_public(domain, revision, credentials)
+        evidence['certificate_reused'] = reuse_certificate
         evidence['status'] = 'verified' if evidence.get('inference_status') == 'verified' else 'published; inference check pending'
         REPORT.write_text(json.dumps(evidence, indent=2) + '\n')
         print(json.dumps(evidence), flush=True)
@@ -245,7 +272,7 @@ def activate_route(domain, revision, credentials, nginx, certbot, account, cert_
         raise
 
 
-def publish(domain, expected_ip, revision):
+def publish(domain, expected_ip, revision, reuse_certificate=False):
     validate_domain(domain)
     ipaddress.IPv4Address(expected_ip)
     if not re.fullmatch('[0-9a-f]{40}', revision):
@@ -257,7 +284,9 @@ def publish(domain, expected_ip, revision):
         raise RuntimeError('Existing Nginx and Certbot installations are required.')
     config = run([nginx, '-T'], capture=True).stdout
     cert_dir = Path('/etc/letsencrypt/live') / domain
-    reject_existing_site(domain, config, [AVAILABLE, ENABLED, cert_dir])
+    reject_existing_site(domain, config, [AVAILABLE, ENABLED] + ([] if reuse_certificate else [cert_dir]))
+    if reuse_certificate:
+        validate_existing_certificate(domain, cert_dir)
     if str(ENABLED.parent) not in config:
         raise RuntimeError('Nginx does not include the expected sites-enabled directory.')
     accounts = sorted(path.name for path in ACCOUNTS.iterdir() if path.is_dir() and (path / 'regr.json').is_file()) if ACCOUNTS.exists() else []
@@ -274,7 +303,7 @@ def publish(domain, expected_ip, revision):
             raise ValueError('Private app revision mismatch.')
     wait_for_dns(domain, expected_ip)
     os.umask(0o022)
-    activate_route(domain, revision, credentials, nginx, certbot, accounts[0], cert_dir)
+    activate_route(domain, revision, credentials, nginx, certbot, accounts[0], cert_dir, reuse_certificate)
 
 
 if __name__ == '__main__':
@@ -282,5 +311,6 @@ if __name__ == '__main__':
     parser.add_argument('--domain', required=True)
     parser.add_argument('--expected-ip', required=True)
     parser.add_argument('--revision', required=True)
+    parser.add_argument('--reuse-existing-certificate', action='store_true', help='Recover a rolled-back route without requesting another certificate.')
     args = parser.parse_args()
-    publish(args.domain, args.expected_ip, args.revision)
+    publish(args.domain, args.expected_ip, args.revision, args.reuse_existing_certificate)

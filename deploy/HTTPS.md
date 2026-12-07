@@ -22,10 +22,16 @@ The app, its credentials, its database, and the existing Open WebUI route are no
 
 Live web checks require trusted TLS, a 401 for unauthenticated API access, matching authenticated build identity, and workspace HTML. When Ollama is available, additional checks verify installed models, a real same-origin streamed answer, and matching saved history; one HTTPS connection-test conversation is added. An offline or busy model is recorded separately and does not remove healthy website access. Host proxies and all API redirects are rejected so credentials go directly to the intended server and cannot be redirected to another origin or plain HTTP. Site replacement is atomic and refuses unexpected concurrent edits. Evidence is written to `/opt/crew-ai/https-report.json`, with no password values.
 
+Nginx reload returns before new workers necessarily serve the updated route. Verification therefore polls an unauthenticated request for trusted TLS and the expected 401 within a bounded readiness window before sending credentials. TLS validation and redirect rejection remain enabled on every attempt. A persistent wrong certificate or response still fails publication and triggers scoped rollback.
+
 If publication fails, the script attempts to remove only its new enabled route and matching site file, then tests/reloads Nginx and records whether rollback succeeded. The private app is preserved. New DNS and certificate/ACME artifacts may remain for inspection; the script does not delete certificates or unrelated records.
+
+### Recover after certificate issuance
+
+If the new route was rolled back after a certificate was issued, inspect the rollback report, certificate, and active routing first. Add `--reuse-existing-certificate` to the publication command after approving the exact recovery command. Recovery requires the existing certificate/key, an exact matching DNS SAN, and at least one day of remaining certificate validity. It still refuses existing site paths or hostname conflicts, validates the private app and DNS, tests the certificate/key through Nginx, and performs the same live readiness and application checks. It activates only the new route, without another certificate request or DNS change.
 
 ## Verification scope
 
-Tests cover hostname injection, existing-site protection, HTTP-phase isolation, streaming proxy directives, forwarded HTTPS/origin behavior, credential proxy isolation, scoped route rollback, and real Nginx configuration parsing in CI. They do not prove that DNS or live HTTPS publication has happened.
+Tests cover hostname injection, existing-site protection, HTTP-phase isolation, streaming proxy directives, forwarded HTTPS/origin behavior, credential proxy isolation, bounded reload readiness, certificate recovery, scoped route rollback, and real Nginx configuration parsing in CI. They do not prove that DNS or live HTTPS publication has happened.
 
 Primary references: [Certbot webroot and deploy hooks](https://eff-certbot.readthedocs.io/en/stable/using.html), [Nginx proxy buffering and forwarding](https://nginx.org/en/docs/http/ngx_http_proxy_module.html).
