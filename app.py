@@ -1,0 +1,190 @@
+"""Single-user, local-first chat MVP. Bind to loopback behind an HTTPS proxy."""
+import asyncio
+import json
+import os
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent
+VERSION = (ROOT / 'VERSION').read_text().strip()
+RELEASE = json.loads((ROOT / 'release.json').read_text()) if (ROOT / 'release.json').exists() else {}
+REVISION = os.getenv('CREW_AI_REVISION', RELEASE.get('revision', 'development'))
+DB = Path(os.getenv('CREW_AI_DB', str(ROOT / 'data' / 'chat.db')))
+OLLAMA = os.getenv('OLLAMA_URL', 'http://127.0.0.1:11434').rstrip('/')
+USERNAME = os.getenv('CREW_AI_USER', 'crew')
+PASSWORD = os.getenv('CREW_AI_PASSWORD', '')
+ORIGIN = os.getenv('CREW_AI_ORIGIN', '').rstrip('/')
+security = HTTPBasic()
+lock = asyncio.Lock()
+app = FastAPI(title='CREW AI', version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def auth(c: HTTPBasicCredentials = Depends(security)):
+    if not PASSWORD or len(PASSWORD) < 16:
+        raise HTTPException(503, 'Configure CREW_AI_PASSWORD (16+ characters) before starting.')
+    user_ok = secrets.compare_digest(c.username.encode(), USERNAME.encode())
+    pass_ok = secrets.compare_digest(c.password.encode(), PASSWORD.encode())
+    if not (user_ok and pass_ok):
+        raise HTTPException(401, 'Invalid credentials', headers={'WWW-Authenticate': 'Basic'})
+
+
+def db():
+    DB.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    c = sqlite3.connect(DB, timeout=10)
+    c.row_factory = sqlite3.Row
+    c.execute('PRAGMA foreign_keys=ON')
+    c.execute('''CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL, updated REAL NOT NULL)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL, content TEXT NOT NULL)''')
+    return c
+
+
+@app.middleware('http')
+async def safety_headers(request: Request, call_next):
+    if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+        origin = request.headers.get('origin')
+        expected = ORIGIN or str(request.base_url).rstrip('/')
+        if origin and origin != expected:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({'detail': 'Cross-origin write denied'}, status_code=403)
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
+
+@app.get('/', dependencies=[Depends(auth)])
+async def home():
+    return FileResponse(ROOT / 'static' / 'index.html')
+
+
+@app.get('/assets/{name}', dependencies=[Depends(auth)])
+async def asset(name: str):
+    if name not in {'app.js', 'style.css'}:
+        raise HTTPException(404)
+    return FileResponse(ROOT / 'static' / name)
+
+
+async def models():
+    try:
+        async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+            r = await client.get(OLLAMA + '/api/tags')
+            r.raise_for_status()
+            return [{'name': m['name'], 'size': m.get('size')} for m in r.json()['models']]
+    except (httpx.HTTPError, KeyError, ValueError, TypeError):
+        raise HTTPException(503, 'Ollama is unreachable or returned an invalid model list.')
+
+
+@app.get('/api/models', dependencies=[Depends(auth)])
+async def list_models():
+    return await models()
+
+
+@app.get('/api/status', dependencies=[Depends(auth)])
+async def build_status():
+    return {'app': 'CREW AI', 'version': VERSION, 'revision': REVISION}
+
+
+@app.get('/api/conversations', dependencies=[Depends(auth)])
+async def conversations():
+    with closing(db()) as c:
+        return [dict(r) for r in c.execute('SELECT * FROM conversations ORDER BY updated DESC LIMIT 200')]
+
+
+@app.get('/api/conversations/{cid}', dependencies=[Depends(auth)])
+async def get_conversation(cid: str):
+    with closing(db()) as c:
+        row = c.execute('SELECT * FROM conversations WHERE id=?', (cid,)).fetchone()
+        if row is None:
+            raise HTTPException(404, 'Conversation not found')
+        return {**dict(row), 'messages': [dict(r) for r in c.execute('SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id', (cid,))]}
+
+
+class Chat(BaseModel):
+    conversation_id: str | None = None
+    model: str = Field(min_length=1, max_length=150)
+    content: str = Field(min_length=1, max_length=20000)
+    context: int = Field(default=4096, ge=2048, le=16384)
+    think: bool = False
+
+
+@app.post('/api/chat', dependencies=[Depends(auth)])
+async def chat(req: Chat):
+    if not req.content.strip():
+        raise HTTPException(422, 'Empty message')
+    if lock.locked():
+        raise HTTPException(409, 'A model is already generating. Finish that request first.')
+    await lock.acquire()
+    try:
+        if req.model not in {m['name'] for m in await models()}:
+            raise HTTPException(400, 'Model not installed')
+        cid = req.conversation_id or str(uuid4())
+        with closing(db()) as c:
+            if req.conversation_id and not c.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
+                raise HTTPException(404, 'Conversation not found')
+            previous = [dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 40', (cid,))][::-1]
+        # Conservative byte-based guard; Ollama's exact tokenizer/context limits still apply.
+        if sum(len(m['content'].encode()) for m in previous) + len(req.content.encode()) > req.context * 3:
+            raise HTTPException(413, 'Conversation exceeds the MVP context guard. Start a new chat or increase context.')
+    except BaseException:
+        lock.release()
+        raise
+
+    async def stream():
+        started = time.monotonic()
+        first = None
+        chunks = []
+        def event(kind, **payload):
+            return json.dumps({'type': kind, **payload}, ensure_ascii=False) + '\n'
+        try:
+            payload = {'model': req.model, 'messages': previous + [{'role':'user','content':req.content}],
+                       'stream': True, 'think': req.think, 'keep_alive':'5m',
+                       'options': {'num_ctx': req.context, 'num_predict': 2048}}
+            async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=8), trust_env=False) as client:
+                async with client.stream('POST', OLLAMA + '/api/chat', json=payload) as r:
+                    r.raise_for_status()
+                    completed = False
+                    async for line in r.aiter_lines():
+                        if not line:
+                            continue
+                        d = json.loads(line)
+                        if d.get('error'):
+                            raise ValueError('Ollama returned an error')
+                        delta = d.get('message', {}).get('content', '')
+                        if delta:
+                            if first is None:
+                                first = time.monotonic() - started
+                            chunks.append(delta)
+                            yield event('delta', content=delta)
+                        if d.get('done'):
+                            if not chunks:
+                                raise ValueError('No visible output returned')
+                            with closing(db()) as c, c:
+                                c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, req.content.strip()[:65], req.model, time.time()))
+                                c.executemany('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', [(cid,'user',req.content),(cid,'assistant',''.join(chunks))])
+                            duration = d.get('eval_duration', 0)
+                            yield event('done', conversation_id=cid, metrics={'ttft_s': round(first, 3), 'wall_s': round(time.monotonic()-started, 3), 'tokens': d.get('eval_count'), 'tps': round(d.get('eval_count',0)*1e9/duration,2) if duration else None, 'load_s': round(d.get('load_duration',0)/1e9,3), 'done_reason': d.get('done_reason')})
+                            completed = True
+                            break
+                    if not completed:
+                        raise ValueError('Stream ended without completion')
+        except (httpx.HTTPError, ValueError, sqlite3.Error, KeyError, TypeError):
+            yield event('error', message='Generation failed or connection ended. Incomplete turns are not saved.')
+        finally:
+            lock.release()
+    return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering':'no'})
