@@ -1,3 +1,57 @@
 # CREW AI
 
-Private local-model workspace backed by Ollama. The foundation implementation is developed in a feature branch and reviewed through a pull request.
+Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. This is the Git foundation for the recovered MVP. It is not deployed yet.
+
+Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
+
+## Run locally
+
+Use Python 3.12 and Node.js for the JavaScript syntax check.
+
+```sh
+make setup
+export CREW_AI_USER=crew
+export CREW_AI_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+# Store this password securely so you can enter it in the browser.
+export OLLAMA_URL=http://127.0.0.1:11434
+make run
+```
+
+Open http://127.0.0.1:8091 and use HTTP Basic login. Keep the app on loopback and use SSH or HTTPS for remote access. The password must contain at least 16 characters. The sample environment file is a configuration reference; the app does not load it automatically.
+
+## Verify
+
+```sh
+make check
+make browser
+```
+
+`make check` exercises API authentication, streaming, history, partial failure, and build identity, then checks client JavaScript syntax. `make browser` installs Chromium and exercises the real running client on desktop and mobile using a simulated Ollama server. These tests do not establish real model quality, hardware performance, or VPS deployment.
+
+The GitHub workflow repeats these checks and packages the checked-out commit. Hosted CI is pending the first foundation PR run.
+
+## Package a release
+
+Commit the intended changes first, then run:
+
+```sh
+make package
+```
+
+The ZIP includes `release.json` with the version, full Git revision, and per-file digests. Its adjacent `.sha256` verifies the complete ZIP. Packaging reads committed Git content and refuses a dirty tree. Runtime databases, local environments, and generated output are excluded.
+
+The app displays version and revision and exposes the same identity through authenticated `/api/status`. Local source runs show `development` unless `CREW_AI_REVISION` is set. A release ZIP identifies its packaged revision automatically.
+
+Follow [deploy/README.md](deploy/README.md) before deploying. Production credentials, database backups, and deployment permissions stay outside GitHub Actions.
+
+## Current user behavior
+
+- Installed-model discovery and selection; initially select the smallest model with known size.
+- Context selection, optional thinking, visible token streaming, and cancellation.
+- SQLite conversations and per-response first-visible-token time, wall time, token throughput, and load time.
+- Connection retry preserves the current draft; saved history remains available while Ollama is offline.
+- Plain-text rendering safely displays model output. Rich Markdown, research tools, Python execution, and uploaded files remain planned work.
+
+The current worker serializes inference. It requests a 2K output cap, sends the most recent 40 messages, and accepts 2K–16K context with a conservative byte guard. These inherited MVP choices are tracked for measurement and revision in the roadmap. Thinking tokens are not displayed; throughput reported by Ollama can include hidden reasoning tokens. Cancellation close to completion can race with persistence: refresh history to verify the saved state.
+
+Use one worker and disable reverse-proxy buffering for `/api/chat`. Basic authentication supports private single-user testing; multi-user identity is future scope.

@@ -1,0 +1,20 @@
+.PHONY: setup check browser run package
+PYTHON ?= .venv/bin/python
+
+setup:
+	python3 -m venv .venv
+	$(PYTHON) -m pip install -r requirements-dev.txt
+
+check:
+	$(PYTHON) -m pytest -q
+	node --check static/app.js
+
+browser:
+	$(PYTHON) -m playwright install chromium
+	$(PYTHON) -m pytest -q -m browser
+
+run:
+	$(PYTHON) -m uvicorn app:app --host 127.0.0.1 --port 8091 --workers 1
+
+package:
+	$(PYTHON) scripts/package_release.py --output output/releases

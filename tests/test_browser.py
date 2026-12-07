@@ -1,0 +1,142 @@
+"""Real browser coverage. All model responses come from the fixture below."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.browser
+ROOT = Path(__file__).resolve().parents[1]
+ANSWER = 'Hello from the simulated local model 👋'
+
+
+@pytest.fixture
+def running_app(tmp_path):
+    class Ollama(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            data = json.dumps({'models': [{'name': 'large-test-model', 'size': 1000}, {'name': 'small-test-model', 'size': 100}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            events = [{'message': {'content': 'Hello from '}, 'done': False},
+                      {'message': {'content': 'the simulated local model 👋'}, 'done': False},
+                      {'done': True, 'eval_count': 8, 'eval_duration': 1000000000, 'done_reason': 'stop'}]
+            data = [(json.dumps(event, ensure_ascii=False) + '\n').encode() for event in events]
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/x-ndjson')
+            self.send_header('Content-Length', str(sum(map(len, data))))
+            self.end_headers()
+            for chunk in data:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                time.sleep(0.05)
+
+    upstream = ThreadingHTTPServer(('127.0.0.1', 0), Ollama)
+    thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    thread.start()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    env = {**os.environ, 'CREW_AI_PASSWORD': 'browser-test-password-only',
+           'CREW_AI_USER': 'crew', 'CREW_AI_DB': str(tmp_path / 'chat.db'),
+           'CREW_AI_REVISION': 'browser-test', 'CREW_AI_ORIGIN': '',
+           'OLLAMA_URL': f'http://127.0.0.1:{upstream.server_port}'}
+    log = (tmp_path / 'server.log').open('w+')
+    process = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', str(port)], cwd=ROOT, env=env, stdout=log, stderr=log)
+    base = f'http://127.0.0.1:{port}'
+    try:
+        for _ in range(100):
+            if process.poll() is not None:
+                log.seek(0)
+                pytest.fail('App failed to start: ' + log.read())
+            try:
+                urllib.request.urlopen(base, timeout=0.2)
+            except urllib.error.HTTPError as error:
+                if error.code == 401:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.05)
+        else:
+            pytest.fail('App startup timed out')
+        yield base
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        upstream.shutdown()
+        upstream.server_close()
+        log.close()
+
+
+@pytest.fixture
+def browser_page(running_app):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        options = {'headless': True}
+        if os.getenv('CREW_AI_TEST_BROWSER'):
+            options['executable_path'] = os.environ['CREW_AI_TEST_BROWSER']
+        browser = playwright.chromium.launch(**options)
+        context = browser.new_context(http_credentials={'username': 'crew', 'password': 'browser-test-password-only'}, viewport={'width': 1440, 'height': 900})
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        yield page, running_app
+        assert errors == [], errors
+        context.close()
+        browser.close()
+
+
+def test_chat_streams_persists_and_shows_build(browser_page):
+    from playwright.sync_api import expect
+    page, base = browser_page
+    page.goto(base)
+    expect(page.locator('#build')).to_have_text('v0.1.0 · browser-test')
+    expect(page.locator('#send')).to_be_enabled()
+    expect(page.locator('#model')).to_have_value('small-test-model')
+    page.get_by_role('textbox', name='Message', exact=True).fill('Browser connection test')
+    page.locator('#send').click()
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    expect(page.locator('#status')).to_have_text('Saved to history')
+    page.reload()
+    page.locator('#history button').click()
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    expect(page.locator('.turn.user .body')).to_have_text('Browser connection test')
+
+
+def test_reconnect_preserves_draft_and_mobile_fits(browser_page):
+    from playwright.sync_api import expect
+    page, base = browser_page
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.route('**/api/models', lambda route: route.fulfill(status=503, json={'detail': 'Ollama is unreachable.'}))
+    page.goto(base)
+    expect(page.locator('#send')).to_be_disabled()
+    expect(page.locator('#status')).to_have_text('Ollama is unreachable.')
+    page.locator('#prompt').fill('Keep my draft')
+    page.unroute('**/api/models')
+    page.get_by_role('button', name='Retry connection').click()
+    expect(page.locator('#send')).to_be_enabled()
+    expect(page.locator('#prompt')).to_have_value('Keep my draft')
+    expect(page.locator('#build')).to_be_visible()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    page.locator('#send').click()
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    expect(page.locator('#status')).to_have_text('Saved to history')
