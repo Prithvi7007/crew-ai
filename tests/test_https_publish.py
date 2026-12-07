@@ -26,9 +26,11 @@ def test_hostnames_cannot_inject_nginx_config(host):
 
 def test_plain_http_phase_serves_only_acme_and_tls_preserves_streaming():
     temporary = https.http_config(HOST, '/var/lib/crew-ai-acme')
+    assert 'listen 80;' in temporary
     assert 'proxy_pass' not in temporary
     assert 'location / { return 404; }' in temporary
     secure = https.https_config(HOST, '/var/lib/crew-ai-acme', '/etc/letsencrypt/live/' + HOST)
+    assert 'listen 443 ssl;' in secure
     assert 'return 308 https://ai.cadacrew.fun$request_uri;' in secure
     assert 'proxy_pass http://127.0.0.1:8091;' in secure
     assert 'proxy_buffering off;' in secure
@@ -212,6 +214,8 @@ def test_rendered_http_and_https_configs_pass_real_nginx_parser(tmp_path):
                     '-subj', '/CN=' + HOST, '-keyout', str(cert / 'privkey.pem'),
                     '-out', str(cert / 'fullchain.pem')], check=True, capture_output=True)
     for rendered in (https.http_config(HOST, tmp_path / 'acme'), https.https_config(HOST, tmp_path / 'acme', cert)):
+        # Nginx -t opens listeners; use unprivileged fixture ports on CI.
+        rendered = rendered.replace('listen 80;', 'listen 127.0.0.1:18080;').replace('listen 443 ssl;', 'listen 127.0.0.1:18443 ssl;')
         conf = tmp_path / 'nginx.conf'
         conf.write_text(f'pid {tmp_path}/nginx.pid;\nerror_log stderr;\nevents {{}}\nhttp {{\naccess_log off;\nclient_body_temp_path {tmp_path}/body;\nproxy_temp_path {tmp_path}/proxy;\nfastcgi_temp_path {tmp_path}/fastcgi;\nuwsgi_temp_path {tmp_path}/uwsgi;\nscgi_temp_path {tmp_path}/scgi;\n' + rendered + '\n}\n')
         result = subprocess.run([shutil.which('nginx'), '-t', '-e', 'stderr', '-c', str(conf), '-p', str(tmp_path)], capture_output=True, text=True)
