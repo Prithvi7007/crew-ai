@@ -4,15 +4,15 @@ Hosted verification is available on [foundation PR #1](https://github.com/Prithv
 
 ## Current milestone: M0 — versioned working chat
 
-The recovered MVP is the starting point, not a released product. The GitHub foundation adds build identity, connection retry, readable client code, pinned dependencies, CI, browser behavior tests, and deterministic release packaging.
+The recovered MVP has become the first verified private VPS release, v0.1.0 at application commit `fbc9db8`. Human visual review and public HTTPS routing remain pending. The GitHub foundation adds build identity, connection retry, readable client code, pinned dependencies, CI, browser behavior tests, and deterministic release packaging.
 
 | Capability | Implemented | Verification | Live deployment |
 | --- | --- | --- | --- |
-| Single-user authentication | Yes | API tests | Pending |
-| Installed-model discovery and selection | Yes | API tests; browser checks use simulated models | Pending |
-| Visible streaming and inference metrics | Yes | API tests; browser checks use simulated output | Pending |
-| SQLite history and reload | Yes | API and browser checks | Pending |
-| Version and revision in UI/API | Yes | API and browser checks | Pending |
+| Single-user authentication | Yes | API tests | Authenticated live API verified |
+| Installed-model discovery and selection | Yes | API tests; browser checks use simulated models | Live discovery and smallest-model generation verified; UI review pending |
+| Visible streaming and inference metrics | Yes | API tests; browser checks use simulated output | Real Qwen 3.5 9B response and metrics verified |
+| SQLite history and reload | Yes | API and browser checks | Live saved-history API matches streamed answer; live UI review pending |
+| Version and revision in UI/API | Yes | API and browser checks | Running API revision verified; live UI review pending |
 | Retry after Ollama reconnects | Yes | Browser check | Pending |
 | Smallest known model selected initially | Yes; all models stay selectable | Browser check | Pending |
 | GitHub CI | Yes | Hosted backend, browser, syntax, and package checks passed; see current PR checks | Not a deployment |
@@ -37,8 +37,8 @@ The recovered MVP is the starting point, not a released product. The GitHub foun
 
 - Backend behavior: 5 tests passed locally. JavaScript syntax, dependency consistency, and whitespace checks passed.
 - Browser behavior: 2 Chromium tests passed on GitHub Actions, covering desktop chat/history/build identity and mobile reconnect/draft preservation. They use a running app with a simulated Ollama server. The local workspace could not install Chromium; hosted CI supplied the browser execution. Human visual review remains a separate check.
-- Private repository and foundation PR #1: created. Hosted CI passed on the baseline application commit. Branch protection is unconfigured. VPS deployment, rollback rehearsal, and real-model chat through CREW AI remain pending.
-- The earlier live VPS diagnostic proved only Ollama model discovery, not a deployed CREW AI chat flow.
+- Private repository and foundation PR #1: created. Hosted CI passed on the baseline application commit. Branch protection is unconfigured. The first private VPS deployment and real-model streaming/history checks passed; human visual review and future update/previous-release rollback work remain pending.
+- The original VPS diagnostic proved only model discovery. The approved installation subsequently verified authenticated CREW AI build identity, a real Qwen 3.5 9B stream, and matching persisted history. Evidence is in `deploy/evidence/v0.1.0-fbc9db8.json`.
 
 ## Sequence after M0
 
@@ -59,6 +59,6 @@ The recovered app accepts 2K–16K context, exposes 4K/8K/16K in the UI, request
 - The `crew-ai` repository is not registered in the CREW bridge.
 - The local GitHub CLI has no authenticated session.
 - GitHub browser sign-in is complete. The official connector installation was verified on GitHub, and source API access was verified with the initial project README.
-- The last approved VPS diagnostic found Ollama online with five model entries. CREW AI was not installed and port 8091 was unused at that time.
+- The approved first installation now runs CREW AI privately at port 8091 and has verified a real Qwen 3.5 9B response and persisted history. Credentials remain on the VPS; no password is recorded in Git.
 
 Access state can change; check it before making claims or releasing.

@@ -1,6 +1,6 @@
 # Release procedure
 
-Deployment is pending. CI verifies and packages source; it does not connect to the VPS or start a release.
+The first private deployment is verified: version 0.1.0, application revision `fbc9db8d7e13eadc23b68769365e82c8429f5ec7`, service `crew-ai.service`, endpoint `127.0.0.1:8091`. See [deployment evidence](evidence/v0.1.0-fbc9db8.json). CI verifies and packages source; it does not connect to the VPS or start a release.
 
 1. Merge a verified foundation PR, then package that clean Git commit using `make package`.
 2. Verify the package `.sha256` and its `release.json` manifest after transfer. Package extraction must reject absolute paths, traversal, and symlinks.

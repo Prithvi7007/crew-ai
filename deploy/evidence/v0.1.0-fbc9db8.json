@@ -1,0 +1,36 @@
+{
+  "app": "CREW AI",
+  "application_revision": "fbc9db8d7e13eadc23b68769365e82c8429f5ec7",
+  "artifact_sha256": "b96d131e01f5408a03d24bedf956d3a1f207f4e4ec0f287357156d1813e3d416",
+  "command_sha256": "26f74cec6cfe4e993ad66fd31ee0218c6d7b17c266d71fd79c162407aec693aa",
+  "endpoint": "http://127.0.0.1:8091",
+  "finished_epoch": 1796660987,
+  "installer_revision": "3c057ee5c1bc49597c7c293b1ea90dabb9a93c41",
+  "installer_sha256": "440809067add62bdb4b70f84d91322ed0ae116f608d674118687a49a22d0cf7c",
+  "metrics": {
+    "done_reason": "stop",
+    "load_s": 38.005,
+    "tokens": 2,
+    "tps": 93.78,
+    "ttft_s": 38.366,
+    "wall_s": 38.389
+  },
+  "model": "qwen3.5:9b",
+  "package_sha256": "953930360dc48e655daabe469bebcf756793aed5b77ac96901281cba80153395",
+  "pending": [
+    "Human visual review of the live browser UI",
+    "Public HTTPS routing",
+    "Updates and rollback to a previous deployed release"
+  ],
+  "performance_note": "One two-token connection test after a cold model load; not a throughput benchmark.",
+  "service": "crew-ai.service",
+  "status": "verified",
+  "verification_job": "7abaf2a40be7745227e0809ec6bd3530",
+  "verified": [
+    "authenticated build",
+    "live models",
+    "streaming",
+    "saved history"
+  ],
+  "version": "0.1.0"
+}
