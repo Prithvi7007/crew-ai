@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -19,7 +21,13 @@ AVAILABLE = Path('/etc/nginx/sites-available/crew-ai-https')
 ENABLED = Path('/etc/nginx/sites-enabled/crew-ai-https')
 ACCOUNTS = Path('/etc/letsencrypt/accounts/acme-v02.api.letsencrypt.org/directory')
 REPORT = Path('/opt/crew-ai/https-report.json')
-HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+class RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirects())
 
 
 def validate_domain(domain):
@@ -82,6 +90,22 @@ def run(command, capture=False):
     return subprocess.run(command, check=True, text=True, capture_output=capture, timeout=240)
 
 
+def replace_site(contents, expected):
+    candidate = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=AVAILABLE.parent, prefix='.crew-ai-', delete=False) as stream:
+            candidate = Path(stream.name)
+            stream.write(contents)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+        if AVAILABLE.is_symlink() or AVAILABLE.read_text() != expected:
+            raise RuntimeError('Nginx site changed during publication; refusing overwrite.')
+        os.replace(candidate, AVAILABLE)
+    finally:
+        if candidate is not None and candidate.exists():
+            candidate.unlink()
+
+
 def request(base, path, credentials=None, payload=None):
     headers = {}
     if credentials:
@@ -112,28 +136,53 @@ def verify_public(domain, revision, credentials):
         identity = json.load(response)
     if identity.get('revision') != revision:
         raise ValueError('Public route points to an unexpected application revision.')
-    with request(base, '/api/models', credentials) as response:
-        models = json.load(response)
+    with request(base, '/', credentials) as response:
+        homepage = response.read().decode()
+    if 'CREW AI' not in homepage or 'id="form"' not in homepage:
+        raise ValueError('Authenticated workspace HTML is unavailable.')
+    evidence = {'url': base, 'revision': revision, 'inference_status': 'pending',
+                'verified': ['trusted HTTPS', 'login required', 'running build', 'workspace HTML']}
+    try:
+        with request(base, '/api/models', credentials) as response:
+            models = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code != 503:
+            raise
+        error.close()
+        evidence['inference_status'] = 'unavailable'
+        return evidence
+    if not models:
+        evidence['inference_status'] = 'no installed models'
+        return evidence
     model = min(models, key=lambda item: item.get('size') or float('inf'))['name']
     done = None
     chunks = []
-    with request(base, '/api/chat', credentials, {'model': model, 'content': 'HTTPS connection test: reply with exactly READY.', 'context': 4096, 'think': False}) as response:
-        for line in response:
-            event = json.loads(line)
-            if event['type'] == 'error':
-                raise ValueError('Public generation failed: ' + event['message'])
-            if event['type'] == 'delta':
-                chunks.append(event['content'])
-            if event['type'] == 'done':
-                done = event
+    try:
+        with request(base, '/api/chat', credentials, {'model': model, 'content': 'HTTPS connection test: reply with exactly READY.', 'context': 4096, 'think': False}) as response:
+            for line in response:
+                event = json.loads(line)
+                if event['type'] == 'error':
+                    evidence['inference_status'] = 'generation failed'
+                    return evidence
+                if event['type'] == 'delta':
+                    chunks.append(event['content'])
+                if event['type'] == 'done':
+                    done = event
+    except urllib.error.HTTPError as error:
+        if error.code not in {409, 503}:
+            raise
+        evidence['inference_status'] = 'busy' if error.code == 409 else 'unavailable'
+        error.close()
+        return evidence
     if not done or not ''.join(chunks).strip():
         raise ValueError('Public stream did not produce a complete response.')
     with request(base, '/api/conversations/' + done['conversation_id'], credentials) as response:
         conversation = json.load(response)
     if conversation['messages'][-1]['content'] != ''.join(chunks):
         raise ValueError('Public saved history does not match the streamed response.')
-    return {'url': base, 'revision': revision, 'model': model, 'metrics': done['metrics'],
-            'verified': ['trusted HTTPS', 'login required', 'running build', 'same-origin POST', 'streaming', 'saved history']}
+    evidence.update({'model': model, 'metrics': done['metrics'], 'inference_status': 'verified'})
+    evidence['verified'].extend(['same-origin POST', 'streaming', 'saved history'])
+    return evidence
 
 
 def wait_for_dns(domain, expected_ip):
@@ -167,14 +216,14 @@ def activate_route(domain, revision, credentials, nginx, certbot, account, cert_
         run([certbot, 'certonly', '--config', '/dev/null', '--webroot', '-w', str(WEBROOT),
              '--cert-name', domain, '-d', domain, '--non-interactive', '--account', account,
              '--server', 'https://acme-v02.api.letsencrypt.org/directory',
-             '--deploy-hook', 'systemctl reload nginx'])
+             '--deploy-hook', shlex.quote(nginx) + ' -t && systemctl reload nginx'])
         if AVAILABLE.read_text() != temporary:
             raise RuntimeError('Nginx site changed during certificate issuance; refusing overwrite.')
-        AVAILABLE.write_text(final)
+        replace_site(final, temporary)
         run([nginx, '-t'])
         run(['systemctl', 'reload', 'nginx'])
         evidence = verify_public(domain, revision, credentials)
-        evidence['status'] = 'verified'
+        evidence['status'] = 'verified' if evidence.get('inference_status') == 'verified' else 'published; inference check pending'
         REPORT.write_text(json.dumps(evidence, indent=2) + '\n')
         print(json.dumps(evidence), flush=True)
     except BaseException:

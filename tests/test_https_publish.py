@@ -1,8 +1,11 @@
 import json
+import io
 from pathlib import Path
 import shutil
 import subprocess
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -112,6 +115,93 @@ def test_failed_publication_removes_only_its_new_route(tmp_path, monkeypatch):
     assert not https.ENABLED.is_symlink()
     assert json.loads(https.REPORT.read_text())['route_rollback_verified'] is True
     assert all('stop' not in command and 'restart' not in command for command in commands)
+    certbot = next(command for command in commands if command[0] == '/usr/bin/certbot')
+    assert certbot[certbot.index('--deploy-hook') + 1] == '/usr/sbin/nginx -t && systemctl reload nginx'
+
+
+def test_healthy_web_access_is_retained_while_desktop_model_is_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(https, 'require_login', lambda base: None)
+
+    def responses(base, path, credentials=None, payload=None):
+        if path == '/api/status':
+            return io.BytesIO(json.dumps({'revision': 'a' * 40}).encode())
+        if path == '/':
+            return io.BytesIO(b'<title>CREW AI</title><form id="form"></form>')
+        if path == '/api/models':
+            raise urllib.error.HTTPError(base + path, 503, 'Model offline', {}, None)
+        raise AssertionError('Unexpected request: ' + path)
+
+    monkeypatch.setattr(https, 'request', responses)
+    evidence = https.verify_public(HOST, 'a' * 40, {})
+    assert evidence['inference_status'] == 'unavailable'
+    assert 'workspace HTML' in evidence['verified']
+    assert 'streaming' not in evidence['verified']
+    for name, value in {'AVAILABLE': tmp_path / 'available', 'ENABLED': tmp_path / 'enabled',
+                        'WEBROOT': tmp_path / 'acme', 'REPORT': tmp_path / 'report.json'}.items():
+        monkeypatch.setattr(https, name, value)
+    monkeypatch.setattr(https, 'run', lambda command, **kwargs: None)
+    monkeypatch.setattr(https, 'verify_public', lambda *args: evidence)
+    https.activate_route(HOST, 'a' * 40, {}, '/usr/sbin/nginx', '/usr/bin/certbot', 'fixture-account', tmp_path / 'cert')
+    assert https.ENABLED.is_symlink()
+    assert json.loads(https.REPORT.read_text())['status'] == 'published; inference check pending'
+
+
+@pytest.mark.parametrize('code', [301, 302, 303, 307, 308])
+def test_verification_redirects_never_forward_credentials(code):
+    destination_requests = []
+
+    class Destination(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            destination_requests.append(self.headers.get('Authorization'))
+            self.send_response(200)
+            self.end_headers()
+
+    destination = ThreadingHTTPServer(('127.0.0.1', 0), Destination)
+
+    class Redirect(Destination):
+        def do_GET(self):
+            self.send_response(code)
+            self.send_header('Location', f'http://127.0.0.1:{destination.server_port}/api/status')
+            self.end_headers()
+
+    original = ThreadingHTTPServer(('127.0.0.1', 0), Redirect)
+    for server in (original, destination):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            https.request(f'http://127.0.0.1:{original.server_port}', '/api/status',
+                          {'CREW_AI_USER': 'crew', 'CREW_AI_PASSWORD': 'fixture-only'})
+        assert caught.value.code == code
+        caught.value.close()
+        assert destination_requests == []
+    finally:
+        for server in (original, destination):
+            server.shutdown()
+            server.server_close()
+
+
+def test_https_downgrade_and_cross_origin_redirects_are_rejected():
+    handler = https.RejectRedirects()
+    request = urllib.request.Request('https://ai.cadacrew.fun/api/status',
+                                     headers={'Authorization': 'Basic fixture-only'})
+    for target in ('http://ai.cadacrew.fun/api/status', 'http://another.example/api/status', 'https://another.example/api/status'):
+        assert handler.redirect_request(request, None, 302, 'Found', {}, target) is None
+
+
+def test_atomic_site_replacement_preserves_concurrent_changes(tmp_path, monkeypatch):
+    site = tmp_path / 'site'
+    monkeypatch.setattr(https, 'AVAILABLE', site)
+    site.write_text('operator changed this')
+    with pytest.raises(RuntimeError, match='refusing overwrite'):
+        https.replace_site('new content', 'expected previous content')
+    assert site.read_text() == 'operator changed this'
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['site']
+    https.replace_site('new content', 'operator changed this')
+    assert site.read_text() == 'new content'
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['site']
 
 
 @pytest.mark.skipif(not shutil.which('nginx'), reason='Nginx parser installed by hosted CI')
@@ -123,5 +213,6 @@ def test_rendered_http_and_https_configs_pass_real_nginx_parser(tmp_path):
                     '-out', str(cert / 'fullchain.pem')], check=True, capture_output=True)
     for rendered in (https.http_config(HOST, tmp_path / 'acme'), https.https_config(HOST, tmp_path / 'acme', cert)):
         conf = tmp_path / 'nginx.conf'
-        conf.write_text(f'pid {tmp_path}/nginx.pid;\nerror_log stderr;\nevents {{}}\nhttp {{\naccess_log off;\nclient_body_temp_path {tmp_path}/body;\nproxy_temp_path {tmp_path}/proxy;\n' + rendered + '\n}\n')
-        subprocess.run([shutil.which('nginx'), '-t', '-c', str(conf), '-p', str(tmp_path)], check=True, capture_output=True)
+        conf.write_text(f'pid {tmp_path}/nginx.pid;\nerror_log stderr;\nevents {{}}\nhttp {{\naccess_log off;\nclient_body_temp_path {tmp_path}/body;\nproxy_temp_path {tmp_path}/proxy;\nfastcgi_temp_path {tmp_path}/fastcgi;\nuwsgi_temp_path {tmp_path}/uwsgi;\nscgi_temp_path {tmp_path}/scgi;\n' + rendered + '\n}\n')
+        result = subprocess.run([shutil.which('nginx'), '-t', '-e', 'stderr', '-c', str(conf), '-p', str(tmp_path)], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
