@@ -12,4 +12,20 @@ Deployment is pending. CI verifies and packages source; it does not connect to t
 
 Do not paste credentials into PRs, logs, Git, or build artifacts. Keep app and Ollama ports on loopback. Initial private access can use an SSH local port forward; public HTTPS routing is a separate reviewed release step.
 
-The prior ZIP recovery installer belongs to the recovered unversioned MVP. Do not use it to deploy this Git foundation: its checksum and archive layout differ. A reusable installer/update command will be implemented against the actual repository and verified VPS layout after repository access is established.
+## First installation
+
+`deploy/first_install.py` installs a CI-built source package on a new service. It does not update existing installations. Review the exact bridge command separately before execution. The application revision and both archive hashes must come from the successful main-branch GitHub Actions run.
+
+```sh
+python3 deploy/first_install.py --artifact ARTIFACT.zip --outer-sha OUTER_SHA256 --package-sha RELEASE_SHA256 --revision FULL_COMMIT_SHA --validate-only
+```
+
+Without `--validate-only`, the script requires root, verifies that the application paths and systemd service do not already exist, checks port 8091 and Ollama, and installs into `/opt/crew-ai/releases/FULL_COMMIT_SHA`. The `current` symlink points at that immutable source directory; SQLite data is separate under `/opt/crew-ai/data`. The script creates a dedicated service user, a virtual environment, root-readable credentials, and `crew-ai.service` bound to loopback. It performs no DNS, proxy, firewall, Open WebUI, or other application changes.
+
+Verification checks the running revision, installed models, a real streamed answer from the smallest model with known size, and the persisted two-message conversation. One connection-test conversation remains in history. Credentials are generated on the VPS and are not printed. The account username is `crew`; the password is stored in `/etc/crew-ai.env`.
+
+If activation or live verification fails, the script attempts to disable and stop only the newly created CREW AI service, preserves its source/data/credentials, records the failure in `/opt/crew-ai/install-report.json`, and returns an error. It never removes user data or overwrites an existing deployment. A failed installation must be inspected before retrying; this first-install script deliberately refuses existing paths. Updates and rollback to an older running release remain future operational work.
+
+The tests cover both archive digests, manifest/file integrity, revision identity, archive path safety, symlinks, duplicates, existing-path protection, and deactivation after failed verification. They do not establish that a real VPS installation has completed.
+
+The older ZIP recovery installer targets the unversioned MVP and must not be used for this Git-backed release.
