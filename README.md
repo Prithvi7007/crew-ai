@@ -1,6 +1,6 @@
 # CREW AI
 
-Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. This is the Git foundation for the recovered MVP. It is not deployed yet.
+Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. This is the Git foundation for the recovered MVP. Version 0.1.0 (application commit `fbc9db8`) is deployed privately on the VPS and has passed real Ollama streaming/history verification. See [deployment evidence](deploy/evidence/v0.1.0-fbc9db8.json).
 
 Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
 
