@@ -46,7 +46,12 @@ class Tasks:
                 id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
                 fingerprint TEXT NOT NULL, request_json TEXT NOT NULL,
                 state TEXT NOT NULL, response TEXT NOT NULL DEFAULT '',
-                metrics_json TEXT, error TEXT, created REAL NOT NULL, updated REAL NOT NULL)''')
+                metrics_json TEXT, error TEXT, created REAL NOT NULL, updated REAL NOT NULL,
+                submitted_revision TEXT, application_revision TEXT)''')
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(developer_tasks)')}
+            for name in ('submitted_revision', 'application_revision'):
+                if name not in columns:
+                    db.execute('ALTER TABLE developer_tasks ADD COLUMN ' + name + ' TEXT')
             db.execute("UPDATE developer_tasks SET state='interrupted',error='Service restarted during generation',updated=? WHERE state='running'", (time.time(),))
 
     def get(self, task_id):
@@ -61,7 +66,8 @@ class Tasks:
                 'prompt_sha256': hashlib.sha256(request['content'].encode()).hexdigest(),
                 'response': row['response'], 'metrics': json.loads(row['metrics_json']) if row['metrics_json'] else None,
                 'error': row['error'], 'created': row['created'], 'updated': row['updated'],
-                'application_revision': self.b['REVISION'], 'code_applied': False, 'code_executed': False}
+                'submitted_revision': row['submitted_revision'],
+                'application_revision': row['application_revision'], 'code_applied': False, 'code_executed': False}
 
     async def model_info(self, model):
         if model not in {m['name'] for m in await self.b['models']()}:
@@ -100,8 +106,8 @@ class Tasks:
         task_id, now = str(uuid4()), time.time()
         with closing(self.b['db']()) as db, db:
             # Another request with this key can finish metadata lookup concurrently.
-            db.execute("INSERT OR IGNORE INTO developer_tasks(id,request_id,fingerprint,request_json,state,created,updated) VALUES(?,?,?,?,'queued',?,?)",
-                       (task_id, request.request_id, fingerprint, body, now, now))
+            db.execute("INSERT OR IGNORE INTO developer_tasks(id,request_id,fingerprint,request_json,state,created,updated,submitted_revision) VALUES(?,?,?,?,'queued',?,?,?)",
+                       (task_id, request.request_id, fingerprint, body, now, now, self.b['REVISION']))
             row = db.execute('SELECT id,fingerprint FROM developer_tasks WHERE request_id=?', (request.request_id,)).fetchone()
         if row['fingerprint'] != fingerprint:
             raise HTTPException(409, 'request_id already belongs to different task settings.')
@@ -131,7 +137,7 @@ class Tasks:
             info = await self.model_info(request.model)
             if not info['model_context_limit'] or request.context > info['model_context_limit']:
                 raise ValueError('Model context metadata changed before task execution.')
-            self.update(task_id, state='running')
+            self.update(task_id, state='running', application_revision=self.b['REVISION'])
             start, first, flushed = time.monotonic(), None, time.monotonic()
             parts, terminal = [], None
             payload = {'model': request.model, 'messages': [{'role': 'user', 'content': request.content}],
@@ -195,8 +201,9 @@ class Tasks:
             try:
                 await self.inference
             except asyncio.CancelledError:
-                self.update(self.active_id, state='interrupted' if self.stopping else 'cancelled',
-                            error='Service stopped during generation.' if self.stopping else None)
+                if self.get(self.active_id)['state'] == 'running':
+                    self.update(self.active_id, state='interrupted' if self.stopping else 'cancelled',
+                                error='Service stopped during generation.' if self.stopping else None)
                 if self.stopping:
                     raise
             except Exception:

@@ -3,6 +3,7 @@ import json
 import threading
 import time
 from contextlib import closing
+from contextlib import suppress
 
 import httpx
 import pytest
@@ -144,3 +145,54 @@ def test_invalid_context_is_rejected_without_allocating_model_memory(engine):
     assert client.post('/api/dev/model-info', json={'model': 'missing'}).status_code == 400
     with pytest.raises(ValueError):
         TaskRequest(request_id='x', content=' ', context=65536)
+
+
+def test_waiting_job_survives_shutdown_and_runs_after_restart(engine):
+    client, state = engine
+    tasks = a.app.state.developer_tasks
+
+    async def hold_lock():
+        await a.lock.acquire()
+
+    client.portal.call(hold_lock)
+    task_id = client.post('/api/dev/tasks', json=body()).json()['task_id']
+
+    async def restart_worker():
+        for _ in range(100):
+            if tasks.active_id == task_id:
+                break
+            await asyncio.sleep(0.01)
+        assert tasks.active_id == task_id
+        tasks.stopping = True
+        tasks.worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await tasks.worker
+        assert tasks.get(task_id)['state'] == 'queued'
+        tasks.initialize()
+        assert tasks.get(task_id)['state'] == 'queued'
+        tasks.stopping = False
+        tasks.worker = asyncio.create_task(tasks.loop())
+        a.lock.release()
+
+    client.portal.call(restart_worker)
+    state['release'].set()
+    assert wait_for(client, task_id, {'completed', 'failed'})['state'] == 'completed'
+    assert sum(r.url.path == '/api/chat' for r in state['requests']) == 1
+
+
+def test_completed_job_preserves_generation_revision_across_upgrades(engine, monkeypatch):
+    client, state = engine
+    monkeypatch.setattr(a, 'REVISION', 'submitted-revision')
+    # Hold the shared lock so the worker starts only after the simulated upgrade.
+    client.portal.call(a.lock.acquire)
+    task_id = client.post('/api/dev/tasks', json=body()).json()['task_id']
+    monkeypatch.setattr(a, 'REVISION', 'generation-revision')
+    client.portal.call(a.lock.release)
+    state['release'].set()
+    result = wait_for(client, task_id, {'completed', 'failed'})
+    assert result['state'] == 'completed'
+    assert result['submitted_revision'] == 'submitted-revision'
+    assert result['application_revision'] == 'generation-revision'
+    monkeypatch.setattr(a, 'REVISION', 'next-service-revision')
+    a.app.state.developer_tasks.initialize()
+    assert client.get('/api/dev/tasks/' + task_id).json()['application_revision'] == 'generation-revision'
