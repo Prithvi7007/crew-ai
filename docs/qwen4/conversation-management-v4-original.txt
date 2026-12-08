@@ -1,0 +1,68 @@
+```json
+{
+  "summary": "Three targeted fixes: (1) Unicode casefolded literal substring search via SQLite custom function; (2) Code-point–based title validation and initialization in JS + removed HTML maxlength; (3) Separated mutation-failure from refresh-failure handling for rename/delete dialogs.",
+  "edits": [
+    {
+      "path": "app.py",
+      "old": "    c.execute('''CREATE TABLE IF NOT EXISTS messages (\n        id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,\n        role TEXT NOT NULL, content TEXT NOT NULL)''')\n    return c",
+      "new": "    c.execute('''CREATE TABLE IF NOT EXISTS messages (\n        id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,\n        role TEXT NOT NULL, content TEXT NOT NULL)''')\n    import unicodedata\n    c.create_function('contains_ci', 2,\n        lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,\n        deterministic=True)\n    return c"
+    },
+    {
+      "path": "app.py",
+      "old": "            escaped = q.replace('\\\\', '\\\\\\\\').replace('%', '\\\\%').replace('_', '\\\\_')\n            rows = c.execute(\n                '''SELECT DISTINCT c.* FROM conversations c\n                   LEFT JOIN messages m ON m.conversation_id = c.id\n                   WHERE c.title LIKE ? ESCAPE '\\\\' OR m.content LIKE ? ESCAPE '\\\\'\n                   ORDER BY c.updated DESC, c.id ASC LIMIT 200''',\n                ('%' + escaped + '%', '%' + escaped + '%')).fetchall()",
+      "new": "            rows = c.execute(\n                '''SELECT DISTINCT c.* FROM conversations c\n                   LEFT JOIN messages m ON m.conversation_id = c.id\n                   WHERE contains_ci(c.title, ?) OR contains_ci(m.content, ?)\n                   ORDER BY c.updated DESC, c.id ASC LIMIT 200''',\n                (q, q)).fetchall()"
+    },
+    {
+      "path": "app.py",
+      "old": "    if not title or len(title) < 1 or len(title) > 120:\n        raise HTTPException(422, 'Title must be 1\\u2013120 characters')",
+      "new": "    codepoint_len = len(title)\n    if codepoint_len < 1 or codepoint_len > 120:\n        raise HTTPException(422, 'Title must be 1\\u2013120 characters')"
+    },
+    {
+      "path": "app.py",
+      "old": "                                c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, req.content.strip()[:65], req.model, time.time()))",
+      "new": "                                c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, ''.join(list(req.content.strip())[:65]), req.model, time.time()))"
+    },
+    {
+      "path": "static/index.html",
+      "old": "<input id=\"rename-input\" type=\"text\" maxlength=\"120\" required>",
+      "new": "<input id=\"rename-input\" type=\"text\" required>"
+    },
+    {
+      "path": "static/app.js",
+      "old": "function scroll() { $('messages').scrollTop = $('messages').scrollHeight; }",
+      "new": "function scroll() { $('messages').scrollTop = $('messages').scrollHeight; }\nfunction removeSidebarEntry(id) { for (const btn of $('history').children) { if (btn.onclick && btn.onclick.toString().includes(id)) { btn.remove(); break; } } }"
+    },
+    {
+      "path": "static/app.js",
+      "old": "          if (!selectedTitle) selectedTitle = content.slice(0, 65);",
+      "new": "          if (!selectedTitle) selectedTitle = Array.from(content).slice(0, 65).join('');"
+    },
+    {
+      "path": "static/app.js",
+      "old": "$('retry').onclick = connect;",
+      "new": "$('retry').onclick = async () => { await connect(); if (connected) history().catch(error => status(error.message)); };"
+    },
+    {
+      "path": "static/app.js",
+      "old": "  if (title.length < 1 || title.length > 120) {",
+      "new": "  const codePointLen = Array.from(title).length;\n  if (codePointLen < 1 || codePointLen > 120) {"
+    },
+    {
+      "path": "static/app.js",
+      "old": "    $('dlg-rename').close();\n    renamePending = false;\n    $('rename-cancel').disabled = false;\n    await history();\n    status('Conversation renamed');\n  } catch (error) {\n    renamePending = false;\n    $('rename-save').disabled = false;\n    $('rename-cancel').disabled = false;\n    $('rename-error').textContent = error.message;",
+      "new": "    $('dlg-rename').close();\n    renamePending = false;\n    $('rename-cancel').disabled = false;\n    try { await history(); status('Conversation renamed'); }\n    catch (refreshErr) { status('Renamed; history refresh failed.'); }\n  } catch (error) {\n    renamePending = false;\n    $('rename-save').disabled = false;\n    $('rename-cancel').disabled = false;\n    $('rename-error').textContent = error.message;"
+    },
+    {
+      "path": "static/app.js",
+      "old": "    $('dlg-delete').close();\n    deletePending = false;\n    $('delete-cancel').disabled = false;\n    await history();\n    status('Conversation deleted');\n    $('prompt').focus();\n  } catch (error) {\n    deletePending = false;\n    $('delete-confirm').disabled = false;\n    $('delete-cancel').disabled = false;\n    $('delete-error').textContent = error.message;",
+      "new": "    $('dlg-delete').close();\n    deletePending = false;\n    $('delete-cancel').disabled = false;\n    removeSidebarEntry(targetCid);\n    try { await history(); status('Conversation deleted'); }\n    catch (refreshErr) { status('Deleted; history refresh failed.'); }\n    $('prompt').focus();\n  } catch (error) {\n    deletePending = false;\n    $('delete-confirm').disabled = false;\n    $('delete-cancel').disabled = false;\n    $('delete-error').textContent = error.message;"
+    }
+  ],
+  "notes": [
+    "Issue 1 (Unicode search): Registered a deterministic SQLite custom function contains_ci in db() that casefolds both arguments using Python str.casefold(). The conversation query now uses contains_ci(c.title, ?) OR contains_ci(m.content, ?) — no escaping needed; %, _, and backslash are matched as literals by Python string containment. DISTINCT deduplicates, empty-query still takes the unfiltered branch, and the 200-character guard is preserved.",
+    "Issue 2 (Title validation): Removed HTML maxlength from rename input; JS validation uses Array.from(title).length for code-point counting. First-chat selectedTitle uses Array.from(content).slice(0,65).join(''). Backend auto-title uses ''.join(list(...)[:65]). Backend PATCH rename validates len(title) which equals code-point count in Python.",
+    "Issue 3 (Committed mutation + refresh failure): Rename and delete handlers wrap the post-mutation history() call in a separate try/catch. If history fails, visible status says e.g. 'Renamed; history refresh failed.' or 'Deleted; history refresh failed.' without pretending the mutation failed. Delete locally removes the sidebar entry via removeSidebarEntry() so a stale sidebar entry does not mislead. Mutation endpoint failures remain caught inside the dialog error div. Retry connection button now also refreshes history when connected.",
+    "No schema migration, no new dependencies. Only app.py, static/app.js, and static/index.html were edited."
+  ]
+}
+```

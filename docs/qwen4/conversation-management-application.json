@@ -1,0 +1,115 @@
+{
+  "task_id": "3b18e496-8944-487f-9590-d31542e1059b",
+  "unique_exact_replacements": [
+    {
+      "number": 0,
+      "path": "app.py",
+      "old_characters": 223,
+      "new_characters": 787
+    },
+    {
+      "number": 1,
+      "path": "app.py",
+      "old_characters": 103,
+      "new_characters": 1512
+    },
+    {
+      "number": 2,
+      "path": "static/index.html",
+      "old_characters": 70,
+      "new_characters": 180
+    },
+    {
+      "number": 3,
+      "path": "static/index.html",
+      "old_characters": 63,
+      "new_characters": 1093
+    },
+    {
+      "number": 4,
+      "path": "static/app.js",
+      "old_characters": 153,
+      "new_characters": 237
+    },
+    {
+      "number": 5,
+      "path": "static/app.js",
+      "old_characters": 57,
+      "new_characters": 425
+    },
+    {
+      "number": 6,
+      "path": "static/app.js",
+      "old_characters": 416,
+      "new_characters": 799
+    },
+    {
+      "number": 7,
+      "path": "static/app.js",
+      "old_characters": 119,
+      "new_characters": 140
+    },
+    {
+      "number": 8,
+      "path": "static/app.js",
+      "old_characters": 141,
+      "new_characters": 160
+    },
+    {
+      "number": 9,
+      "path": "static/app.js",
+      "old_characters": 71,
+      "new_characters": 98
+    },
+    {
+      "number": 10,
+      "path": "static/app.js",
+      "old_characters": 168,
+      "new_characters": 227
+    },
+    {
+      "number": 11,
+      "path": "static/app.js",
+      "old_characters": 59,
+      "new_characters": 2491
+    },
+    {
+      "number": 12,
+      "path": "static/style.css",
+      "old_characters": 23,
+      "new_characters": 1347
+    },
+    {
+      "number": 13,
+      "path": "static/style.css",
+      "old_characters": 28,
+      "new_characters": 117
+    }
+  ],
+  "format_prefix_removed": "Looking at this task, I need to implement conversation search, rename, and delete end-to-end across all four source files.\n\n",
+  "code_repairs": [],
+  "source_sha256_before": {
+    "static/style.css": "3db952dc24358093a406887d0018e7f7dfc6dd6f02427679fa2562094590854c",
+    "app.py": "bc344f254ecc3736c4a62bb24fa78de23a7dd10b436b20027cc63a56198fdd20",
+    "static/index.html": "72dc200a7577221b42841870f670ccff538b6844fafa4141dbe2ff6cab506090",
+    "static/app.js": "b511bcaeaf0ad5b88b80c3780df4fa2b7349cb3ad3bbd400ed78b12053d15907"
+  },
+  "source_sha256_after": {
+    "static/style.css": "3a451695011cbe6b86eb5b162064c9facf13e378fcd118f64d228051ea801656",
+    "app.py": "a5195a7971d5b22d01e785afb4108f19efc3160672acee850daf3ca564d3b0fa",
+    "static/index.html": "2eebe3212aaa87dd1c021b92540f05fee7333a6b6a425b246601b04e4da92579",
+    "static/app.js": "526dc5c9ef2c4f5c3287c69837741c3df72fe0f2a3e92da23315261ec7e3a86d"
+  },
+  "initial_backend_checks": {
+    "passed": 30,
+    "failed": 3,
+    "browser_deselected": 6,
+    "feature_checks_passed": 11,
+    "feature_checks_failed": 3,
+    "failures": [
+      "Search queries over200 characters were silently truncated, expected422",
+      "Rename returned200 but did not commit SQLite update",
+      "Delete returned204 but did not commit SQLite deletion"
+    ]
+  }
+}

@@ -1,64 +1,40 @@
 # CREW AI delivery map
 
-Hosted verification is available on [foundation PR #1](https://github.com/Prithvi7007/crew-ai/pull/1). The baseline application passed 5 backend tests and 2 real-Chromium flow tests in CI run 47857517896 (source commit 83460e3e9d55eacd5b3c9c34887cb9d96311f420). Model responses in those browser tests are simulated. Use the current PR checks as the source of truth for later commits.
+## Current state —2026-12-08
 
-## Current milestone: M0 — versioned working chat
+The private chat gateway is running at https://ai.cadacrew.fun, version0.1.1, revision f7bfce99e51acf6ad2052e1e7ac3e0e336672a5b. The reviewed gateway update preserved the previous source/environment and backed up SQLite, then verified authenticated local/public status, unauthenticated rejection, developer capabilities and installed-model metadata. This is a deployed runtime subset identified by its pinned source commit; it is not a claim that an unmerged PR has merged.
 
-The recovered MVP is the starting point, not a released product. The GitHub foundation adds build identity, connection retry, readable client code, pinned dependencies, CI, browser behavior tests, and deterministic release packaging.
+| Capability | Implementation and verification | Live state |
+|---|---|---|
+| Authentication, installed models, streaming, history, build identity, reconnect and draft preservation | Existing API checks and real Chromium flows with a simulated inference server | Deployed gateway; real model answers already observed |
+| Persistent Qwen4 development jobs | PR #4: enqueue, poll, cancel, idempotent retries, restart recovery, immutable revisions and observed context metrics;19 backend/updater checks | Deployed at pinned revision above |
+| Real local-model feature development | Local LLM Lab used actual CREW AI files; recorded exact proposals, repair feedback and measured allocation | Four completed jobs each verified65536 allocated context; see evidence |
+| Conversation search/rename/delete | PR #5,v0.2.0: 37 backend checks and16 Chromium cases; review corrections applied, see current PR checks | Feature branch only; not deployed |
+| Immutable source package and digest | CI builds checked-out source with a revision/per-file manifest and ZIP checksum | Packages are evidence, not deployment |
+| Rich Markdown and code rendering | Planned next everyday-chat slice | Not implemented |
+| Web research with source links | Planned research milestone | Not implemented |
+| Isolated Python execution | Planned computation milestone | Not implemented |
+| Upload/retrieval, multi-user access and agent orchestration | Future scope decisions | Not implemented |
 
-| Capability | Implemented | Verification | Live deployment |
-| --- | --- | --- | --- |
-| Single-user authentication | Yes | API tests | Pending |
-| Installed-model discovery and selection | Yes | API tests; browser checks use simulated models | Pending |
-| Visible streaming and inference metrics | Yes | API tests; browser checks use simulated output | Pending |
-| SQLite history and reload | Yes | API and browser checks | Pending |
-| Version and revision in UI/API | Yes | API and browser checks | Pending |
-| Retry after Ollama reconnects | Yes | Browser check | Pending |
-| Smallest known model selected initially | Yes; all models stay selectable | Browser check | Pending |
-| GitHub CI | Yes | Hosted backend, browser, syntax, and package checks passed; see current PR checks | Not a deployment |
-| Release package with commit and SHA-256 | Yes | Package reproducibility and manifest verification | Pending |
-| Rich Markdown/code rendering | Planned | Not implemented | No |
-| Web search with source links | Planned | Not implemented | No |
-| Isolated Python execution | Planned | Not implemented | No |
-| File upload and retrieval | Proposed future scope | Not implemented | No |
-| Multi-user access and agent orchestration | Future decisions | Not implemented | No |
+## Everyday-chat slice acceptance
 
-## Acceptance for M0
+Conversation management must work through authenticated endpoints and the browser: literal case-insensitive title/message search, stable ordering and capped results, persisted rename, cascade delete with named confirmation, safe literal titles, recoverable errors, preserved drafts/query state, and usable desktop/mobile dialogs. The branch currently checks390/412/640/720px widths, slow/out-of-order search responses, pending submissions, Unicode text and post-commit history refresh failures. All validation claims must identify the commit/checks that actually ran. Model completions, mocked inference, human review and deployment remain separate evidence.
 
-1. A dedicated private GitHub repository contains the source and a reviewable foundation PR.
-2. Backend tests, desktop/mobile browser flows, and JavaScript syntax pass on the PR commit.
-3. The release package records the exact version and commit; rebuilding that commit yields the same package digest.
-4. A reviewed release runs on the VPS and visibly identifies that commit.
-5. A real installed model completes a streamed answer, its history survives refresh, and measured inference metrics are displayed.
-6. Tunnel loss is reported clearly; connection retry preserves the user's draft.
-7. The previous running release and SQLite database are available for rollback. Restoring a prior schema requires its compatible database backup.
+Qwen requests and original outputs are in [conversation development evidence](qwen4/conversation-management-evidence.md). Every proposed code replacement is checked for one exact source match. Generated code is never executed by the gateway; reviewed code is applied locally and independently checked. Subsequent manual corrections, if any, must be recorded separately from model edits.
 
-## Verification ledger — 2026-12-07
+## Delivery sequence
 
-- Backend behavior: 5 tests passed locally. JavaScript syntax, dependency consistency, and whitespace checks passed.
-- Browser behavior: 2 Chromium tests passed on GitHub Actions, covering desktop chat/history/build identity and mobile reconnect/draft preservation. They use a running app with a simulated Ollama server. The local workspace could not install Chromium; hosted CI supplied the browser execution. Human visual review remains a separate check.
-- Private repository and foundation PR #1: created. Hosted CI passed on the baseline application commit. Branch protection is unconfigured. VPS deployment, rollback rehearsal, and real-model chat through CREW AI remain pending.
-- The earlier live VPS diagnostic proved only Ollama model discovery, not a deployed CREW AI chat flow.
+1. Merge the reviewed gateway source PR #4 when accepted. The approved runtime is already deployed.
+2. Review the current verification and source of PR #5; keep it stacked on PR #4 until the base is merged, then retarget to main. Do not merge or release it automatically.
+3. Prepare the exact reviewed feature release, preserve the running source/data and use the bridge's root-command approval workflow for a live update. Verify status, authentication, real UI behavior and rollback evidence after release.
+4. Continue with Markdown/code presentation as the next complete everyday-chat slice, followed by attributable research and isolated computation.
 
-## Sequence after M0
+## Measured settings and limits
 
-- **M1: everyday chat.** Agree acceptance for Markdown/code rendering and conversation management, then implement complete flows.
-- **M2: research.** Search returns attributable sources and the UI distinguishes retrieved evidence from model text.
-- **M3: computation.** Python execution happens in an isolated worker with explicit resource boundaries and inspectable results.
-- **Later:** decide file retrieval, agent orchestration, model benchmarking, and multi-user scope from demonstrated needs.
+Browser chat retains its inherited2K–16K context range,2K output budget,40 recent messages, serial inference and conservative byte guard. Developer jobs have independent settings: Qwen4 default65536 context, selectable up to125000, default8192 output tokens. Declared model limits do not prove memory capacity; completed job metrics report observed allocation.125000 has not been established as a successful live allocation. No padded prompts are used.
 
-These are milestones, not claims of completion. Keep planned and implemented features distinct.
+Conversation search validates a200-character normalized query and returns up to200 matches; renamed titles allow1–120 trimmed Unicode characters. These are the current input/display choices for this new feature, documented for later adjustment.
 
-## Inherited MVP behavior to revisit
+## Access and release notes
 
-The recovered app accepts 2K–16K context, exposes 4K/8K/16K in the UI, requests at most 2K generated tokens, serializes inference per app worker, sends the most recent 40 messages, and uses a conservative byte-based context guard. These are existing MVP choices; they are not the final product specification. Measure the actual model, hardware, and latency before revising them.
-
-## Current external prerequisites
-
-- Private repository `Prithvi7007/crew-ai` has been created. The foundation source is uploaded and PR #1 is open. The official ChatGPT Codex Connector is installed with all-repository access following explicit user approval; a source write to CREW AI succeeded.
-- The `crew-ai` repository is not registered in the CREW bridge.
-- The local GitHub CLI has no authenticated session.
-- GitHub browser sign-in is complete. The official connector installation was verified on GitHub, and source API access was verified with the initial project README.
-- The last approved VPS diagnostic found Ollama online with five model entries. CREW AI was not installed and port 8091 was unused at that time.
-
-Access state can change; check it before making claims or releasing.
+Source writes and CI use the GitHub connector. The local GitHub CLI is unauthenticated; the crew-ai alias is not registered in the CREW source bridge. The bridge's separate exact-command broker performed the approved root update. Existing Open WebUI, Nginx, DNS and desktop Ollama settings were preserved. Credentials, chat databases and private environment backups remain on the host and outside source control.

@@ -1,6 +1,6 @@
 # CREW AI
 
-Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. This is the Git foundation for the recovered MVP. It is not deployed yet.
+Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed; this branch adds conversation management for the next reviewed release.
 
 Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
 
@@ -26,9 +26,9 @@ make check
 make browser
 ```
 
-`make check` exercises API authentication, streaming, history, partial failure, and build identity, then checks client JavaScript syntax. `make browser` installs Chromium and exercises the real running client on desktop and mobile using a simulated Ollama server. These tests do not establish real model quality, hardware performance, or VPS deployment.
+`make check` exercises API authentication, streaming, history, partial failure, and build identity, then checks client JavaScript syntax and deterministic history-request races. `make browser` installs Chromium and exercises the real running client on desktop and mobile using a simulated Ollama server. These tests do not establish real model quality, hardware performance, or VPS deployment.
 
-The GitHub workflow repeats these checks and packages the checked-out commit. The baseline passed hosted backend and Chromium flow checks. Follow the current checks on [foundation PR #1](https://github.com/Prithvi7007/crew-ai/pull/1) for the latest verification status.
+The GitHub workflow repeats these checks and packages the checked-out commit. The baseline passed hosted backend and Chromium flow checks. Follow the current pull request checks for verification of each proposed revision.
 
 ## Package a release
 
@@ -48,10 +48,15 @@ Follow [deploy/README.md](deploy/README.md) before deploying. Production credent
 
 - Installed-model discovery and selection; initially select the smallest model with known size.
 - Context selection, optional thinking, visible token streaming, and cancellation.
+- Search saved titles and message text, rename a conversation, or delete it with named confirmation. Search remains active across chat and history updates.
 - SQLite conversations and per-response first-visible-token time, wall time, token throughput, and load time.
 - Connection retry preserves the current draft; saved history remains available while Ollama is offline.
 - Plain-text rendering safely displays model output. Rich Markdown, research tools, Python execution, and uploaded files remain planned work.
 
-The current worker serializes inference. It requests a 2K output cap, sends the most recent 40 messages, and accepts 2K–16K context with a conservative byte guard. These inherited MVP choices are tracked for measurement and revision in the roadmap. Thinking tokens are not displayed; throughput reported by Ollama can include hidden reasoning tokens. Cancellation close to completion can race with persistence: refresh history to verify the saved state.
+The browser chat worker serializes inference. It requests a 2K output cap, sends the most recent 40 messages, and accepts 2K–16K context with a conservative byte guard. These inherited MVP choices are tracked for measurement and revision in the roadmap. Thinking tokens are not displayed; throughput reported by Ollama can include hidden reasoning tokens. Cancellation close to completion can race with persistence: refresh history to verify the saved state.
 
 Use one worker and disable reverse-proxy buffering for `/api/chat`. Basic authentication supports private single-user testing; multi-user identity is future scope.
+
+## Local-model development
+
+The private Local LLM Lab plugin uses persistent developer jobs on Qwen4 at65,536 context by default, with requests supported up to125,000. It polls rather than holding a plugin call open during generation. [Development workflow](docs/qwen4-development.md) covers cancellation, model limits and measured allocation. [Conversation development evidence](docs/qwen4/conversation-management-evidence.md) records the real Qwen-authored feature, original proposals, repairs and independent checks. These developer jobs have separate output/context settings from browser chat.
