@@ -188,3 +188,8 @@ async def chat(req: Chat):
         finally:
             lock.release()
     return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering':'no'})
+
+
+# The developer gateway reuses authentication, SQLite, and the inference lock.
+import developer_gateway
+developer_gateway.install(app, globals())
