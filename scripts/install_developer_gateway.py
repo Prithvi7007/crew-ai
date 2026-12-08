@@ -27,6 +27,8 @@ class RejectRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def install(payload):
+    if not __debug__:
+        raise RuntimeError('Run this reviewed installer without Python optimization.')
     root = Path('/opt/crew-ai')
     current = root / 'current'
     old = root / 'releases' / payload['base_revision']
@@ -89,6 +91,7 @@ def install(payload):
             source.backup(target)
         stage = 'stage'
         new.mkdir(mode=0o755)
+        new.chmod(0o755)
         files = {name: (old / name).read_bytes() for name in payload['base_files']}
         files['app.py'] += b'\n\n# The developer gateway reuses authentication, SQLite, and the inference lock.\nimport developer_gateway\ndeveloper_gateway.install(app, globals())\n'
         files['VERSION'] = b'0.1.1\n'
@@ -97,6 +100,7 @@ def install(payload):
         for name, data in files.items():
             destination = new / name
             destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            destination.parent.chmod(0o755)
             destination.write_bytes(data)
             destination.chmod(0o644)
         (new / '.venv').symlink_to(old / '.venv', target_is_directory=True)
