@@ -8,6 +8,7 @@ setup:
 check:
 	$(PYTHON) -m pytest -q
 	node --check static/app.js
+	node --test tests/test_history_races.mjs
 
 browser:
 	$(PYTHON) -m playwright install chromium

@@ -47,9 +47,17 @@ function turn(role, text = '') {
   return { element, body };
 }
 async function history() {
+  clearTimeout(searchTimer);
+  currentQuery = $('history-search').value.trim();
   const seq = ++searchSeq;
   const q = currentQuery;
-  const items = await (await api('/api/conversations' + (q ? '?q=' + encodeURIComponent(q) : ''))).json();
+  let items;
+  try {
+    items = await (await api('/api/conversations' + (q ? '?q=' + encodeURIComponent(q) : ''))).json();
+  } catch (error) {
+    if (seq !== searchSeq) return;
+    throw error;
+  }
   if (seq !== searchSeq) return;
   $('history').replaceChildren();
   if (!items.length && q) {
@@ -219,6 +227,7 @@ $('prompt').addEventListener('keydown', event => {
 let searchTimer;
 $('history-search').addEventListener('input', () => {
   clearTimeout(searchTimer);
+  ++searchSeq;
   searchTimer = setTimeout(() => {
     currentQuery = $('history-search').value.trim();
     history().catch(error => status(error.message));
@@ -227,6 +236,7 @@ $('history-search').addEventListener('input', () => {
 
 $('btn-rename').onclick = () => {
   if (busy || !cid) return;
+  $('dlg-rename').dataset.conversationId = cid;
   $('rename-input').value = selectedTitle;
   $('rename-error').textContent = '';
   $('rename-save').disabled = false;
@@ -247,7 +257,7 @@ $('dlg-rename').querySelector('form').onsubmit = async (e) => {
     $('rename-error').textContent = 'Title must be 1\u2013120 characters';
     return;
   }
-  const targetCid = cid;
+  const targetCid = $('dlg-rename').dataset.conversationId;
   renamePending = true;
   $('rename-save').disabled = true;
   $('rename-cancel').disabled = true;
@@ -282,6 +292,7 @@ $('dlg-rename').querySelector('form').onsubmit = async (e) => {
 
 $('btn-delete').onclick = () => {
   if (busy || !cid) return;
+  $('dlg-delete').dataset.conversationId = cid;
   const titleText = selectedTitle;
   const para = $('dlg-delete').querySelector('p');
   para.textContent = '';
@@ -298,7 +309,7 @@ $('delete-cancel').onclick = () => {
 $('dlg-delete').querySelector('form').onsubmit = async (e) => {
   e.preventDefault();
   if (deletePending) return;
-  const targetCid = cid;
+  const targetCid = $('dlg-delete').dataset.conversationId;
   deletePending = true;
   $('delete-confirm').disabled = true;
   $('delete-cancel').disabled = true;

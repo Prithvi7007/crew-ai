@@ -32,3 +32,9 @@ Current local validation:37 backend checks pass, client JavaScript syntax passes
 ## What this shows
 
 Qwen helped implement a complete product slice across the server and browser with usable exact edits and about20–21 output tokens/s on this setup. It required targeted feedback and human finishing; important persistence and UI errors survived initial generations. Continue using it as a supervised implementation assistant with independent API/browser checks and review. These four jobs do not establish reliability across other tasks or hardware.
+
+## Verification after retargeting to main
+
+PR #4 merged as a8fcf40c221a4555db1d47042dcbbc22839239c5. Deleting its old branch closed the stacked PR #5; it was restored, reopened, retargeted to main and the temporary branch removed. Reopened CI run48073651666 passed backend checks but failed one browser scenario: a background search error overwrote a committed rename message. This later failure supersedes the earlier all-green result as a release signal until the fix is validated.
+
+The race was reduced to four deterministic failing client-event tests. Incremental fixes proved debounce cancellation and stale-error suppression separately. Two further red tests showed a late conversation load could change a dialog's target before submission; that target is now captured on opening. Six client race regressions supplement the37 backend checks and16 Chromium cases. The existing failing browser assertion was not weakened. Follow PR #5's latest run for the corrected commit.
