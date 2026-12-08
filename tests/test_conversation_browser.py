@@ -239,3 +239,98 @@ def test_filtered_selection_is_named_and_pending_delete_cannot_dismiss(browser_p
     pending[0].continue_()
     expect(dialog).not_to_be_visible()
     expect(page.locator('.welcome')).to_be_visible()
+
+
+@pytest.mark.parametrize('raw_title', ['😀' * 120, ' ' * 120 + 'x' * 120 + ' ' * 120])
+def test_rename_ui_counts_trimmed_unicode_characters(browser_page, raw_title):
+    from playwright.sync_api import expect
+    page, base = browser_page
+    cid = seed(page, base, 'Rename unicode')
+    ready(page, base)
+    page.get_by_role('button', name='Rename unicode', exact=True).click()
+    action(page, 'Rename').click()
+    dialog = active_dialog(page)
+    title_input(dialog).fill(raw_title)
+    dialog.get_by_role('button', name='Save', exact=True).click()
+    expect(dialog).not_to_be_visible()
+    expected = raw_title.strip()
+    expect(page.locator('#conv-title')).to_have_text(expected)
+    assert page.request.get(base + '/api/conversations/' + cid).json()['title'] == expected
+
+
+@pytest.mark.parametrize('mutation', ['rename', 'delete'])
+def test_committed_mutation_reports_refresh_failure_and_can_retry(browser_page, mutation):
+    from playwright.sync_api import expect
+    page, base = browser_page
+    cid = seed(page, base, 'Refresh recovery')
+    ready(page, base)
+    search = page.get_by_label('Search conversations', exact=True)
+    search.fill('Refresh')
+    page.get_by_role('button', name='Refresh recovery', exact=True).click()
+    page.locator('#prompt').fill('Keep this draft after recovery')
+    failure = {'armed': False}
+
+    def history_response(route):
+        if failure['armed']:
+            route.fulfill(status=503, json={'detail': 'History offline'})
+        else:
+            route.continue_()
+
+    method = 'PATCH' if mutation == 'rename' else 'DELETE'
+
+    def mutation_response(route):
+        if route.request.method != method:
+            route.continue_()
+            return
+        response = route.fetch()
+        assert response.ok
+        failure['armed'] = True
+        route.fulfill(response=response)
+
+    page.route(re.compile(r'/api/conversations(?:\?.*)?$'), history_response)
+    page.route('**/api/conversations/' + cid, mutation_response)
+    action(page, 'Rename' if mutation == 'rename' else 'Delete').click()
+    dialog = active_dialog(page)
+    if mutation == 'rename':
+        title_input(dialog).fill('Refresh renamed')
+    dialog.get_by_role('button', name='Save' if mutation == 'rename' else 'Delete', exact=True).click()
+    expect(dialog).not_to_be_visible()
+    expect(page.get_by_role('status')).to_contain_text(re.compile('renamed|deleted', re.I))
+    expect(page.get_by_role('status')).to_contain_text('History offline')
+    expect(search).to_have_value('Refresh')
+    expect(page.locator('#prompt')).to_have_value('Keep this draft after recovery')
+    result = page.request.get(base + '/api/conversations/' + cid)
+    if mutation == 'rename':
+        assert result.json()['title'] == 'Refresh renamed'
+        expect(page.get_by_role('button', name='Refresh renamed', exact=True)).to_be_visible()
+    else:
+        assert result.status == 404
+        expect(page.get_by_role('button', name='Refresh recovery', exact=True)).to_have_count(0)
+    failure['armed'] = False
+    retry = page.get_by_role('button', name=re.compile('retry history', re.I))
+    if not retry.count():
+        retry = page.get_by_role('button', name='Retry connection', exact=True)
+    with page.expect_response(lambda response: urlparse(response.url).path == '/api/conversations' and response.status == 200):
+        retry.click()
+    expect(page.locator('#history button')).to_have_count(1 if mutation == 'rename' else 0)
+    expect(page.locator('#prompt')).to_have_value('Keep this draft after recovery')
+    expect(search).to_have_value('Refresh')
+
+
+def test_new_chat_title_uses_sent_unicode_message_and_preserves_new_draft(browser_page):
+    from playwright.sync_api import expect
+    page, base = browser_page
+    ready(page, base)
+    pending = []
+    page.route('**/api/chat', lambda route: pending.append((route, route.fetch())))
+    content = '😀' * 70 + ' original message'
+    page.locator('#prompt').fill(content)
+    with page.expect_request(lambda request: request.method == 'POST' and urlparse(request.url).path == '/api/chat'):
+        page.locator('#send').click()
+    wait_held(page, pending)
+    page.locator('#prompt').fill('A different unsent draft')
+    route, response = pending[0]
+    route.fulfill(response=response)
+    expect(page.locator('#status')).to_have_text('Saved to history')
+    expect(page.locator('#conv-title')).to_have_text(content[:65])
+    expect(page.locator('#prompt')).to_have_value('A different unsent draft')

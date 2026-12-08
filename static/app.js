@@ -27,6 +27,10 @@ function updateToolbar() {
   $('btn-delete').disabled = dis;
 }
 function scroll() { $('messages').scrollTop = $('messages').scrollHeight; }
+function sidebarEntry(id) {
+  return [...$('history').querySelectorAll('button')].find(button => button.dataset.conversationId === id);
+}
+function removeSidebarEntry(id) { sidebarEntry(id)?.remove(); }
 
 function turn(role, text = '') {
   const element = document.createElement('article');
@@ -56,6 +60,7 @@ async function history() {
   }
   for (const item of items) {
     const button = document.createElement('button');
+    button.dataset.conversationId = item.id;
     button.textContent = item.title;
     button.title = item.title;
     button.className = item.id === cid ? 'active' : '';
@@ -125,7 +130,10 @@ async function connect() {
     $('retry').disabled = busy;
   }
 }
-$('retry').onclick = connect;
+$('retry').onclick = async () => {
+  await connect();
+  try { await history(); } catch (error) { status(error.message); }
+};
 function setBusy(value) {
   busy = value;
   $('send').disabled = value || !connected;
@@ -175,7 +183,7 @@ $('form').onsubmit = async event => {
         if (item.type === 'done') {
           completed = true;
           cid = item.conversation_id;
-          if (!selectedTitle) selectedTitle = content.slice(0, 65);
+          if (!selectedTitle) selectedTitle = Array.from(content).slice(0, 65).join('');
           updateToolbar();
           const m = item.metrics;
           const label = document.createElement('div');
@@ -234,7 +242,8 @@ $('dlg-rename').querySelector('form').onsubmit = async (e) => {
   e.preventDefault();
   if (renamePending) return;
   const title = $('rename-input').value.trim();
-  if (title.length < 1 || title.length > 120) {
+  const codePointLen = Array.from(title).length;
+  if (codePointLen < 1 || codePointLen > 120) {
     $('rename-error').textContent = 'Title must be 1\u2013120 characters';
     return;
   }
@@ -248,6 +257,11 @@ $('dlg-rename').querySelector('form').onsubmit = async (e) => {
       method: 'PATCH', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({title})
     })).json();
+    const entry = sidebarEntry(targetCid);
+    if (entry) {
+      entry.textContent = conv.title;
+      entry.title = conv.title;
+    }
     if (cid === targetCid) {
       selectedTitle = conv.title;
       $('conv-title').textContent = conv.title;
@@ -256,8 +270,8 @@ $('dlg-rename').querySelector('form').onsubmit = async (e) => {
     $('dlg-rename').close();
     renamePending = false;
     $('rename-cancel').disabled = false;
-    await history();
-    status('Conversation renamed');
+    try { await history(); status('Conversation renamed'); }
+    catch (refreshErr) { status('Conversation renamed; history refresh failed: ' + refreshErr.message + '. Use Retry connection to refresh history.'); }
   } catch (error) {
     renamePending = false;
     $('rename-save').disabled = false;
@@ -300,8 +314,9 @@ $('dlg-delete').querySelector('form').onsubmit = async (e) => {
     $('dlg-delete').close();
     deletePending = false;
     $('delete-cancel').disabled = false;
-    await history();
-    status('Conversation deleted');
+    removeSidebarEntry(targetCid);
+    try { await history(); status('Conversation deleted'); }
+    catch (refreshErr) { status('Conversation deleted; history refresh failed: ' + refreshErr.message + '. Use Retry connection to refresh history.'); }
     $('prompt').focus();
   } catch (error) {
     deletePending = false;

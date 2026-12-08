@@ -91,6 +91,24 @@ def test_trim_precedes_rename_length_validation(conversations_client):
     assert client.get('/api/conversations/a').json()['title'] == title
 
 
+def test_unicode_casefold_search_matches_titles_and_messages(conversations_client):
+    client = conversations_client
+    with closing(a.db()) as db, db:
+        db.execute('UPDATE conversations SET title=? WHERE id=?', ('CAFÉ', 'a'))
+        db.execute('UPDATE messages SET content=? WHERE conversation_id=?', ('Straße ÄPFEL', 'b'))
+    assert [r['id'] for r in client.get('/api/conversations', params={'q': 'café'}).json()] == ['a']
+    assert [r['id'] for r in client.get('/api/conversations', params={'q': 'STRASSE äpfel'}).json()] == ['b']
+
+
+def test_rename_validates_unicode_code_points(conversations_client):
+    client = conversations_client
+    title = '😀' * 120
+    result = client.patch('/api/conversations/a', json={'title': title})
+    assert result.status_code == 200
+    assert result.json()['title'] == title
+    assert client.get('/api/conversations/a').json()['title'] == title
+
+
 @pytest.mark.parametrize('title', ['', '   ', 'a' * 121])
 def test_invalid_rename_does_not_change_saved_chat(conversations_client, title):
     client = conversations_client

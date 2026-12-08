@@ -48,6 +48,9 @@ def db():
     c.execute('''CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         role TEXT NOT NULL, content TEXT NOT NULL)''')
+    c.create_function('contains_ci', 2,
+        lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,
+        deterministic=True)
     return c
 
 
@@ -107,13 +110,12 @@ async def conversations(q: str = ''):
         raise HTTPException(422, 'Search query exceeds 200 characters')
     with closing(db()) as c:
         if q:
-            escaped = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
             rows = c.execute(
                 '''SELECT DISTINCT c.* FROM conversations c
                    LEFT JOIN messages m ON m.conversation_id = c.id
-                   WHERE c.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\'
+                   WHERE contains_ci(c.title, ?) OR contains_ci(m.content, ?)
                    ORDER BY c.updated DESC, c.id ASC LIMIT 200''',
-                ('%' + escaped + '%', '%' + escaped + '%')).fetchall()
+                (q, q)).fetchall()
         else:
             rows = c.execute('SELECT * FROM conversations ORDER BY updated DESC, id ASC LIMIT 200').fetchall()
         return [dict(r) for r in rows]
@@ -212,7 +214,8 @@ async def rename_conversation(cid: str, req: RenameBody):
     if lock.locked():
         raise HTTPException(409, 'A model is already generating. Finish that request first.')
     title = req.title.strip()
-    if not title or len(title) < 1 or len(title) > 120:
+    codepoint_len = len(title)
+    if codepoint_len < 1 or codepoint_len > 120:
         raise HTTPException(422, 'Title must be 1\u2013120 characters')
     conn = db()
     try:

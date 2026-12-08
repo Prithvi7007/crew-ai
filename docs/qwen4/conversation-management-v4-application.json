@@ -1,0 +1,86 @@
+{
+  "task_id": "1c704f28-47cf-42d8-be31-636ca3561a24",
+  "unique_exact_replacements": [
+    {
+      "number": 0,
+      "path": "app.py",
+      "old_characters": 232,
+      "new_characters": 417
+    },
+    {
+      "number": 1,
+      "path": "app.py",
+      "old_characters": 465,
+      "new_characters": 337
+    },
+    {
+      "number": 2,
+      "path": "app.py",
+      "old_characters": 127,
+      "new_characters": 151
+    },
+    {
+      "number": 3,
+      "path": "app.py",
+      "old_characters": 220,
+      "new_characters": 235
+    },
+    {
+      "number": 4,
+      "path": "static/index.html",
+      "old_characters": 62,
+      "new_characters": 46
+    },
+    {
+      "number": 5,
+      "path": "static/app.js",
+      "old_characters": 75,
+      "new_characters": 237
+    },
+    {
+      "number": 6,
+      "path": "static/app.js",
+      "old_characters": 67,
+      "new_characters": 88
+    },
+    {
+      "number": 7,
+      "path": "static/app.js",
+      "old_characters": 29,
+      "new_characters": 118
+    },
+    {
+      "number": 8,
+      "path": "static/app.js",
+      "old_characters": 47,
+      "new_characters": 96
+    },
+    {
+      "number": 9,
+      "path": "static/app.js",
+      "old_characters": 331,
+      "new_characters": 406
+    },
+    {
+      "number": 10,
+      "path": "static/app.js",
+      "old_characters": 359,
+      "new_characters": 469
+    }
+  ],
+  "format_prefix_removed": "```json\n",
+  "format_suffix_removed": "\n```",
+  "code_repairs": [],
+  "source_sha256_before": {
+    "static/index.html": "2eebe3212aaa87dd1c021b92540f05fee7333a6b6a425b246601b04e4da92579",
+    "static/style.css": "17894fe9ae99872b3e6c71b4e541c32cf7e9bd69284c12bf4aa19b009fd8d05b",
+    "static/app.js": "af205c099ceddf7b6871fd341af9c92950ae72c64661dd839061cb8263b77996",
+    "app.py": "87147157422de2af984080a3e061f865d36309eb34d559f84f2dc8ea28a8bf96"
+  },
+  "source_sha256_after": {
+    "static/index.html": "f21e1cc7a9ca210bd965bfedb3577a0b0388b5bb0c7e2b683328d0861d6afe9b",
+    "static/style.css": "17894fe9ae99872b3e6c71b4e541c32cf7e9bd69284c12bf4aa19b009fd8d05b",
+    "static/app.js": "dabc3f417ced9e0ea4370721dce591408a4222ffca64a923e5f6a910380c913b",
+    "app.py": "7fd2402dab12d84a6ecbe2072db90279c7d65497ef3c76cba0efa085a9446040"
+  }
+}
