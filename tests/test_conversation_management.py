@@ -20,7 +20,7 @@ def conversations_client(tmp_path, monkeypatch):
             for identifier, title, updated, message in [
                 ('a', 'Marketing plan', 10, 'Need better retention'),
                 ('b', 'Python build', 20, 'Discuss MARKETING mix models'),
-                ('c', '100% coverage', 30, 'Literal_under_score'),
+                ('c', '100% coverage', 30, 'Literal_under_score path\\docs'),
                 ('d', 'Ordinary chat', 30, 'Nothing else'),
             ]:
                 db.execute('INSERT INTO conversations VALUES (?,?,?,?)', (identifier, title, 'qwen4:latest', updated))
@@ -31,12 +31,15 @@ def conversations_client(tmp_path, monkeypatch):
 
 def test_search_finds_titles_or_messages_without_duplicates(conversations_client):
     client = conversations_client
+    with closing(a.db()) as db, db:
+        db.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)',
+                   ('b', 'assistant', 'Marketing appears in another turn too'))
     assert [r['id'] for r in client.get('/api/conversations', params={'q': ' marketing '}).json()] == ['b', 'a']
     assert [r['id'] for r in client.get('/api/conversations', params={'q': 'retention'}).json()] == ['a']
     assert client.get('/api/conversations', params={'q': 'absent'}).json() == []
 
 
-@pytest.mark.parametrize('query', ['%', '_', '100%', 'Literal_under'])
+@pytest.mark.parametrize('query', ['%', '_', '100%', 'Literal_under', '\\'])
 def test_search_treats_sql_wildcards_as_literal_text(conversations_client, query):
     client = conversations_client
     assert [r['id'] for r in client.get('/api/conversations', params={'q': query}).json()] == ['c']
