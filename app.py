@@ -101,9 +101,22 @@ async def build_status():
 
 
 @app.get('/api/conversations', dependencies=[Depends(auth)])
-async def conversations():
+async def conversations(q: str = ''):
+    q = q.strip()
+    if len(q) > 200:
+        raise HTTPException(422, 'Search query exceeds 200 characters')
     with closing(db()) as c:
-        return [dict(r) for r in c.execute('SELECT * FROM conversations ORDER BY updated DESC LIMIT 200')]
+        if q:
+            escaped = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            rows = c.execute(
+                '''SELECT DISTINCT c.* FROM conversations c
+                   LEFT JOIN messages m ON m.conversation_id = c.id
+                   WHERE c.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\'
+                   ORDER BY c.updated DESC, c.id ASC LIMIT 200''',
+                ('%' + escaped + '%', '%' + escaped + '%')).fetchall()
+        else:
+            rows = c.execute('SELECT * FROM conversations ORDER BY updated DESC, id ASC LIMIT 200').fetchall()
+        return [dict(r) for r in rows]
 
 
 @app.get('/api/conversations/{cid}', dependencies=[Depends(auth)])
@@ -188,6 +201,45 @@ async def chat(req: Chat):
         finally:
             lock.release()
     return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering':'no'})
+
+
+class RenameBody(BaseModel):
+    title: str = Field(min_length=1)
+
+
+@app.patch('/api/conversations/{cid}', dependencies=[Depends(auth)])
+async def rename_conversation(cid: str, req: RenameBody):
+    if lock.locked():
+        raise HTTPException(409, 'A model is already generating. Finish that request first.')
+    title = req.title.strip()
+    if not title or len(title) < 1 or len(title) > 120:
+        raise HTTPException(422, 'Title must be 1\u2013120 characters')
+    conn = db()
+    try:
+        with conn:
+            if not conn.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
+                raise HTTPException(404, 'Conversation not found')
+            conn.execute('UPDATE conversations SET title=? WHERE id=?', (title, cid))
+            row = conn.execute('SELECT * FROM conversations WHERE id=?', (cid,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@app.delete('/api/conversations/{cid}', dependencies=[Depends(auth)])
+async def delete_conversation(cid: str):
+    if lock.locked():
+        raise HTTPException(409, 'A model is already generating. Finish that request first.')
+    conn = db()
+    try:
+        with conn:
+            if not conn.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
+                raise HTTPException(404, 'Conversation not found')
+            conn.execute('DELETE FROM conversations WHERE id=?', (cid,))
+    finally:
+        conn.close()
+    from fastapi.responses import Response
+    return Response(status_code=204)
 
 
 # The developer gateway reuses authentication, SQLite, and the inference lock.

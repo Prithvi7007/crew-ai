@@ -1,0 +1,139 @@
+{
+  "task_id": "b7cdb719-0bd0-4b62-bf54-9c368457f13c",
+  "unique_exact_replacements": [
+    {
+      "number": 0,
+      "path": "app.py",
+      "old_characters": 81,
+      "new_characters": 65
+    },
+    {
+      "number": 1,
+      "path": "app.py",
+      "old_characters": 688,
+      "new_characters": 783
+    },
+    {
+      "number": 2,
+      "path": "app.py",
+      "old_characters": 367,
+      "new_characters": 441
+    },
+    {
+      "number": 3,
+      "path": "app.py",
+      "old_characters": 324,
+      "new_characters": 391
+    },
+    {
+      "number": 4,
+      "path": "static/app.js",
+      "old_characters": 151,
+      "new_characters": 175
+    },
+    {
+      "number": 5,
+      "path": "static/app.js",
+      "old_characters": 367,
+      "new_characters": 275
+    },
+    {
+      "number": 6,
+      "path": "static/app.js",
+      "old_characters": 298,
+      "new_characters": 265
+    },
+    {
+      "number": 7,
+      "path": "static/app.js",
+      "old_characters": 481,
+      "new_characters": 521
+    },
+    {
+      "number": 8,
+      "path": "static/app.js",
+      "old_characters": 207,
+      "new_characters": 229
+    },
+    {
+      "number": 9,
+      "path": "static/app.js",
+      "old_characters": 128,
+      "new_characters": 193
+    },
+    {
+      "number": 10,
+      "path": "static/app.js",
+      "old_characters": 256,
+      "new_characters": 306
+    },
+    {
+      "number": 11,
+      "path": "static/app.js",
+      "old_characters": 64,
+      "new_characters": 86
+    },
+    {
+      "number": 12,
+      "path": "static/app.js",
+      "old_characters": 917,
+      "new_characters": 1162
+    },
+    {
+      "number": 13,
+      "path": "static/app.js",
+      "old_characters": 198,
+      "new_characters": 436
+    },
+    {
+      "number": 14,
+      "path": "static/app.js",
+      "old_characters": 64,
+      "new_characters": 86
+    },
+    {
+      "number": 15,
+      "path": "static/app.js",
+      "old_characters": 668,
+      "new_characters": 886
+    },
+    {
+      "number": 16,
+      "path": "static/app.js",
+      "old_characters": 59,
+      "new_characters": 315
+    },
+    {
+      "number": 17,
+      "path": "static/style.css",
+      "old_characters": 105,
+      "new_characters": 114
+    },
+    {
+      "number": 18,
+      "path": "static/style.css",
+      "old_characters": 133,
+      "new_characters": 147
+    },
+    {
+      "number": 19,
+      "path": "static/style.css",
+      "old_characters": 91,
+      "new_characters": 783
+    }
+  ],
+  "format_prefix_removed": "",
+  "code_repairs": [],
+  "source_sha256_before": {
+    "app.py": "a5195a7971d5b22d01e785afb4108f19efc3160672acee850daf3ca564d3b0fa",
+    "static/style.css": "3a451695011cbe6b86eb5b162064c9facf13e378fcd118f64d228051ea801656",
+    "static/app.js": "526dc5c9ef2c4f5c3287c69837741c3df72fe0f2a3e92da23315261ec7e3a86d",
+    "static/index.html": "2eebe3212aaa87dd1c021b92540f05fee7333a6b6a425b246601b04e4da92579"
+  },
+  "source_sha256_after": {
+    "app.py": "87147157422de2af984080a3e061f865d36309eb34d559f84f2dc8ea28a8bf96",
+    "static/style.css": "ac94ba577ea05a87a33b7801a18549893ed7317d98b17959071bc9d5627fb3cf",
+    "static/app.js": "0d228544eca0647e7872e31b4fe1cc9295a4ab2e2c24be6ab7bd016066831414",
+    "static/index.html": "2eebe3212aaa87dd1c021b92540f05fee7333a6b6a425b246601b04e4da92579"
+  }
+}

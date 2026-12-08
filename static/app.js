@@ -1,5 +1,7 @@
 const $ = id => document.getElementById(id);
 let cid = null, busy = false, controller = null, connected = false;
+let searchSeq = 0, currentQuery = '', renamePending = false, deletePending = false;
+let selectedTitle = '';
 const welcome = $('messages').innerHTML;
 
 async function api(path, opts = {}) {
@@ -12,6 +14,18 @@ async function api(path, opts = {}) {
   return response;
 }
 function status(text) { $('status').textContent = text; }
+function updateToolbar() {
+  const t = $('conv-toolbar');
+  if (cid) {
+    t.hidden = false;
+    $('conv-title').textContent = selectedTitle;
+  } else {
+    t.hidden = true;
+  }
+  const dis = busy || !cid;
+  $('btn-rename').disabled = dis;
+  $('btn-delete').disabled = dis;
+}
 function scroll() { $('messages').scrollTop = $('messages').scrollHeight; }
 
 function turn(role, text = '') {
@@ -29,8 +43,17 @@ function turn(role, text = '') {
   return { element, body };
 }
 async function history() {
-  const items = await (await api('/api/conversations')).json();
+  const seq = ++searchSeq;
+  const q = currentQuery;
+  const items = await (await api('/api/conversations' + (q ? '?q=' + encodeURIComponent(q) : ''))).json();
+  if (seq !== searchSeq) return;
   $('history').replaceChildren();
+  if (!items.length && q) {
+    const empty = document.createElement('div');
+    empty.className = 'no-results';
+    empty.textContent = 'No matching conversations';
+    $('history').append(empty);
+  }
   for (const item of items) {
     const button = document.createElement('button');
     button.textContent = item.title;
@@ -39,17 +62,20 @@ async function history() {
     button.onclick = () => openChat(item.id);
     $('history').append(button);
   }
+  updateToolbar();
 }
 async function openChat(id) {
   if (busy) return;
   try {
     const conversation = await (await api('/api/conversations/' + encodeURIComponent(id))).json();
     cid = id;
+    selectedTitle = conversation.title;
     $('messages').replaceChildren();
     if ([...$('model').options].some(option => option.value === conversation.model)) {
       $('model').value = conversation.model;
     }
     conversation.messages.forEach(message => turn(message.role, message.content));
+    updateToolbar();
     await history();
     status('');
   } catch (error) { status(error.message); }
@@ -57,7 +83,9 @@ async function openChat(id) {
 $('new').onclick = () => {
   if (busy) return;
   cid = null;
+  selectedTitle = '';
   $('messages').innerHTML = welcome;
+  updateToolbar();
   status('');
   history().catch(error => status(error.message));
   $('prompt').focus();
@@ -102,7 +130,9 @@ function setBusy(value) {
   busy = value;
   $('send').disabled = value || !connected;
   $('stop').hidden = !value;
+  $('history-search').disabled = value;
   for (const name of ['new', 'model', 'context', 'think', 'retry']) $(name).disabled = value;
+  updateToolbar();
 }
 $('form').onsubmit = async event => {
   event.preventDefault();
@@ -145,6 +175,8 @@ $('form').onsubmit = async event => {
         if (item.type === 'done') {
           completed = true;
           cid = item.conversation_id;
+          if (!selectedTitle) selectedTitle = content.slice(0, 65);
+          updateToolbar();
           const m = item.metrics;
           const label = document.createElement('div');
           label.className = 'metrics';
@@ -176,5 +208,115 @@ $('prompt').addEventListener('keydown', event => {
     $('form').requestSubmit();
   }
 });
+let searchTimer;
+$('history-search').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    currentQuery = $('history-search').value.trim();
+    history().catch(error => status(error.message));
+  }, 200);
+});
+
+$('btn-rename').onclick = () => {
+  if (busy || !cid) return;
+  $('rename-input').value = selectedTitle;
+  $('rename-error').textContent = '';
+  $('rename-save').disabled = false;
+  $('rename-cancel').disabled = false;
+  renamePending = false;
+  $('dlg-rename').showModal();
+  $('rename-input').focus();
+};
+$('rename-cancel').onclick = () => {
+  if (!renamePending) $('dlg-rename').close();
+};
+$('dlg-rename').querySelector('form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (renamePending) return;
+  const title = $('rename-input').value.trim();
+  if (title.length < 1 || title.length > 120) {
+    $('rename-error').textContent = 'Title must be 1\u2013120 characters';
+    return;
+  }
+  const targetCid = cid;
+  renamePending = true;
+  $('rename-save').disabled = true;
+  $('rename-cancel').disabled = true;
+  $('rename-error').textContent = '';
+  try {
+    const conv = await (await api('/api/conversations/' + encodeURIComponent(targetCid), {
+      method: 'PATCH', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({title})
+    })).json();
+    if (cid === targetCid) {
+      selectedTitle = conv.title;
+      $('conv-title').textContent = conv.title;
+      updateToolbar();
+    }
+    $('dlg-rename').close();
+    renamePending = false;
+    $('rename-cancel').disabled = false;
+    await history();
+    status('Conversation renamed');
+  } catch (error) {
+    renamePending = false;
+    $('rename-save').disabled = false;
+    $('rename-cancel').disabled = false;
+    $('rename-error').textContent = error.message;
+  }
+};
+
+$('btn-delete').onclick = () => {
+  if (busy || !cid) return;
+  const titleText = selectedTitle;
+  const para = $('dlg-delete').querySelector('p');
+  para.textContent = '';
+  para.append('Delete "', titleText, '" and all its messages? This cannot be undone.');
+  $('delete-error').textContent = '';
+  $('delete-confirm').disabled = false;
+  $('delete-cancel').disabled = false;
+  deletePending = false;
+  $('dlg-delete').showModal();
+};
+$('delete-cancel').onclick = () => {
+  if (!deletePending) $('dlg-delete').close();
+};
+$('dlg-delete').querySelector('form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (deletePending) return;
+  const targetCid = cid;
+  deletePending = true;
+  $('delete-confirm').disabled = true;
+  $('delete-cancel').disabled = true;
+  $('delete-error').textContent = '';
+  try {
+    await api('/api/conversations/' + encodeURIComponent(targetCid), {method: 'DELETE'});
+    if (cid === targetCid) {
+      cid = null;
+      selectedTitle = '';
+      $('messages').innerHTML = welcome;
+      updateToolbar();
+    }
+    $('dlg-delete').close();
+    deletePending = false;
+    $('delete-cancel').disabled = false;
+    await history();
+    status('Conversation deleted');
+    $('prompt').focus();
+  } catch (error) {
+    deletePending = false;
+    $('delete-confirm').disabled = false;
+    $('delete-cancel').disabled = false;
+    $('delete-error').textContent = error.message;
+  }
+};
+
+document.querySelectorAll('dialog').forEach(dialog => {
+  dialog.addEventListener('cancel', e => {
+    if (dialog.id === 'dlg-rename' && renamePending) e.preventDefault();
+    if (dialog.id === 'dlg-delete' && deletePending) e.preventDefault();
+  });
+});
+
 connect();
 history().catch(error => status(error.message));

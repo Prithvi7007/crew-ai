@@ -56,6 +56,16 @@ def test_search_keeps_limit_and_stable_order(conversations_client):
     rows = client.get('/api/conversations', params={'q': 'Common'}).json()
     assert len(rows) == 200
     assert rows[0]['id'] == 'extra-000' and rows[-1]['id'] == 'extra-199'
+    assert [r['id'] for r in client.get('/api/conversations', params={'q': 'marketing'}).json()] == ['b', 'a']
+    assert [r['id'] for r in client.get('/api/conversations', params={'q': 'retention'}).json()] == ['a']
+
+
+def test_unfiltered_history_orders_equal_timestamps_by_id(conversations_client):
+    client = conversations_client
+    with closing(a.db()) as db, db:
+        db.execute('INSERT INTO conversations VALUES (?,?,?,?)', ('z', 'Inserted first', 'qwen4:latest', 50))
+        db.execute('INSERT INTO conversations VALUES (?,?,?,?)', ('e', 'Inserted later', 'qwen4:latest', 50))
+    assert [r['id'] for r in client.get('/api/conversations').json()][:2] == ['e', 'z']
 
 
 def test_rename_persists_trimmed_literal_title_and_preserves_messages(conversations_client):
@@ -64,10 +74,21 @@ def test_rename_persists_trimmed_literal_title_and_preserves_messages(conversati
     title = '<img src=x onerror=alert(1)>'
     result = client.patch('/api/conversations/a', json={'title': '  ' + title + '  '})
     assert result.status_code == 200
+    assert result.json()['title'] == title and result.json()['id'] == 'a'
+    assert result.json()['model'] == before['model']
     after = client.get('/api/conversations/a').json()
     assert after['title'] == title and after['messages'] == before['messages']
     assert after['id'] == before['id'] and after['model'] == before['model']
     assert [r['id'] for r in client.get('/api/conversations', params={'q': title}).json()] == ['a']
+
+
+def test_trim_precedes_rename_length_validation(conversations_client):
+    client = conversations_client
+    title = 'x' * 120
+    result = client.patch('/api/conversations/a', json={'title': ' ' * 120 + title + ' ' * 120})
+    assert result.status_code == 200
+    assert result.json()['title'] == title
+    assert client.get('/api/conversations/a').json()['title'] == title
 
 
 @pytest.mark.parametrize('title', ['', '   ', 'a' * 121])
