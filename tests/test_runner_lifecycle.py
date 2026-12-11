@@ -51,3 +51,32 @@ def test_missing_auto_removed_container_is_safe_but_other_failures_are_not(monke
     monkeypatch.setattr(runner, 'command', command)
     asyncio.run(runner.remove('crew-python-test'))
     assert not runner.cleanup_failed
+
+
+def test_cancel_during_create_waits_for_ownership_then_removes_without_start(monkeypatch):
+    monkeypatch.setattr(runner, 'cleanup_failed', False)
+    order = []
+    async def scenario():
+        entered, finish = asyncio.Event(), asyncio.Event()
+        async def command(args, timeout, capture=False):
+            if args[1] == 'create':
+                order.append('create-entered'); entered.set()
+                await finish.wait()
+                order.append('created')
+            elif args[1] == 'rm':
+                order.append('removed')
+            else:
+                raise AssertionError('Unexpected daemon operation')
+            return 0, None, b''
+        async def forbidden(*args, **kwargs):
+            raise AssertionError('Cancelled request must not start generated code')
+        monkeypatch.setattr(runner, 'command', command)
+        monkeypatch.setattr(runner.asyncio, 'create_subprocess_exec', forbidden)
+        task = asyncio.create_task(runner.execute({'code': 'print(1)', 'files': []}))
+        await entered.wait(); task.cancel(); await asyncio.sleep(0)
+        assert not task.done() and order == ['create-entered']
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(scenario())
+    assert order == ['create-entered', 'created', 'removed']

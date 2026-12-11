@@ -53,7 +53,7 @@ def validate(payload):
 
 
 def docker_command(name):
-    return ['docker', 'run', '--rm', '--name', name, '--label', 'crew.ai.sandbox=true', '--pull', 'never', '--network', 'none',
+    return ['docker', 'create', '--name', name, '--label', 'crew.ai.sandbox=true', '--pull', 'never', '--network', 'none',
             '--read-only', '--user', '65532:65532', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges', '--pids-limit', '64',
             '--memory', '512m', '--memory-swap', '512m', '--cpus', '1',
@@ -107,7 +107,20 @@ async def execute(payload):
     name = 'crew-python-' + uuid4().hex
     process = None
     try:
-        process = await asyncio.create_subprocess_exec(*docker_command(name),
+        async def create():
+            code, _, _ = await command(docker_command(name), 15)
+            if code:
+                raise ValueError('Python container could not be created')
+        # Establish ownership before starting code. On cancellation, finish the
+        # bounded create before removal, so an in-flight daemon create cannot
+        # race a no-such-container cleanup and subsequently start orphaned code.
+        creation = asyncio.create_task(create())
+        try:
+            await asyncio.shield(creation)
+        except asyncio.CancelledError:
+            await creation
+            raise
+        process = await asyncio.create_subprocess_exec('docker', 'start', '-ai', name,
                   stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         async def read(pipe):
             data = bytearray()
