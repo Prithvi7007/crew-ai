@@ -284,3 +284,5 @@ input[type=file]::file-selector-button {font:inherit;border:1px solid #46554c;bo
 .markdown tbody tr:last-child td{border-bottom:0}.markdown .md-right{text-align:right}.markdown .md-center{text-align:center}
 .markdown .md-incomplete{color:var(--muted);font-size:13px}
 @media(max-width:720px){.markdown h1{font-size:23px}.markdown h2{font-size:20px}.markdown td,.markdown th{padding:7px 9px}.md-code-toolbar button{min-height:44px}}
+
+#tools-error{color:var(--muted);font-size:13px;margin-bottom:10px;overflow-wrap:anywhere}#tools-error button{margin-left:6px;padding:5px 9px}

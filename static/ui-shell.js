@@ -33,6 +33,15 @@
   };
   $('sidebar-close').onclick = closeNavigation;
   dialog.addEventListener('close', () => { if (mobile.matches) toggle.setAttribute('aria-expanded', 'false'); });
+  dialog.addEventListener('keydown', event => {
+    if(event.key!=='Tab' || !dialog.open)return;
+    const items=[...dialog.querySelectorAll('button,input,select,a[href],[tabindex]')]
+      .filter(el=>!el.disabled && el.tabIndex>=0 && el.getClientRects().length);
+    const first=items[0],last=items.at(-1);
+    if(!first)return;
+    if(event.shiftKey && document.activeElement===first){event.preventDefault();last.focus();}
+    else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first.focus();}
+  });
   dialog.addEventListener('click', event => {
     if (event.target !== dialog) return;
     const bounds = dialog.getBoundingClientRect();

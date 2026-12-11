@@ -252,5 +252,6 @@ def test_markdown_untrusted_html_and_narrow_layout(browser_page, ollama_control)
 
     assert_safe()
     page.reload()
+    page.locator('#sidebar-toggle').click()
     page.locator('#history button').click()
     assert_safe()

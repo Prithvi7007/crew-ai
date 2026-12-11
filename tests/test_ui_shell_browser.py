@@ -79,6 +79,25 @@ def test_files_dialog_updates_badge_without_losing_draft(browser_page):
     expect(page.locator('#files-open')).to_be_focused()
 
 
+def test_tools_refresh_failure_is_visible_and_recovers(browser_page):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.route('**/api/capabilities',lambda route:route.fulfill(status=503,json={'detail':'Tools temporarily unavailable'}))
+    ready(page,base)
+    expect(page.locator('#tools-error')).to_be_visible()
+    expect(page.locator('#tools-error')).to_contain_text('Tools temporarily unavailable')
+    expect(page.locator('#files-dialog')).not_to_be_visible()
+    page.locator('#tool-menu>summary').click()
+    expect(page.locator('#research-notice')).to_have_text('Tools temporarily unavailable Refresh tools to retry.')
+    page.keyboard.press('Escape');page.unroute('**/api/capabilities')
+    page.locator('#tools-retry').click()
+    expect(page.locator('#tools-error')).to_be_hidden()
+    expect(page.locator('#research-notice')).not_to_contain_text('temporarily unavailable')
+    # Runs polling must retain the sidebar icon as well as the changing label.
+    expect(page.locator('#runs-open svg use')).to_have_attribute('href','/assets/icons.svg#list')
+    expect(page.locator('#runs-open span')).to_have_text('Runs')
+
+
 def test_rendered_before_after_and_mobile_screenshots(browser_page):
     from playwright.sync_api import expect
     page,base=browser_page
@@ -89,7 +108,7 @@ def test_rendered_before_after_and_mobile_screenshots(browser_page):
     def baseline(path):return subprocess.check_output(['git','show',base_ref+':'+path]).decode()
     page.route(base+'/',lambda route:route.fulfill(content_type='text/html',body=baseline('static/index.html')))
     for name in ['app.js','research.js','workspace.js','style.css']:
-        page.route('**/assets/'+name,lambda route,n=name:route.fulfill(content_type='text/css' if n.endswith('.css') else 'application/javascript',body=baseline('static/'+n)))
+        page.route('**/assets/'+name,lambda route,request,n=name:route.fulfill(content_type='text/css' if n.endswith('.css') else 'application/javascript',body=baseline('static/'+n)))
     page.goto(base);expect(page.locator('#send')).to_be_enabled();expect(page.locator('#history button')).to_have_count(3)
     page.screenshot(path=str(output/'01-before-desktop.png'),full_page=True)
     page.unroute_all(behavior='wait');page.reload();expect(page.locator('#send')).to_be_enabled();expect(page.locator('#history button')).to_have_count(3)

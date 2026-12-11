@@ -165,7 +165,8 @@
     try {
       const runs=await json(url('/api/runs',id));if(own!==epoch)return;
       const signature=JSON.stringify(runs);
-      $('runs-open').textContent='Runs'+(runs.some(r=>['queued','running'].includes(r.state))?' · active':'');
+      const runLabel=$('runs-label');
+      runLabel.textContent='Runs'+(runs.some(r=>['queued','running'].includes(r.state))?' · active':'');
       if($('runs-dialog').open && (force || signature!==listSignature)){await renderRuns(runs);listSignature=signature;}
       const changed=runs.find(r=>r.id===view);
       if(view && changed && String(changed.updated)!==runVersion) {
@@ -187,7 +188,7 @@
       for(const run of result.runs) {
         const section=node('section');section.append(node('h3',run.request.content),node('p',run.state+' · '+run.id));
         const facts=node('dl');
-        for(const [label,value] of Object.entries({Model:run.request.model,Context:run.request.context+' tokens',Output:run.request.output_tokens+' tokens',Think:run.request.think?'On':'Off',Files:run.plan.files.map(f=>f.name).join(', ')||'None',Plugins:run.plan.plugins.map(p=>p.name+' '+p.version).join(', ')||'Built-in tools'})){facts.append(node('dt',label),node('dd',String(value)));}
+        for(const [label,value] of Object.entries({Model:run.request.model,Context:run.request.context+' tokens',Output:run.request.output_tokens+' tokens',Think:run.request.think?'On':'Off',Files:run.plan.files.map(f=>f.name).join(', ')||'None',Plugins:run.plan.plugins.map(p=>p.name+' '+p.version).join(', ')||'None'})){facts.append(node('dt',label),node('dd',String(value)));}
         section.append(facts);
         if(run.plan.instructions)section.append(node('p',run.plan.instructions));
         const details=node('details');details.append(node('summary','Inspect recorded settings and versions'),node('pre',JSON.stringify({settings:run.request,files:run.plan.files,plugins:run.plan.plugins.map(p=>({key:p.key,digest:p.digest})),context:run.evidence.context,metrics:run.metrics,error:run.error},null,2)));section.append(details);

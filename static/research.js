@@ -81,6 +81,7 @@
     event.target.value = ''; pending = false; updateUpload(false); controls();
   };
   byId('files-refresh').onclick = () => refresh();
+  byId('tools-retry').onclick = () => refresh();
   async function refresh(restore) {
     if (busy) return;
     const own=++refreshSeq;
@@ -94,8 +95,14 @@
       byId('research-notice').textContent = `PDF, text, Markdown, CSV and code · ${Math.floor(capabilities.upload_bytes / 1048576)} MB per file. ` +
         (capabilities.search ? 'Web sends your message to search engines. ' : 'Web search is not connected. ') +
         (capabilities.python ? `Python runs offline in a disposable container (${capabilities.runner?.seconds ?? 'server-defined'} seconds/run, ${capabilities.python_calls} calls/turn).` : 'Python runner is not ready.');
+      byId('tools-error').hidden=true;
       renderFiles(); feedback('');
-    } catch (error) { if(own===refreshSeq)feedback(error.message + ' Use Refresh tools to retry.'); }
+    } catch (error) { if(own===refreshSeq){
+      const message=error.message + ' Refresh tools to retry.';
+      feedback(message);byId('research-notice').textContent=message;
+      byId('tools-error-message').textContent='Could not refresh files and tools: '+error.message;
+      byId('tools-error').hidden=false;
+    } }
     finally { if(own===refreshSeq){pending = false; controls();} }
   }
   function safeWeb(value) {
