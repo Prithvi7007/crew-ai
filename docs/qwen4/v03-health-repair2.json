@@ -1,0 +1,32 @@
+{
+  "task_id": "bd607ac6-f34f-4ee3-8de8-48e26da9725c",
+  "request_id": "auto-320a6e2b3ca46676b98e7a0abb879b6736133930a0b5b3aa2eb1bde821159093",
+  "state": "completed",
+  "model": "qwen4-64k:latest",
+  "requested_context": 65536,
+  "output_tokens": 1800,
+  "think": false,
+  "prompt_sha256": "ea363ada4a7e68afae345ae9726306d868405f64d06e53636118bcce7919d114",
+  "response": "```json\n{\"edits\":[{\"path\":\"connection_health.py\",\"old\":\"        # Parse models\\n        for entry in raw_models:\\n            if not isinstance(entry, dict):\\n                continue\\n            name = entry.get('name')\\n            if not isinstance(name, str) or not name:\\n                continue\\n            size = entry.get('size')\\n            if not isinstance(size, int) or isinstance(size, bool) or size < 0:\\n                size = None\\n            models.append({'name': name, 'size': size})\",\"new\":\"        # Parse models\\n        for entry in raw_models:\\n            if not isinstance(entry, dict):\\n                return self._failure_result(checked_at, 'invalid_response')\\n            name = entry.get('name')\\n            if not isinstance(name, str) or not name:\\n                return self._failure_result(checked_at, 'invalid_response')\\n            size = entry.get('size')\\n            if not isinstance(size, int) or isinstance(size, bool) or size < 0:\\n                size = None\\n            models.append({'name': name, 'size': size})\"}]}\n```",
+  "metrics": {
+    "ttft_s": 4.479605910368264,
+    "wall_s": 15.585301231592894,
+    "tokens": 249,
+    "prompt_tokens": 1097,
+    "tps": 22.816746612331656,
+    "load_s": 0.0041119,
+    "done_reason": "stop",
+    "truncated": false,
+    "requested_context": 65536,
+    "observed_context": 65536,
+    "context_verified": true,
+    "model_context_limit": 1048576
+  },
+  "error": null,
+  "created": 1796949117.5542567,
+  "updated": 1796949133.7278395,
+  "submitted_revision": "7076ca65cc7e98c90707653251c347edbcaeda40",
+  "application_revision": "7076ca65cc7e98c90707653251c347edbcaeda40",
+  "code_applied": false,
+  "code_executed": false
+}

@@ -9,6 +9,8 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
+from connection_health import ConnectionHealth
+
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -26,6 +28,8 @@ PASSWORD = os.getenv('CREW_AI_PASSWORD', '')
 ORIGIN = os.getenv('CREW_AI_ORIGIN', '').rstrip('/')
 security = HTTPBasic()
 lock = asyncio.Lock()
+chat_requests = {}
+health_probe = ConnectionHealth(OLLAMA)
 app = FastAPI(title='CREW AI', version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -103,6 +107,21 @@ async def build_status():
     return {'app': 'CREW AI', 'version': VERSION, 'revision': REVISION}
 
 
+@app.get('/api/health', dependencies=[Depends(auth)])
+async def health_status():
+    connection = await health_probe.snapshot()
+    development = app.state.developer_tasks.activity()
+    public = lambda entry: {key: entry[key] for key in ('id', 'kind', 'model', 'state', 'created')}
+    active = next((public(entry) for entry in chat_requests.values() if entry['owns_slot']), None)
+    active = active or development['active']
+    queued = [public(entry) for entry in chat_requests.values() if not entry['owns_slot']]
+    queued.extend(development['queued'])
+    queued.sort(key=lambda entry: (entry['created'], entry['id']))
+    return {'gateway': 'online', 'build': {'version': VERSION, 'revision': REVISION},
+            'ollama': connection, 'inference': {'state': 'busy' if lock.locked() else 'idle',
+                                             'active': active, 'queued': queued}}
+
+
 @app.get('/api/conversations', dependencies=[Depends(auth)])
 async def conversations(q: str = ''):
     q = q.strip()
@@ -142,31 +161,37 @@ class Chat(BaseModel):
 async def chat(req: Chat):
     if not req.content.strip():
         raise HTTPException(422, 'Empty message')
-    if lock.locked():
-        raise HTTPException(409, 'A model is already generating. Finish that request first.')
-    await lock.acquire()
-    try:
-        if req.model not in {m['name'] for m in await models()}:
-            raise HTTPException(400, 'Model not installed')
-        cid = req.conversation_id or str(uuid4())
-        with closing(db()) as c:
-            if req.conversation_id and not c.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
-                raise HTTPException(404, 'Conversation not found')
-            previous = [dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 40', (cid,))][::-1]
-        # Conservative byte-based guard; Ollama's exact tokenizer/context limits still apply.
-        if sum(len(m['content'].encode()) for m in previous) + len(req.content.encode()) > req.context * 3:
-            raise HTTPException(413, 'Conversation exceeds the MVP context guard. Start a new chat or increase context.')
-    except BaseException:
-        lock.release()
-        raise
+    if req.model not in {m['name'] for m in await models()}:
+        raise HTTPException(400, 'Model not installed')
+    cid = req.conversation_id or str(uuid4())
+    with closing(db()) as c:
+        if req.conversation_id and not c.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
+            raise HTTPException(404, 'Conversation not found')
 
     async def stream():
-        started = time.monotonic()
+        identifier = str(uuid4())
+        entry = {'id': identifier, 'kind': 'chat', 'model': req.model, 'state': 'queued',
+                 'created': time.time(), 'task': asyncio.current_task(), 'cancelled': False, 'owns_slot': False}
+        chat_requests[identifier] = entry
+        started = None
         first = None
         chunks = []
         def event(kind, **payload):
             return json.dumps({'type': kind, **payload}, ensure_ascii=False) + '\n'
         try:
+            yield event('queued', request_id=identifier)
+            await lock.acquire()
+            entry['owns_slot'] = True
+            entry['state'] = 'starting'
+            # Read history only after acquiring the slot; another queued turn may have committed.
+            with closing(db()) as c:
+                if req.conversation_id and not c.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
+                    raise HTTPException(404, 'Conversation no longer exists.')
+                previous = [dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 40', (cid,))][::-1]
+            if sum(len(m['content'].encode()) for m in previous) + len(req.content.encode()) > req.context * 3:
+                raise HTTPException(413, 'Conversation exceeds the MVP context guard. Start a new chat or increase context.')
+            started = time.monotonic()
+            yield event('starting', request_id=identifier)
             payload = {'model': req.model, 'messages': previous + [{'role':'user','content':req.content}],
                        'stream': True, 'think': req.think, 'keep_alive':'5m',
                        'options': {'num_ctx': req.context, 'num_predict': 2048}}
@@ -182,6 +207,7 @@ async def chat(req: Chat):
                             raise ValueError('Ollama returned an error')
                         delta = d.get('message', {}).get('content', '')
                         if delta:
+                            entry['state'] = 'generating'
                             if first is None:
                                 first = time.monotonic() - started
                             chunks.append(delta)
@@ -193,16 +219,37 @@ async def chat(req: Chat):
                                 c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, req.content.strip()[:65], req.model, time.time()))
                                 c.executemany('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', [(cid,'user',req.content),(cid,'assistant',''.join(chunks))])
                             duration = d.get('eval_duration', 0)
+                            entry['state'] = 'completed'
                             yield event('done', conversation_id=cid, metrics={'ttft_s': round(first, 3), 'wall_s': round(time.monotonic()-started, 3), 'tokens': d.get('eval_count'), 'tps': round(d.get('eval_count',0)*1e9/duration,2) if duration else None, 'load_s': round(d.get('load_duration',0)/1e9,3), 'done_reason': d.get('done_reason')})
                             completed = True
                             break
                     if not completed:
                         raise ValueError('Stream ended without completion')
+        except asyncio.CancelledError:
+            if not entry['cancelled']:
+                raise
+            yield event('cancelled', message='Request cancelled. Check history if it completed at the same time.')
+        except HTTPException as error:
+            yield event('error', message=error.detail)
         except (httpx.HTTPError, ValueError, sqlite3.Error, KeyError, TypeError):
             yield event('error', message='Generation failed or connection ended. Incomplete turns are not saved.')
         finally:
-            lock.release()
+            chat_requests.pop(identifier, None)
+            if entry['owns_slot']:
+                lock.release()
     return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering':'no'})
+
+
+@app.post('/api/chat/{request_id}/cancel', dependencies=[Depends(auth)])
+async def cancel_chat(request_id: str):
+    entry = chat_requests.get(request_id)
+    if entry is None:
+        raise HTTPException(404, 'Chat request is no longer active. Check saved history.')
+    if entry['state'] != 'completed':
+        entry['cancelled'] = True
+        entry['state'] = 'cancelling'
+        entry['task'].cancel()
+    return {'request_id': request_id, 'state': entry['state']}
 
 
 class RenameBody(BaseModel):

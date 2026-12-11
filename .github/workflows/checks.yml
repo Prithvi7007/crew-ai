@@ -13,6 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-recovery:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Native disposable Task Scheduler recovery and rollback
+        shell: powershell
+        run: ./tests/test_tunnel_recovery.ps1
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
