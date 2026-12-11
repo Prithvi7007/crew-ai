@@ -54,9 +54,9 @@ def running_app(tmp_path, ollama_control):
                 return
             ollama_control['calls'].append(body)
             hold = ollama_control['hold']
-            events = [{'message': {'content': 'Hello from '}, 'done': False},
-                      {'message': {'content': 'the simulated local model 👋'}, 'done': False},
-                      {'done': True, 'eval_count': 8, 'eval_duration': 1000000000, 'done_reason': 'stop'}]
+            chunks = ollama_control.get('chunks', ['Hello from ', 'the simulated local model 👋'])
+            events = [{'message': {'content': chunk}, 'done': False} for chunk in chunks]
+            events.append({'done': True, 'eval_count': 8, 'eval_duration': 1000000000, 'done_reason': 'stop'})
             data = [(json.dumps(event, ensure_ascii=False) + '\n').encode() for event in events]
             self.send_response(200)
             self.send_header('Content-Type', 'application/x-ndjson')
@@ -169,3 +169,87 @@ def test_reconnect_preserves_draft_and_mobile_fits(browser_page):
     page.locator('#send').click()
     expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
     expect(page.locator('#status')).to_have_text('Saved to history')
+
+
+def test_markdown_stream_and_reload(browser_page, ollama_control):
+    """Acceptance: markdown survives split chunks and saved-history roundtrip."""
+    from playwright.sync_api import expect
+    page, base = browser_page
+    ollama_control['chunks'] = [
+        '## Res', 'ults\n\n**Strong** and `inline`\n\n',
+        '| Model | Score |\n| --- | ---: |\n| Qwen | 42 |\n\n',
+        '``', '`python\nprint("hello")\n  # keep indent\n', '```\n\n',
+        '- First\n- Second\n',
+    ]
+    page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: {writeText: async value => { window.__copiedCode = value; }}
+    });""")
+    page.goto(base)
+    expect(page.locator('#send')).to_be_enabled()
+    ollama_control['hold'] = True
+    page.locator('#prompt').fill('**User text stays literal**')
+    page.locator('#send').click()
+    try:
+        expect(page.locator('.turn.assistant .body').get_by_role('heading', name='Res', exact=True)).to_be_visible()
+        expect(page.locator('#status')).to_have_text('Generating…')
+    finally:
+        ollama_control['release'].set()
+    expect(page.locator('#status')).to_have_text('Saved to history')
+
+    def assert_rendered():
+        body = page.locator('.turn.assistant .body')
+        expect(body.get_by_role('heading', name='Results')).to_be_visible()
+        expect(body.locator('strong')).to_have_text('Strong')
+        expect(body.locator('p code')).to_have_text('inline')
+        expect(body.get_by_role('table')).to_be_visible()
+        expect(body.get_by_role('cell', name='42')).to_be_visible()
+        code = body.locator('pre code')
+        expect(code).to_be_visible()
+        expected = 'print("hello")\n  # keep indent'
+        assert code.text_content().removesuffix('\n') == expected
+        expect(body.get_by_role('listitem')).to_have_count(2)
+        copy = body.get_by_role('button', name='Copy', exact=False)
+        expect(copy).to_be_visible()
+        copy.click()
+        page.wait_for_function('window.__copiedCode !== undefined')
+        copied = page.evaluate('window.__copiedCode')
+        assert isinstance(copied, str) and copied.removesuffix('\n') == expected
+        expect(page.locator('.turn.user .body')).to_have_text('**User text stays literal**')
+        expect(page.locator('.turn.user .body strong')).to_have_count(0)
+
+    assert_rendered()
+    page.reload()
+    page.locator('#history button').click()
+    assert_rendered()
+
+
+def test_markdown_untrusted_html_and_narrow_layout(browser_page, ollama_control):
+    """Model content must be inert, even after reopening saved responses."""
+    from playwright.sync_api import expect
+    page, base = browser_page
+    page.set_viewport_size({'width': 390, 'height': 844})
+    ollama_control['chunks'] = [
+        '<img src=x onerror="window.__markdownXss=1">\n\n',
+        '[Unsafe](javascript:alert(1))\n\n',
+        '| Key | Value |\n| --- | --- |\n| Wide | ' + 'x' * 260 + ' |\n\n',
+        '```text\n' + 'y' * 300 + '\n```',
+    ]
+    page.goto(base)
+    expect(page.locator('#send')).to_be_enabled()
+    page.locator('#prompt').fill('Render untrusted output')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_have_text('Saved to history')
+
+    def assert_safe():
+        body = page.locator('.turn.assistant .body')
+        expect(body.locator('img, script, iframe, object, embed')).to_have_count(0)
+        expect(body.locator('a[href^="javascript:" i], [onerror], [onclick]')).to_have_count(0)
+        assert page.evaluate('window.__markdownXss === undefined')
+        expect(body.get_by_role('table')).to_be_visible()
+        expect(body.locator('pre')).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+
+    assert_safe()
+    page.reload()
+    page.locator('#history button').click()
+    assert_safe()
