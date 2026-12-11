@@ -181,6 +181,9 @@ def test_markdown_stream_and_reload(browser_page, ollama_control):
         '``', '`python\nprint("hello")\n  # keep indent\n', '```\n\n',
         '- First\n- Second\n',
     ]
+    page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: {writeText: async value => { window.__copiedCode = value; }}
+    });""")
     page.goto(base)
     expect(page.locator('#send')).to_be_enabled()
     page.locator('#prompt').fill('**User text stays literal**')
@@ -194,9 +197,17 @@ def test_markdown_stream_and_reload(browser_page, ollama_control):
         expect(body.locator('p code')).to_have_text('inline')
         expect(body.get_by_role('table')).to_be_visible()
         expect(body.get_by_role('cell', name='42')).to_be_visible()
-        expect(body.locator('pre code')).to_have_text('print("hello")\n  # keep indent', use_inner_text=True)
+        code = body.locator('pre code')
+        expect(code).to_be_visible()
+        expected = 'print("hello")\n  # keep indent'
+        assert code.text_content().removesuffix('\n') == expected
         expect(body.get_by_role('listitem')).to_have_count(2)
-        expect(body.get_by_role('button', name='Copy', exact=False)).to_be_visible()
+        copy = body.get_by_role('button', name='Copy', exact=False)
+        expect(copy).to_be_visible()
+        copy.click()
+        page.wait_for_function('window.__copiedCode !== undefined')
+        copied = page.evaluate('window.__copiedCode')
+        assert isinstance(copied, str) and copied.removesuffix('\n') == expected
         expect(page.locator('.turn.user .body')).to_have_text('**User text stays literal**')
         expect(page.locator('.turn.user .body strong')).to_have_count(0)
 
