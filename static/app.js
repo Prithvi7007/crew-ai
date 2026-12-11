@@ -35,6 +35,161 @@ function sidebarEntry(id) {
 }
 function removeSidebarEntry(id) { sidebarEntry(id)?.remove(); }
 
+// Deliberately limited Markdown subset. Model output is never interpreted as HTML.
+function appendInline(parent, source) {
+  const pattern = /(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|_[^_\n]+_|\[[^\]\n]+\]\([^)\n]+\))/g;
+  let offset = 0;
+  for (const match of source.matchAll(pattern)) {
+    const token = match[0];
+    parent.append(source.slice(offset, match.index));
+    if (token.startsWith('[')) {
+      // Keep images and unsafe/nonabsolute URLs literal; never embed remote media.
+      const parts = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
+      let url;
+      try { url = new URL(parts[2]); } catch {}
+      if (source[match.index - 1] !== '!' && url &&
+          ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password &&
+          !/[\s\u0000-\u001f\u007f]/.test(parts[2])) {
+        const link = document.createElement('a');
+        link.href = url.href;
+        link.rel = 'noopener noreferrer';
+        link.target = '_blank';
+        link.textContent = parts[1];
+        parent.append(link);
+      } else parent.append(token);
+    } else {
+      const strong = token.startsWith('**') || token.startsWith('__');
+      const el = document.createElement(token.charCodeAt(0) === 96 ? 'code' : strong ? 'strong' : 'em');
+      const width = strong ? 2 : 1;
+      el.textContent = token.slice(width, -width);
+      parent.append(el);
+    }
+    offset = match.index + token.length;
+  }
+  parent.append(source.slice(offset));
+}
+function markdownCells(line = '') {
+  let text = line.trim();
+  if (!text.includes('|')) return null;
+  if (text.startsWith('|')) text = text.slice(1);
+  if (text.endsWith('|') && !text.endsWith('\\|')) text = text.slice(0, -1);
+  const cells = [''];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\' && text[i + 1] === '|') {
+      cells[cells.length - 1] += '|'; i++;
+    } else if (text[i] === '|') cells.push('');
+    else cells[cells.length - 1] += text[i];
+  }
+  return cells.map(cell => cell.trim());
+}
+function markdownTable(lines, i) {
+  const header = markdownCells(lines[i]);
+  const separator = markdownCells(lines[i + 1]);
+  return header && separator && header.length === separator.length &&
+    separator.every(cell => /^:?-{3,}:?$/.test(cell)) ? {header, separator} : null;
+}
+const mdFence = /^ {0,3}(\x60{3,}|~{3,})[ \t]*([a-zA-Z0-9_+#.-]*)[ \t]*$/;
+const mdHeading = /^ {0,3}(#{1,6})[ \t]+(.+)$/;
+const mdList = /^ {0,3}([-+*]|\d{1,9}[.)])[ \t]+(.*)$/;
+const mdRule = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
+const mdQuote = /^ {0,3}>[ \t]?/;
+
+function renderMarkdown(body, source, complete = true) {
+  body.replaceChildren();
+  body.className = 'body markdown';
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const add = (tag, text, parent = body) => {
+    const el = document.createElement(tag);
+    if (text !== undefined) appendInline(el, text);
+    parent.append(el);
+    return el;
+  };
+  const startsBlock = i => !lines[i].trim() || mdFence.test(lines[i]) ||
+    mdHeading.test(lines[i]) || mdList.test(lines[i]) || mdRule.test(lines[i]) ||
+    mdQuote.test(lines[i]) || markdownTable(lines, i);
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    const fence = mdFence.exec(line);
+    if (fence) {
+      const marker = fence[1];
+      const close = new RegExp('^ {0,3}' + marker[0] + '{' + marker.length + ',}[ \\t]*$');
+      const chunks = [];
+      i++;
+      while (i < lines.length && !close.test(lines[i])) chunks.push(lines[i++]);
+      const closed = i < lines.length;
+      if (closed) i++;
+      const raw = chunks.join('\n');
+      const block = add('div'); block.className = 'md-code-block';
+      const toolbar = add('div', undefined, block); toolbar.className = 'md-code-toolbar';
+      const language = add('span', undefined, toolbar); language.textContent = fence[2] || 'Code';
+      if (complete && closed) {
+        const copy = add('button', undefined, toolbar);
+        copy.type = 'button'; copy.textContent = 'Copy code';
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(raw);
+            copy.textContent = 'Copied';
+          } catch {
+            copy.textContent = 'Copy failed — select code';
+          }
+        };
+      }
+      const pre = add('pre', undefined, block);
+      add('code', undefined, pre).textContent = raw;
+      continue;
+    }
+    const heading = mdHeading.exec(line);
+    if (heading) { add('h' + heading[1].length, heading[2].replace(/[ \t]+#+[ \t]*$/, '')); i++; continue; }
+    if (mdRule.test(line)) { add('hr'); i++; continue; }
+    const table = markdownTable(lines, i);
+    if (table) {
+      const wrap = add('div'); wrap.className = 'md-table-scroll';
+      const el = add('table', undefined, wrap);
+      const head = add('thead', undefined, el);
+      const tr = add('tr', undefined, head);
+      const cell = (tag, value, index, row) => {
+        const node = add(tag, value, row);
+        const alignment = table.separator[index];
+        node.className = alignment.endsWith(':') ?
+          (alignment.startsWith(':') ? 'md-center' : 'md-right') : '';
+        if (tag === 'th') node.scope = 'col';
+      };
+      table.header.forEach((v, j) => cell('th', v, j, tr));
+      const tbody = add('tbody', undefined, el);
+      i += 2;
+      while (i < lines.length && lines[i].trim() && !mdFence.test(lines[i])) {
+        const values = markdownCells(lines[i]);
+        if (!values || values.length !== table.header.length) break;
+        const row = add('tr', undefined, tbody);
+        values.forEach((v, j) => cell('td', v, j, row)); i++;
+      }
+      continue;
+    }
+    const list = mdList.exec(line);
+    if (list) {
+      const ordered = /^\d/.test(list[1]);
+      const el = add(ordered ? 'ol' : 'ul');
+      if (ordered) el.start = parseInt(list[1], 10);
+      while (i < lines.length) {
+        const item = mdList.exec(lines[i]);
+        if (!item || /^\d/.test(item[1]) !== ordered) break;
+        add('li', item[2], el); i++;
+      }
+      continue;
+    }
+    if (mdQuote.test(line)) {
+      const quote = [];
+      while (i < lines.length && mdQuote.test(lines[i])) quote.push(lines[i++].replace(mdQuote, ''));
+      add('blockquote', quote.join('\n')); continue;
+    }
+    const paragraph = [lines[i++]];
+    while (i < lines.length && !startsBlock(i)) paragraph.push(lines[i++]);
+    add('p', paragraph.join('\n'));
+  }
+}
+
 function turn(role, text = '') {
   const element = document.createElement('article');
   element.className = `turn ${role}`;
@@ -43,7 +198,8 @@ function turn(role, text = '') {
   label.textContent = role === 'user' ? 'YOU' : 'ASSISTANT';
   const body = document.createElement('div');
   body.className = 'body';
-  body.textContent = text;
+  if (role === 'assistant') renderMarkdown(body, text);
+  else body.textContent = text;
   element.append(label, body);
   $('messages').append(element);
   scroll();
@@ -271,6 +427,7 @@ $('form').onsubmit = async event => {
   const output = turn('assistant');
   let completed = false;
   let cancelled = false;
+  let rawAnswer = '';
   status('Connecting / loading model…');
   try {
     const response = await api('/api/chat', {
@@ -288,6 +445,7 @@ $('form').onsubmit = async event => {
       pending += decoder.decode(value, { stream: true });
       const lines = pending.split('\n');
       pending = lines.pop();
+      let changed = false;
       for (const line of lines) {
         if (!line) continue;
         const item = JSON.parse(line);
@@ -301,12 +459,13 @@ $('form').onsubmit = async event => {
           throw Error(item.message || 'Request cancelled. Check saved history.');
         }
         if (item.type === 'delta') {
-          output.body.textContent += item.content;
+          rawAnswer += item.content;
+          changed = true;
           status('Generating…');
-          scroll();
         }
         if (item.type === 'error') throw Error(item.message);
         if (item.type === 'done') {
+          renderMarkdown(output.body, rawAnswer);
           completed = true;
           cid = item.conversation_id;
           if (!selectedTitle) selectedTitle = Array.from(content).slice(0, 65).join('');
@@ -319,6 +478,10 @@ $('form').onsubmit = async event => {
           status('Saved to history');
         }
       }
+      if (changed && !completed) {
+        renderMarkdown(output.body, rawAnswer, false);
+        scroll();
+      }
     }
     if (!completed) throw Error('Incomplete stream');
     await history();
@@ -326,7 +489,11 @@ $('form').onsubmit = async event => {
     status(completed ? 'Saved; history refresh failed.' :
       (cancelled ? 'Request cancelled. Check history if it finished at the same time.' : error.name === 'AbortError' ? 'Stopped. Refresh history to confirm whether the turn completed.' : error.message));
     if (!completed) {
-      output.body.textContent += '\n[Incomplete response — refresh history to confirm saved state]';
+      renderMarkdown(output.body, rawAnswer, false);
+      const notice = document.createElement('p');
+      notice.className = 'md-incomplete';
+      notice.textContent = '[Incomplete response — refresh history to confirm saved state]';
+      output.body.append(notice);
       if (!$('prompt').value) $('prompt').value = content;
     }
   } finally {
