@@ -14,7 +14,7 @@ def ready(page,base):
     page.goto(base);expect(page.locator('#send')).to_be_enabled()
 
 
-@pytest.mark.parametrize('width',[360,390,768,1440])
+@pytest.mark.parametrize('width',[360,390,720,768,1440])
 def test_chat_first_layout_reflows_and_keeps_advanced_controls_on_demand(browser_page,width):
     from playwright.sync_api import expect
     page,base=browser_page;page.set_viewport_size({'width':width,'height':900});ready(page,base)
@@ -32,6 +32,18 @@ def test_chat_first_layout_reflows_and_keeps_advanced_controls_on_demand(browser
     prompt=page.locator('#prompt');box=prompt.bounding_box();prompt.click(position={'x':box['width']-8,'y':24})
     expect(page.locator('#tool-menu')).not_to_have_attribute('open','')
     expect(page.locator('#prompt')).to_be_focused()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_zoom_equivalent_reflow_and_reduced_motion(browser_page):
+    page,base=browser_page
+    # 1440x900 at 200% browser zoom has a 720x450 CSS viewport.
+    page.set_viewport_size({'width':720,'height':450});page.emulate_media(reduced_motion='reduce');ready(page,base)
+    page.locator('#generation-settings>summary').click()
+    box=page.locator('.generation-panel').bounding_box()
+    assert box['x']>=0 and box['x']+box['width']<=720
+    assert box['y']>=0 and box['y']+box['height']<=450
+    assert page.locator('#send').evaluate("el=>getComputedStyle(el).transitionDuration")=='0s'
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
@@ -120,3 +132,7 @@ def test_rendered_before_after_and_mobile_screenshots(browser_page):
     page.locator('#sidebar-toggle').click();page.screenshot(path=str(output/'06-mobile-navigation.png'),full_page=True)
     page.keyboard.press('Escape');page.locator('#files-open').click();page.screenshot(path=str(output/'07-files.png'),full_page=True)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.get_by_role('button',name='Close files',exact=True).click()
+    page.set_viewport_size({'width':1440,'height':900})
+    page.locator('#history button').first.click();expect(page.locator('.turn.assistant')).to_be_visible()
+    page.screenshot(path=str(output/'08-conversation.png'),full_page=True)
