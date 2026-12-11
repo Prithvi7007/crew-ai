@@ -17,7 +17,9 @@ def test_health_auto_recovers_without_losing_draft_or_model(browser_page, ollama
     expect(page.locator('#send')).to_be_enabled()
     page.locator('#model').select_option('large-test-model')
     page.locator('#prompt').fill('Keep this unsent draft')
+    if width<=800:page.locator('#sidebar-toggle').click()
     page.locator('#history-search').fill('Keep this query')
+    if width<=800:page.locator('#sidebar-close').click()
     ollama_control['offline'] = True
     expect(page.locator('#health-summary')).to_contain_text('Desktop connection unavailable', timeout=15000)
     expect(page.locator('#send')).to_be_disabled()
@@ -58,6 +60,7 @@ def test_real_development_queue_cancel_and_waiting_chat_stop(browser_page, ollam
     expect(page.locator('#stop')).to_be_hidden()
     assert len(ollama_control['calls']) == 1
     assert page.request.get(base + '/api/conversations').json() == []
+    page.locator('#health-toggle').click()
     page.get_by_role('button', name='Cancel development request ' + job[:8], exact=True).click()
     expect(page.locator('#activity-list button')).to_have_count(0, timeout=10000)
     ollama_control['hold'] = False

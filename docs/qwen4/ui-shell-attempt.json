@@ -1,0 +1,19 @@
+{
+  "task_id": "0d73b01f-7b56-4124-8e43-2857e99e1fdb",
+  "request_id": "crew-ai-ui-shell-review-65k-1",
+  "state": "failed",
+  "model": "qwen4:latest",
+  "requested_context": 65536,
+  "output_tokens": 1400,
+  "think": false,
+  "prompt_sha256": "4a3a5cd78d72f81bf322c22be98056f9b4d38f6a3b979bd016244001faae2767",
+  "metrics": null,
+  "error": "Generation failed. Inspect desktop Ollama, model capacity, and requested settings.",
+  "created": 1797023768.1030052,
+  "updated": 1797023893.2125525,
+  "submitted_revision": "62acf15721a45ff3d6403bf6bde419b5a4650770",
+  "application_revision": "62acf15721a45ff3d6403bf6bde419b5a4650770",
+  "code_applied": false,
+  "code_executed": false,
+  "review_note": "No generated code was returned or applied. The disclosure and navigation helpers were authored directly and independently tested; requested context was not verified for this failed attempt."
+}

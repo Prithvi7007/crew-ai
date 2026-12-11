@@ -29,6 +29,9 @@
     byId('file-tools').setAttribute('aria-busy', String(pending));
     for (const el of byId('file-list').querySelectorAll('input,button')) el.disabled = pending || busy;
     byId('file-summary').textContent = `Files · ${selected.size} selected`;
+    if(!capabilities.search || !enabled('web'))byId('web-search').checked=false;
+    if(!capabilities.python || !(enabled('python') || globalThis.CrewWorkspace?.project.settings.plugins.some(p=>p.includes('@'))))byId('allow-python').checked=false;
+    globalThis.CrewShell?.filesChanged(selected.size,busy);globalThis.CrewShell?.refreshTools();
   }
   function renderFiles() {
     byId('file-list').replaceChildren();
@@ -132,7 +135,8 @@
       result.exit_code === 0 ? 'Completed' : result.exit_code === null ? 'Unavailable' : `Exit ${result.exit_code}`;
     details.append(node('summary', (result.plugin?.key || 'Python') + ' · ' + state));
     if(result.plugin)details.append(node('p', 'Plugin SHA-256: '+result.plugin.digest));
-    const code = node('pre'); code.append(node('code', result.code)); details.append(code);
+    const inspection=node('details',undefined,'execution-code');inspection.append(node('summary','View Python code'));
+    const code = node('pre'); code.append(node('code', result.code)); inspection.append(code);details.append(inspection);
     if (!running) {
       details.append(node('b', 'Standard output'), node('pre', result.stdout || '(empty)'));
       if (result.stderr) details.append(node('b', 'Standard error'), node('pre', result.stderr));
@@ -155,7 +159,7 @@
   }
   function renderContext(parent,allocation){
     parent.querySelector('.context-result')?.remove();
-    parent.append(node('p', `Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`, 'metrics context-result'));
+    const details=node('details',undefined,'metrics context-result');details.append(node('summary',`Context usage${allocation.omitted_messages ? ' · '+allocation.omitted_messages+' messages omitted' : ''}`),node('p',`Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`));parent.append(details);
   }
   globalThis.CrewResearch = {
     snapshot() {

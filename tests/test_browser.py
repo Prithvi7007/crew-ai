@@ -138,7 +138,7 @@ def test_chat_streams_persists_and_shows_build(browser_page):
     from playwright.sync_api import expect
     page, base = browser_page
     page.goto(base)
-    expect(page.locator('#build')).to_have_text('v0.6.0 · browser-test')
+    expect(page.locator('#build')).to_have_text('v0.6.1 · browser-test')
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#model')).to_have_value('small-test-model')
     page.get_by_role('textbox', name='Message', exact=True).fill('Browser connection test')
@@ -161,6 +161,7 @@ def test_reconnect_preserves_draft_and_mobile_fits(browser_page):
     expect(page.locator('#status')).to_have_text('Ollama is unreachable.')
     page.locator('#prompt').fill('Keep my draft')
     page.unroute('**/api/models')
+    page.locator('#health-toggle').click()
     page.get_by_role('button', name='Retry connection').click()
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#prompt')).to_have_value('Keep my draft')

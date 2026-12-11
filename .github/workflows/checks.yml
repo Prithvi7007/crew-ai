@@ -46,6 +46,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -62,12 +63,21 @@ jobs:
           node --check static/app.js
           node --check static/research.js
           node --check static/workspace.js
+          node --check static/ui-shell.js
+          node --check static/disclosure.js
       - name: History request races
-        run: node --test tests/test_history_races.mjs tests/test_workspace_races.mjs
+        run: node --test tests/test_history_races.mjs tests/test_workspace_races.mjs tests/test_disclosure.mjs
       - name: Install browser
         run: python -m playwright install --with-deps chromium
       - name: Browser chat, reconnect, and mobile flows
         run: python -m pytest -q -m browser
+      - name: Retain synthetic UI review screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crew-ai-ui-review-${{ github.sha }}
+          path: output/ui-review/*
+          if-no-files-found: ignore
       - name: Build versioned source package
         run: python scripts/package_release.py --output output/releases
       - name: Retain package and checksum for review

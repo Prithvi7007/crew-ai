@@ -36,7 +36,7 @@
     if (busy || uploading) return;
     drafts.set(project.id,$('prompt').value);
     const next=projects.find(p=>p.id===id);if (!next) return;
-    const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;
+    const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;globalThis.CrewShell?.projectChanged(project);
     ready=false;controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
     $('context').value=String(project.settings.context);$('output-tokens').value=String(project.settings.output_tokens);
     $('think').checked=project.settings.think;$('background-run').checked=id!=='personal';applyModel();estimate();
@@ -68,7 +68,7 @@
         name:$('project-name').value.trim(),instructions:$('project-instructions').value,
         settings:{...current,context_mode:$('context-mode').value}}));
       await listProjects();$('project-dialog').close();
-      if (creating) await switchProject(next.id);else {project=next;renderProjects();ui.status('Project settings saved for future runs');}
+      if (creating) await switchProject(next.id);else {project=next;renderProjects();globalThis.CrewShell?.projectChanged(project);ui.status('Project settings saved for future runs');}
     } catch(e) { error('project-error',e); }
     finally {form.dataset.pending='false';form.querySelectorAll('button').forEach(b=>{b.disabled=false;});}
   };
@@ -186,7 +186,11 @@
       $('comparison').replaceChildren();
       for(const run of result.runs) {
         const section=node('section');section.append(node('h3',run.request.content),node('p',run.state+' · '+run.id));
-        const pre=node('pre',JSON.stringify({settings:run.request,instructions:run.plan.instructions,files:run.plan.files,plugins:run.plan.plugins.map(p=>({key:p.key,digest:p.digest})),context:run.evidence.context,metrics:run.metrics,error:run.error},null,2));section.append(pre);
+        const facts=node('dl');
+        for(const [label,value] of Object.entries({Model:run.request.model,Context:run.request.context+' tokens',Output:run.request.output_tokens+' tokens',Think:run.request.think?'On':'Off',Files:run.plan.files.map(f=>f.name).join(', ')||'None',Plugins:run.plan.plugins.map(p=>p.name+' '+p.version).join(', ')||'Built-in tools'})){facts.append(node('dt',label),node('dd',String(value)));}
+        section.append(facts);
+        if(run.plan.instructions)section.append(node('p',run.plan.instructions));
+        const details=node('details');details.append(node('summary','Inspect recorded settings and versions'),node('pre',JSON.stringify({settings:run.request,files:run.plan.files,plugins:run.plan.plugins.map(p=>({key:p.key,digest:p.digest})),context:run.evidence.context,metrics:run.metrics,error:run.error},null,2)));section.append(details);
         const body=node('div');ui.renderMarkdown(body,run.response);section.append(body);globalThis.CrewResearch.render(section,run.evidence);$('comparison').append(section);
       }
       $('compare-dialog').showModal();
