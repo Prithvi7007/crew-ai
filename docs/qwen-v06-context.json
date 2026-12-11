@@ -27,6 +27,7 @@
   "submitted_revision": "4fd58813146fab13be1fb9bb43bd0972bc49646b",
   "application_revision": "4fd58813146fab13be1fb9bb43bd0972bc49646b",
   "code_applied": true,
-  "code_executed": false,
-  "review_notes": "Used as a starting point. Query-overhead validation, integer/type validation and simpler selection metadata added by reviewer. Tests cover non-ASCII, pair integrity and no mutation."
+  "code_executed": true,
+  "review_notes": "Used as a starting point. Query-overhead validation, integer/type validation and simpler selection metadata added by reviewer. Tests cover non-ASCII, pair integrity and no mutation.",
+  "execution_scope": "Reviewed module tested by automated regressions. The original Local LLM Lab job generated text; it did not apply or execute the code."
 }

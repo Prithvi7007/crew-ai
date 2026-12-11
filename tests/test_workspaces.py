@@ -316,3 +316,19 @@ def test_recent_history_snapshots_only_selected_pairs_and_reports_omissions(clie
     assert run['evidence']['context']['omitted_messages']==run['plan']['history_omitted']
     assert run['plan']['history'][-1]['content'].startswith('99 ')
     with closing(a.db()) as db:assert db.execute("SELECT count(*) FROM messages WHERE conversation_id='history'").fetchone()[0]==202
+
+
+def test_runner_client_records_artifact_digest(monkeypatch):
+    import base64
+    import hashlib
+    import python_tools
+    raw=b'synthetic forecast 42\n'
+    base=httpx.AsyncClient
+    def handler(request):
+        assert request.url.path=='/run'
+        return httpx.Response(200,json={'stdout':'42','stderr':'','exit_code':0,'timed_out':False,
+            'artifacts':[{'name':'forecast.csv','size':len(raw),'data':base64.b64encode(raw).decode()}]})
+    monkeypatch.setattr(python_tools,'SOCKET','/private/runner.sock')
+    monkeypatch.setattr(python_tools.httpx,'AsyncClient',lambda *args,**kw:base(transport=httpx.MockTransport(handler)))
+    result=asyncio.run(python_tools.run('print(42)',[]))
+    assert result['artifacts'][0]['sha256']==hashlib.sha256(raw).hexdigest()

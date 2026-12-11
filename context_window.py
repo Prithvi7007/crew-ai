@@ -154,4 +154,3 @@ def choose_history(
     }
 
     return result, metadata
-
