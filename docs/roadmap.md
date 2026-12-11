@@ -9,8 +9,8 @@ The private gateway at https://ai.cadacrew.fun isv0.2.0, revision `7076ca65cc7e9
 | Authentication, models, streaming, history, reconnect, metrics | Existing API and real Chromium checks; real model answers previously observed | Deployedv0.2.0 |
 | Conversation search/rename/delete | PR #5 merged;37 baseline backend checks,16 Chromium cases,6 deterministic race checks; synthetic release persistence/cascade checks passed | Deployedv0.2.0 |
 | Persistent Qwen4 development jobs | PR #4 and real feature work; observed65536 allocation; gateway never executes generated code | Deployed |
-| Cached connection health and safe activity summaries | v0.3 source;13 independent probe checks plus3 shared activity/cancellation checks | Not deployed |
-| Waiting/cancellable chat and visible development activity | v0.3 source;8 client race checks plus real-browser cases in current PR CI | Not deployed |
+| Cached connection health and safe activity summaries | v0.3 source;13 independent probe checks plus5 shared activity/cancellation checks | Not deployed |
+| Waiting/cancellable chat and visible development activity | v0.3 source;10 client race checks plus21 Chromium cases in PR CI | Not deployed |
 | Windows stopped-task recovery and restore | Native disposable Task Scheduler script in current PR CI; user confirmed failure restart is absent | Not installed on desktop |
 | Markdown/code presentation | Next everyday-use slice | Not implemented |
 | Files/retrieval, attributable research and isolated computation | Following product slices | Not implemented |

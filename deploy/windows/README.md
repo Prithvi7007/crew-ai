@@ -8,6 +8,8 @@ The user's verified starting settings were Running, `ExecutionTimeLimit=PT0S`, `
 
 Run the checked-out script in Windows PowerShell under the same Windows account that owns the existing task. If Windows marks the downloaded file as coming from the Internet, review it and unblock that specific file before running it. Use an elevated window only if Windows denies access to that existing task.
 
+The installer supports the project's Interactive user task and S4U user tasks. It does not modify tasks registered with a Windows account password: restoring those through XML would require that account credential. SSH credentials and the existing SSH script are never changed. Disabled restart is restored by removing the optional RestartOnFailure XML element; its Count cannot be empty or zero when that element exists.
+
 ```powershell
 .\deploy\windows\Manage-CrewTunnelRecovery.ps1 -Mode Install
 ```

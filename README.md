@@ -1,6 +1,6 @@
 # CREW AI
 
-Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed atv0.2.0; this branch preparesv0.3.0 connection health, waiting/cancellation and Windows task recovery.
+Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed at v0.2.0; this branch prepares v0.3.0 connection health, waiting/cancellation and Windows task recovery.
 
 Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
 

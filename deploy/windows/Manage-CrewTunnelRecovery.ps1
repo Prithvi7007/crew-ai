@@ -17,6 +17,27 @@ function Get-RecoverySettings($Task) {
 
 function Set-RecoverySettings($Task, $Values) {
     # Update only these settings; never replace the action, principal, credentials or triggers.
+    if ($Values.RestartCount -le 0) {
+        # CIM updates leave invalid empty RestartOnFailure XML when disabling it.
+        # Remove that optional element while preserving the current task definition.
+        if ([string]$Task.Principal.LogonType -notin @('Interactive', 'S4U')) {
+            throw 'Restoring disabled restart requires the original passwordless user-task logon type.'
+        }
+        [xml]$xml = Export-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath
+        $ns = New-Object Xml.XmlNamespaceManager($xml.NameTable)
+        $ns.AddNamespace('t', $xml.DocumentElement.NamespaceURI)
+        $settingsNode = $xml.SelectSingleNode('/t:Task/t:Settings', $ns)
+        $restart = $settingsNode.SelectSingleNode('t:RestartOnFailure', $ns)
+        if ($restart) { $settingsNode.RemoveChild($restart) | Out-Null }
+        $limit = $settingsNode.SelectSingleNode('t:ExecutionTimeLimit', $ns)
+        if (-not $limit) {
+            $limit = $xml.CreateElement('ExecutionTimeLimit', $xml.DocumentElement.NamespaceURI)
+            $settingsNode.AppendChild($limit) | Out-Null
+        }
+        $limit.InnerText = $Values.ExecutionTimeLimit
+        Register-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -Xml $xml.OuterXml -Force | Out-Null
+        return
+    }
     # A fresh CIM object leaves disabled RestartOnFailure absent from its XML.
     # Setting its Count/Interval to null on an existing object emits invalid XML.
     $settings = New-ScheduledTaskSettingsSet
@@ -46,6 +67,9 @@ function Write-RecoveryLog($Record) {
 
 if ($Mode -eq 'Install') {
     $target = Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath
+    if ([string]$target.Principal.LogonType -notin @('Interactive', 'S4U')) {
+        throw 'This installer preserves Interactive/S4U user tasks. Other Windows logon types require credential-aware restoration; no task settings were changed.'
+    }
     $priorSettings = Get-RecoverySettings $target
     $existingWatchdog = Get-ScheduledTask -TaskName $WatchdogName -TaskPath '\' -ErrorAction SilentlyContinue
     $newConfig = -not (Test-Path -LiteralPath $configPath)
