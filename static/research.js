@@ -8,6 +8,10 @@
     if (cls) el.className = cls;
     return el;
   };
+  let refreshSeq=0;
+  const scoped = path => globalThis.CrewWorkspace?.url(path) || path;
+  const enabled = key => !globalThis.CrewWorkspace || globalThis.CrewWorkspace.project.settings.plugins.includes(key);
+  const updateUpload = value => globalThis.CrewWorkspace?.setUploading(value);
   const feedback = text => { byId('file-feedback').textContent = text; };
   async function request(path, options) {
     const r = await fetch(path, options);
@@ -19,9 +23,9 @@
     return r;
   }
   function controls() {
-    byId('file-picker').disabled = pending || busy;
-    byId('web-search').disabled = busy || !capabilities.search;
-    byId('allow-python').disabled = busy || !capabilities.python;
+    byId('file-picker').disabled = pending || busy || !enabled('files');
+    byId('web-search').disabled = busy || !capabilities.search || !enabled('web');
+    byId('allow-python').disabled = busy || !capabilities.python || !(enabled('python') || globalThis.CrewWorkspace?.project.settings.plugins.some(p=>p.includes('@')));
     byId('file-tools').setAttribute('aria-busy', String(pending));
     for (const el of byId('file-list').querySelectorAll('input,button')) el.disabled = pending || busy;
     byId('file-summary').textContent = `Files · ${selected.size} selected`;
@@ -36,19 +40,19 @@
       input.setAttribute('aria-label', `Use ${file.name}`);
       input.onchange = () => { input.checked ? selected.add(file.id) : selected.delete(file.id); controls(); };
       label.append(input, node('span', `${file.name} · ${Math.ceil(file.size / 1024)} KB`));
-      const download = node('a', 'Download'); download.href = '/api/files/' + encodeURIComponent(file.id);
+      const download = node('a', 'Download'); download.href = scoped('/api/files/' + encodeURIComponent(file.id));
       download.download = file.name; download.setAttribute('aria-label', `Download ${file.name}`);
       const remove = node('button', 'Delete'); remove.type = 'button';
       remove.setAttribute('aria-label', `Delete file ${file.name}`);
       remove.onclick = async () => {
         if (!confirm(`Delete ${file.name}? Excerpts already saved in chats will remain.`)) return;
-        pending = true; controls();
+        pending = true; updateUpload(true); controls();
         try {
-          await request('/api/files/' + encodeURIComponent(file.id), {method: 'DELETE'});
+          await request(scoped('/api/files/' + encodeURIComponent(file.id)), {method: 'DELETE'});
           files = files.filter(f => f.id !== file.id); selected.delete(file.id);
           renderFiles(); feedback('File deleted. Saved chat excerpts remain.');
         } catch (error) { feedback(error.message); }
-        finally { pending = false; controls(); }
+        finally { pending = false; updateUpload(false); controls(); }
       };
       li.append(label, download, remove); byId('file-list').append(li);
     }
@@ -56,7 +60,7 @@
     controls();
   }
   byId('file-picker').onchange = async event => {
-    pending = true; controls();
+    pending = true; updateUpload(true); controls();
     const chosen = [...event.target.files];
     let failure = false;
     for (const file of chosen) {
@@ -65,27 +69,31 @@
       }
       feedback(`Uploading and extracting ${file.name}…`);
       try {
-        const saved = await (await request('/api/files?name=' + encodeURIComponent(file.name),
+        const saved = await (await request(scoped('/api/files?name=' + encodeURIComponent(file.name)),
           {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: file})).json();
         files.unshift(saved); selected.add(saved.id); renderFiles();
       } catch (error) { feedback(`${file.name}: ${error.message}`); failure = true; break; }
     }
     if (!failure) feedback('Files ready. Selected excerpts will be included with your next message.');
-    event.target.value = ''; pending = false; controls();
+    event.target.value = ''; pending = false; updateUpload(false); controls();
   };
   byId('files-refresh').onclick = () => refresh();
-  async function refresh() {
-    if (pending || busy) return;
+  async function refresh(restore) {
+    if (busy) return;
+    const own=++refreshSeq;
     pending = true; controls();
     try {
-      capabilities = await (await request('/api/capabilities')).json();
-      files = await (await request('/api/files')).json();
+      const [caps,items] = await Promise.all([
+        request('/api/capabilities').then(r=>r.json()), request(scoped('/api/files')).then(r=>r.json())]);
+      if(own!==refreshSeq)return;
+      capabilities=caps;files=items;
+      if(restore)selected=new Set(restore);
       byId('research-notice').textContent = `PDF, text, Markdown, CSV and code · ${Math.floor(capabilities.upload_bytes / 1048576)} MB per file. ` +
         (capabilities.search ? 'Web sends your message to search engines. ' : 'Web search is not connected. ') +
         (capabilities.python ? `Python runs offline in a disposable container (${capabilities.runner?.seconds ?? 'server-defined'} seconds/run, ${capabilities.python_calls} calls/turn).` : 'Python runner is not ready.');
       renderFiles(); feedback('');
-    } catch (error) { feedback(error.message + ' Use Refresh tools to retry.'); }
-    finally { pending = false; controls(); }
+    } catch (error) { if(own===refreshSeq)feedback(error.message + ' Use Refresh tools to retry.'); }
+    finally { if(own===refreshSeq){pending = false; controls();} }
   }
   function safeWeb(value) {
     try {
@@ -103,7 +111,7 @@
     for (const source of evidence.sources || []) {
       const card = node('section', undefined, 'source-card');
       card.append(node('b', `[${source.label}] ${source.name} · ${source.locator}`));
-      const href = source.kind === 'file' ? '/api/files/' + encodeURIComponent(source.source_id) : safeWeb(source.url);
+      const href = source.kind === 'file' ? scoped('/api/files/' + encodeURIComponent(source.source_id)) : safeWeb(source.url);
       if (href) {
         const link = node('a', source.kind === 'file' ? 'Download file' : source.url);
         link.href = href;
@@ -122,7 +130,8 @@
     details.open = true;
     const state = running ? 'Running…' : result.timed_out ? 'Timed out' :
       result.exit_code === 0 ? 'Completed' : result.exit_code === null ? 'Unavailable' : `Exit ${result.exit_code}`;
-    details.append(node('summary', 'Python · ' + state));
+    details.append(node('summary', (result.plugin?.key || 'Python') + ' · ' + state));
+    if(result.plugin)details.append(node('p', 'Plugin SHA-256: '+result.plugin.digest));
     const code = node('pre'); code.append(node('code', result.code)); details.append(code);
     if (!running) {
       details.append(node('b', 'Standard output'), node('pre', result.stdout || '(empty)'));
@@ -139,25 +148,33 @@
           } catch { button.textContent = 'Download failed — reopen the saved chat to retry'; }
         };
         details.append(button);
+        if(artifact.sha256)details.append(node('small','Artifact SHA-256: '+artifact.sha256));
       }
     }
     parent.append(details);
   }
+  function renderContext(parent,allocation){
+    parent.querySelector('.context-result')?.remove();
+    parent.append(node('p', `Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`, 'metrics context-result'));
+  }
   globalThis.CrewResearch = {
     snapshot() {
       if (pending) throw Error('Wait for file upload or extraction to finish.');
-      return {file_ids: [...selected], web_search: byId('web-search').checked && !!capabilities.search,
-        python: byId('allow-python').checked && !!capabilities.python};
+      return {file_ids: enabled('files') ? [...selected] : [], web_search: byId('web-search').checked && !!capabilities.search && enabled('web'),
+        python: byId('allow-python').checked && !byId('allow-python').disabled && !!capabilities.python};
     },
+    refresh,
     setBusy(value) { busy = value; controls(); },
-    reset() { selected.clear(); renderFiles(); },
+    reset() { ++refreshSeq; pending=false;selected.clear();byId('web-search').checked=false;byId('allow-python').checked=false;renderFiles(); },
     render(parent, evidence) {
+      if(evidence.context)renderContext(parent,evidence.context);
       renderSources(parent, evidence);
       for (const result of evidence.python || []) renderPython(parent, result);
     },
     event(parent, item) {
+      if (item.type === 'context')renderContext(parent,item.allocation);
       if (item.type === 'sources') renderSources(parent, item.evidence);
-      if (item.type === 'tool_start') renderPython(parent, {code: item.code}, true);
+      if (item.type === 'tool_start') renderPython(parent, {code: item.code,plugin:item.plugin}, true);
       if (item.type === 'tool_result') renderPython(parent, item.result);
     }
   };

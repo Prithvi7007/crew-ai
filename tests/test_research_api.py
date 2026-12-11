@@ -66,8 +66,8 @@ def test_auth_origin_invalid_and_missing_files(research_client):
     assert c.get('/api/files', auth=('x', 'y')).status_code == 401
     assert c.post('/api/files?name=a.txt', content=b'ok', headers={'Origin': 'https://evil.invalid'}).status_code == 403
     assert c.post('/api/files?name=../a.txt', content=b'ok').status_code == 422
-    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'hello', 'file_ids': ['missing']}))
-    assert out[-1]['type'] == 'error' and calls == [] and not a.lock.locked()
+    out = c.post('/api/chat', json={'model': 'test', 'content': 'hello', 'file_ids': ['missing']})
+    assert out.status_code == 404 and calls == [] and not a.lock.locked()
 
 
 def test_tool_flags_off_never_send_files_or_run_search_python(research_client, monkeypatch):

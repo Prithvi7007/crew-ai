@@ -1,0 +1,215 @@
+/* Projects, plugin consent and durable run views. All supplied content stays text. */
+(() => {
+  const $ = id => document.getElementById(id), ui = globalThis.CrewChatUI;
+  const node = (tag,text) => Object.assign(document.createElement(tag),text===undefined?{}:{textContent:text});
+  let project = {id:'personal',settings:{plugins:['files','web','python']}}, projects = [], epoch = 0;
+  let ready = false, busy = false, uploading = false, creating = false, selectedRun = null, runVersion = '';
+  let mutating=false;
+  let polling = false, submitKey = null, submittedBody = '', grantsPending = false;
+  const drafts = new Map(), compared = new Set();
+  const url = (path,id=project.id) => id==='personal' ? path : path+(path.includes('?')?'&':'?')+'project_id='+encodeURIComponent(id);
+  const json = async (path,options) => (await ui.api(path,options)).json();
+  const send = (method,body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const error = (id,e) => { $(id).textContent=e.message; };
+  function controls() {
+    for (const id of ['project-select','project-new','project-settings','plugins-open','runs-open','background-run','output-tokens']) $(id).disabled=busy || uploading || mutating || !ready;
+    ui.connectionControls();
+  }
+  function mutation(value){
+    mutating=value;controls();
+    for(const el of $('plugin-dialog').querySelectorAll('input,button'))el.disabled=value;
+  }
+  function settings() {
+    return {project_id:project.id,context:Number($('context').value),output_tokens:Number($('output-tokens').value),
+      think:$('think').checked,context_mode:project.settings.context_mode || 'strict'};
+  }
+  function applyModel() {
+    if (project.settings.model && [...$('model').options].some(o=>o.value===project.settings.model)) $('model').value=project.settings.model;
+  }
+  function renderProjects() {
+    $('project-select').replaceChildren();
+    for (const p of projects) { const option=node('option',p.name);option.value=p.id;$('project-select').append(option); }
+    $('project-select').value=project.id;
+  }
+  async function listProjects() { projects=await json('/api/projects');renderProjects(); }
+  async function switchProject(id) {
+    if (busy || uploading) return;
+    drafts.set(project.id,$('prompt').value);
+    const next=projects.find(p=>p.id===id);if (!next) return;
+    const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;
+    ready=false;controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
+    $('context').value=String(project.settings.context);$('output-tokens').value=String(project.settings.output_tokens);
+    $('think').checked=project.settings.think;$('background-run').checked=id!=='personal';applyModel();estimate();
+    globalThis.CrewResearch.reset();
+    try {
+      await Promise.all([ui.history(),globalThis.CrewResearch.refresh(project.settings.file_ids)]);
+      if (own!==epoch)return;
+      ready=true;controls();if(wasReady)ui.status('');
+      await poll();
+    } catch(e) { if (own===epoch) { ready=true;controls();ui.status(e.message); } }
+  }
+  $('project-select').onchange=()=>switchProject($('project-select').value);
+  function editProject(create) {
+    creating=create;$('project-heading').textContent=create?'Create project':'Project settings';
+    $('project-name').value=create?'':project.name;$('project-instructions').value=create?'':project.instructions;
+    $('context-mode').value=create?'strict':project.settings.context_mode;$('project-error').textContent='';
+    $('project-remove').hidden=create || project.id==='personal';$('project-dialog').showModal();$('project-name').focus();
+  }
+  $('project-new').onclick=()=>editProject(true);$('project-settings').onclick=()=>editProject(false);
+  $('project-form').onsubmit=async e=>{
+    e.preventDefault();const form=e.currentTarget; if (form.dataset.pending==='true')return;
+    form.dataset.pending='true';form.querySelectorAll('button').forEach(b=>{b.disabled=true;});
+    try {
+      let next=project;
+      if (creating) next=await json('/api/projects',send('POST',{name:$('project-name').value.trim()}));
+      const current=creating ? next.settings : {...project.settings,...settings(),model:$('model').value,file_ids:globalThis.CrewResearch.snapshot().file_ids};
+      delete current.project_id;
+      next=await json('/api/projects/'+encodeURIComponent(next.id),send('PATCH',{
+        name:$('project-name').value.trim(),instructions:$('project-instructions').value,
+        settings:{...current,context_mode:$('context-mode').value}}));
+      await listProjects();$('project-dialog').close();
+      if (creating) await switchProject(next.id);else {project=next;renderProjects();ui.status('Project settings saved for future runs');}
+    } catch(e) { error('project-error',e); }
+    finally {form.dataset.pending='false';form.querySelectorAll('button').forEach(b=>{b.disabled=false;});}
+  };
+  $('project-remove').onclick=async()=>{
+    if (!confirm('Delete this project, its conversations, files and run history? This cannot be undone.'))return;
+    try { await ui.api('/api/projects/'+encodeURIComponent(project.id),{method:'DELETE'});$('project-dialog').close();await listProjects();await switchProject('personal'); }
+    catch(e) {error('project-error',e);}
+  };
+  document.querySelectorAll('[data-close]').forEach(b=>{b.onclick=()=>{if(mutating || $('project-form').dataset.pending==='true')return;$(b.dataset.close).close();};});
+  $('plugin-dialog').addEventListener('cancel',e=>{if(mutating)e.preventDefault();});
+  $('project-dialog').addEventListener('cancel',e=>{if($('project-form').dataset.pending==='true')e.preventDefault();});
+  async function renderPlugins() {
+    const catalog=await json('/api/plugins');$('plugin-list').replaceChildren();
+    for(const plugin of catalog) {
+      const section=node('section');section.className='plugin-card';
+      const label=node('label'), checkbox=node('input');checkbox.type='checkbox';checkbox.disabled=mutating;checkbox.checked=project.settings.plugins.includes(plugin.key);
+      checkbox.setAttribute('aria-label','Enable '+plugin.name+' '+plugin.version);
+      checkbox.onchange=async()=>{
+        if(grantsPending || mutating)return;grantsPending=true;mutation(true);
+        for(const el of $('plugin-list').querySelectorAll('input,button'))el.disabled=true;
+        try {
+          const plugins=project.settings.plugins.filter(k=>k!==plugin.key);
+          if(checkbox.checked)plugins.push(plugin.key);
+          project=await json('/api/projects/'+encodeURIComponent(project.id),send('PATCH',{settings:{plugins}}));
+          projects=projects.map(p=>p.id===project.id?project:p);$('plugin-error').textContent='Grants saved for future runs.';
+          await globalThis.CrewResearch.refresh();
+        } catch(e) {error('plugin-error',e);}
+        finally {grantsPending=false;mutation(false);await renderPlugins();}
+      };
+      label.append(checkbox,node('strong',plugin.name+' · '+plugin.version));section.append(label,node('p',plugin.description),node('small',plugin.access));
+      const details=node('details');details.append(node('summary',plugin.runtime==='builtin'?'Tool details':'Inspect code, schema and SHA-256'));
+      details.append(node('pre',JSON.stringify(plugin,null,2)));section.append(details);
+      if(plugin.runtime!=='builtin') {
+        const remove=node('button','Uninstall version');remove.type='button';remove.onclick=async()=>{
+          if(!confirm('Uninstall '+plugin.key+'? Existing runs retain their frozen version.'))return;
+          if(mutating)return;mutation(true);
+          try {await ui.api('/api/plugins/'+encodeURIComponent(plugin.id)+'/'+encodeURIComponent(plugin.version),{method:'DELETE'});await listProjects();project=projects.find(p=>p.id===project.id);await renderPlugins();await globalThis.CrewResearch.refresh();}
+          catch(e) {error('plugin-error',e);}finally{mutation(false);}
+        };section.append(remove);
+      }
+      $('plugin-list').append(section);
+    }
+  }
+  $('plugins-open').onclick=async()=>{
+    $('plugin-error').textContent='';$('plugin-dialog').showModal();
+    try {await renderPlugins();}catch(e){error('plugin-error',e);}
+  };
+  $('plugin-example').onclick=async()=>{
+    if(mutating)return;mutation(true);
+    try{await json('/api/plugins',send('POST',await json('/api/plugins/example')));await renderPlugins();$('plugin-error').textContent='Forecast baseline installed. Inspect and enable it for this project.';}catch(e){error('plugin-error',e);}finally{mutation(false);}
+  };
+  $('plugin-file').onchange=async e=>{
+    const file=e.target.files[0];if(!file || mutating)return;mutation(true);
+    try {const manifest=JSON.parse(await file.text());await json('/api/plugins',send('POST',manifest));await renderPlugins();$('plugin-error').textContent='Installed. Inspect the code and enable this version for your project.';}
+    catch(e2){error('plugin-error',e2);}finally{e.target.value='';mutation(false);}
+  };
+  async function openRun(id) {
+    const own=epoch;selectedRun=id;runVersion='';$('runs-dialog').close();
+    try {const run=await json(url('/api/runs/'+encodeURIComponent(id)));if(own!==epoch || selectedRun!==id)return;ui.showRun(run);runVersion=String(run.updated);}
+    catch(e){if(own===epoch)ui.status(e.message);}
+  }
+  async function renderRuns(runs) {
+    $('run-list').replaceChildren();
+    if(!runs.length)$('run-list').append(node('p','No background runs in this project yet.'));
+    for(const run of runs) {
+      const row=node('section');row.className='run-card';
+      const choose=node('input');choose.type='checkbox';choose.checked=compared.has(run.id);choose.setAttribute('aria-label','Compare '+run.title);
+      choose.onchange=()=>{choose.checked?compared.add(run.id):compared.delete(run.id);};
+      const open=node('button',run.title+' · '+run.state);open.type='button';open.onclick=()=>openRun(run.id);
+      row.append(choose,open,node('small',run.model+' · '+new Date(run.created*1000).toLocaleString()));
+      if(['queued','running'].includes(run.state)) {
+        const cancel=node('button','Cancel run');cancel.type='button';cancel.onclick=async()=>{
+          cancel.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/cancel'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);cancel.disabled=false;}
+        };row.append(cancel);
+      } else {
+        const retry=node('button','Retry with current instructions and plugins');retry.type='button';retry.onclick=async()=>{
+          retry.disabled=true;const own=epoch,targetProject=project.id;
+          try {
+            const old=await json(url('/api/runs/'+run.id,targetProject));
+            if(own!==epoch)return;
+            if(!confirm('Start a new linked run with the previous message, model, context and files, plus current project instructions and enabled plugin versions?')){retry.disabled=false;return;}
+            const saved=await json('/api/runs',send('POST',{request_key:crypto.randomUUID(),parent_run_id:old.id,chat:{...old.request,project_id:targetProject}}));
+            if(own!==epoch)return;compared.clear();await openRun(saved.id);
+          } catch(e){if(own===epoch)error('runs-error',e);retry.disabled=false;}
+        };row.append(retry);
+      }
+      $('run-list').append(row);
+    }
+  }
+  let listSignature='';
+  async function poll(force=false) {
+    if(polling || !ready || document.hidden)return;
+    polling=true;const own=epoch,id=project.id,view=selectedRun;
+    try {
+      const runs=await json(url('/api/runs',id));if(own!==epoch)return;
+      const signature=JSON.stringify(runs);
+      $('runs-open').textContent='Runs'+(runs.some(r=>['queued','running'].includes(r.state))?' · active':'');
+      if($('runs-dialog').open && (force || signature!==listSignature)){await renderRuns(runs);listSignature=signature;}
+      const changed=runs.find(r=>r.id===view);
+      if(view && changed && String(changed.updated)!==runVersion) {
+        const run=await json(url('/api/runs/'+view,id));
+        if(own!==epoch || selectedRun!==view)return;ui.showRun(run);runVersion=String(run.updated);
+        if(run.state==='completed')await ui.history();
+      }
+    } catch(e){if(own===epoch){if($('runs-dialog').open)error('runs-error',e);else if(view)ui.status(e.message);}}
+    finally {polling=false;}
+  }
+  $('runs-open').onclick=()=>{$('runs-error').textContent='';$('runs-dialog').showModal();poll(true);};
+  $('runs-compare').onclick=async()=>{
+    if(compared.size!==2){$('runs-error').textContent='Select exactly two runs to compare.';return;}
+    const own=epoch;
+    try {
+      const [left,right]=[...compared],result=await json(url('/api/runs/compare?left='+encodeURIComponent(left)+'&right='+encodeURIComponent(right)));
+      if(own!==epoch)return;
+      $('comparison').replaceChildren();
+      for(const run of result.runs) {
+        const section=node('section');section.append(node('h3',run.request.content),node('p',run.state+' · '+run.id));
+        const pre=node('pre',JSON.stringify({settings:run.request,instructions:run.plan.instructions,files:run.plan.files,plugins:run.plan.plugins.map(p=>({key:p.key,digest:p.digest})),context:run.evidence.context,metrics:run.metrics,error:run.error},null,2));section.append(pre);
+        const body=node('div');ui.renderMarkdown(body,run.response);section.append(body);globalThis.CrewResearch.render(section,run.evidence);$('comparison').append(section);
+      }
+      $('compare-dialog').showModal();
+    } catch(e){if(own===epoch)error('runs-error',e);}
+  };
+  async function submit(chat) {
+    const own=epoch,draft=$('prompt').value,body=JSON.stringify({...chat,...settings()});
+    if(body!==submittedBody || !submitKey){submitKey=crypto.randomUUID();submittedBody=body;}
+    ui.setBusy(true);
+    try {
+      const run=await json('/api/runs',send('POST',{request_key:submitKey,chat:JSON.parse(body)}));
+      submitKey=null;submittedBody='';if(own!==epoch)return;
+      if($('prompt').value===draft)$('prompt').value='';await openRun(run.id);ui.status('Run saved. You can refresh or switch projects.');
+    } catch(e){if(own===epoch)ui.status(e.message+' · Your draft is kept. Retry uses the same request key.');}
+    finally {ui.setBusy(false);}
+  }
+  function estimate(){const s=settings();$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
+  for(const id of ['prompt','context','output-tokens'])$(id).addEventListener('input',estimate);estimate();
+  globalThis.CrewWorkspace={url,settings,submit,applyModel,background:()=>$('background-run').checked,
+    get ready(){return ready;},get project(){return project;},
+    setBusy(value){busy=value;controls();},setUploading(value){uploading=value;controls();},
+    detach(){selectedRun=null;runVersion='';}};
+  setInterval(()=>poll(),2000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+  listProjects().then(()=>switchProject('personal')).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
+})();

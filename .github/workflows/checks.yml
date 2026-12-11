@@ -61,8 +61,9 @@ jobs:
         run: |
           node --check static/app.js
           node --check static/research.js
+          node --check static/workspace.js
       - name: History request races
-        run: node --test tests/test_history_races.mjs
+        run: node --test tests/test_history_races.mjs tests/test_workspace_races.mjs
       - name: Install browser
         run: python -m playwright install --with-deps chromium
       - name: Browser chat, reconnect, and mobile flows

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "runtime": "isolated_python",
+  "id": "forecast-baseline",
+  "name": "Forecast baseline",
+  "version": "1.0.0",
+  "description": "Run a simple last-value forecasting baseline on exactly one selected CSV. Supply its numeric target column and optional positive horizon. Read validated arguments from /work/input/plugin-arguments.json. Outputs forecast.csv and summary.json; no accuracy or model-selection claim.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "column": {
+        "type": "string",
+        "description": "Numeric target column in the selected CSV"
+      },
+      "horizon": {
+        "type": "integer",
+        "description": "Positive number of future steps (default 4)"
+      }
+    },
+    "required": [
+      "column"
+    ],
+    "additionalProperties": false
+  },
+  "code": "import csv, json, math, statistics\nfrom pathlib import Path\nargs=json.loads(Path('/work/input/plugin-arguments.json').read_text())\nfiles=list(Path('/work/input').glob('*.csv'))\nif len(files)!=1:\n    raise ValueError('Select exactly one CSV for this example')\ncolumn=args['column']; horizon=args.get('horizon',4)\nif horizon<1:\n    raise ValueError('horizon must be positive')\nwith files[0].open(newline='') as f:\n    rows=list(csv.DictReader(f))\nvalues=[float(row[column]) for row in rows]\nif not values or any(not math.isfinite(v) for v in values):\n    raise ValueError('The selected column must contain finite numeric values')\n# A last-value baseline; never present this example as an optimized forecasting model.\nresult={'method':'last-value baseline','rows':len(values),'column':column,\n        'mean':statistics.mean(values),'last':values[-1],'horizon':horizon,\n        'validation':'No model selection or holdout validation performed.'}\nPath('/work/output').mkdir(exist_ok=True)\nwith Path('/work/output/forecast.csv').open('w',newline='') as f:\n    writer=csv.writer(f);writer.writerow(['step','forecast'])\n    for step in range(1,horizon+1):writer.writerow([step,values[-1]])\nPath('/work/output/summary.json').write_text(json.dumps(result,indent=2))\nprint(json.dumps(result))\n"
+}

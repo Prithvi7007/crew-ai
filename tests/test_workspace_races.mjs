@@ -1,0 +1,82 @@
+// Deterministic delayed-response regressions against the actual workspace client.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {setImmediate} from 'node:timers/promises';
+import {randomUUID} from 'node:crypto';
+import test from 'node:test';
+import vm from 'node:vm';
+const source=readFileSync(new URL('../static/workspace.js',import.meta.url),'utf8');
+const tick=()=>setImmediate();
+const response=body=>({json:async()=>body});
+class Element {
+  constructor(tag='div'){Object.assign(this,{tag,children:[],listeners:{},dataset:{},value:'',textContent:'',checked:false});}
+  get options(){return this.children;}
+  append(...items){this.children.push(...items);}
+  replaceChildren(...items){this.children=[];this.append(...items);}
+  querySelectorAll(){return this.children.flatMap(x=>[x,...x.querySelectorAll()]).filter(x=>['input','button'].includes(x.tag));}
+  addEventListener(kind,fn){this.listeners[kind]=fn;}
+  setAttribute(k,v){this[k]=v;}
+  showModal(){this.open=true;}
+  close(){this.open=false;}
+  focus(){}
+}
+async function client(){
+  const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
+  const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
+  const lab={element,requests:[],runs:[],intercept:null};let context;
+  const api=async(path,options={})=>{
+    lab.requests.push({path,options});const held=lab.intercept?.(path,options);if(held)return held;
+    const u=new URL(path,'https://fixture.invalid');
+    if(u.pathname==='/api/projects')return response(projects);
+    if(u.pathname==='/api/runs')return response(options.method==='POST'?{...lab.saved,id:'saved'}:lab.runs);
+    if(u.pathname==='/api/runs/saved')return response(lab.saved);
+    throw Error('Unexpected request '+path);
+  };
+  const ui={api,history:async()=>{},reset(){},status(text){element('status').textContent=text;},
+    connectionControls(){},setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},renderMarkdown(){}};
+  context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag),querySelectorAll:()=>[],hidden:false,addEventListener(){}},
+    CrewChatUI:ui,CrewResearch:{reset(){},refresh:async()=>{},snapshot:()=>({file_ids:[]}),render(){}},
+    crypto:{randomUUID},TextEncoder,confirm:()=>true,setInterval(){},URL});
+  vm.runInContext(source,context);await tick();
+  lab.switch=async id=>{element('project-select').value=id;await element('project-select').onchange();};
+  lab.workspace=context.CrewWorkspace;
+  lab.showRuns=async()=>{element('runs-open').onclick();await tick();};
+  return lab;
+}
+const saved={id:'saved',state:'completed',updated:1,request:{content:'submitted'},plan:{plugins:[],files:[]},response:'done',evidence:{},metrics:{}};
+
+test('project creation/switch label matches the selected workspace and Personal retains legacy URLs',async()=>{
+  const lab=await client();await lab.switch('p1');assert.equal(lab.element('project-select').value,'p1');
+  assert.match(lab.workspace.url('/api/files'),/project_id=p1/);await lab.switch('personal');
+  assert.equal(lab.workspace.url('/api/conversations/c1'),'/api/conversations/c1');
+});
+
+test('delayed background submission keeps a newer draft',async()=>{
+  const lab=await client();await lab.switch('p1');lab.saved=saved;
+  let finish;const held=new Promise(resolve=>{finish=resolve;});
+  lab.intercept=(path,opts)=>path==='/api/runs'&&opts.method==='POST'?held:undefined;
+  lab.element('prompt').value='submitted';const sending=lab.workspace.submit({model:'fixture',content:'submitted'});
+  lab.element('prompt').value='new unsent draft';finish(response(saved));await sending;
+  assert.equal(lab.element('prompt').value,'new unsent draft');
+});
+
+test('delayed retry cannot submit the previous prompt into a new project',async()=>{
+  const lab=await client();await lab.switch('p1');lab.runs=[{id:'old',title:'Old run',model:'fixture',state:'completed',created:1}];
+  await lab.showRuns();let finish;const held=new Promise(resolve=>{finish=resolve;});
+  lab.intercept=path=>path.startsWith('/api/runs/old')?held:undefined;
+  const retry=lab.element('run-list').children[0].children.find(x=>x.textContent.startsWith('Retry'));
+  const retrying=retry.onclick();lab.element('runs-dialog').close();await lab.switch('p2');
+  finish(response({...saved,id:'old'}));await retrying;
+  assert.equal(lab.requests.filter(r=>r.options.method==='POST').length,0);
+  assert.equal(lab.workspace.project.id,'p2');assert.equal(lab.shown,undefined);
+});
+
+test('delayed comparison cannot open results in a different project',async()=>{
+  const lab=await client();await lab.switch('p1');lab.runs=['a','b'].map(id=>({id,title:id,model:'fixture',state:'completed',created:1}));
+  await lab.showRuns();for(const row of lab.element('run-list').children){row.children[0].checked=true;row.children[0].onchange();}
+  let finish;const held=new Promise(resolve=>{finish=resolve;});lab.intercept=path=>path.startsWith('/api/runs/compare')?held:undefined;
+  const comparing=lab.element('runs-compare').onclick();lab.element('runs-dialog').close();await lab.switch('p2');
+  finish(response({runs:[saved,saved]}));await comparing;
+  assert.notEqual(lab.element('compare-dialog').open,true);assert.equal(lab.workspace.project.id,'p2');
+});
