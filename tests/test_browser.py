@@ -186,8 +186,14 @@ def test_markdown_stream_and_reload(browser_page, ollama_control):
     });""")
     page.goto(base)
     expect(page.locator('#send')).to_be_enabled()
+    ollama_control['hold'] = True
     page.locator('#prompt').fill('**User text stays literal**')
     page.locator('#send').click()
+    try:
+        expect(page.locator('.turn.assistant .body').get_by_role('heading', name='Res', exact=True)).to_be_visible()
+        expect(page.locator('#status')).to_have_text('Generating…')
+    finally:
+        ollama_control['release'].set()
     expect(page.locator('#status')).to_have_text('Saved to history')
 
     def assert_rendered():
