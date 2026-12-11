@@ -12,6 +12,7 @@ from uuid import uuid4
 from connection_health import ConnectionHealth
 
 import httpx
+import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -157,6 +158,17 @@ class Chat(BaseModel):
     think: bool = False
 
 
+class ChatStream(StreamingResponse):
+    async def stream_response(self, send):
+        try:
+            await super().stream_response(send)
+        finally:
+            # Cancellation can arrive in ASGI send while the generator is paused at yield.
+            # Close it explicitly so its request/slot cleanup does not depend on garbage collection.
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 @app.post('/api/chat', dependencies=[Depends(auth)])
 async def chat(req: Chat):
     if not req.content.strip():
@@ -178,6 +190,11 @@ async def chat(req: Chat):
         chunks = []
         def event(kind, **payload):
             return json.dumps({'type': kind, **payload}, ensure_ascii=False) + '\n'
+        def release_slot():
+            chat_requests.pop(identifier, None)
+            if entry['owns_slot']:
+                entry['owns_slot'] = False
+                lock.release()
         try:
             yield event('queued', request_id=identifier)
             await lock.acquire()
@@ -220,6 +237,7 @@ async def chat(req: Chat):
                                 c.executemany('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', [(cid,'user',req.content),(cid,'assistant',''.join(chunks))])
                             duration = d.get('eval_duration', 0)
                             entry['state'] = 'completed'
+                            release_slot()
                             yield event('done', conversation_id=cid, metrics={'ttft_s': round(first, 3), 'wall_s': round(time.monotonic()-started, 3), 'tokens': d.get('eval_count'), 'tps': round(d.get('eval_count',0)*1e9/duration,2) if duration else None, 'load_s': round(d.get('load_duration',0)/1e9,3), 'done_reason': d.get('done_reason')})
                             completed = True
                             break
@@ -228,16 +246,17 @@ async def chat(req: Chat):
         except asyncio.CancelledError:
             if not entry['cancelled']:
                 raise
+            release_slot()
             yield event('cancelled', message='Request cancelled. Check history if it completed at the same time.')
         except HTTPException as error:
+            release_slot()
             yield event('error', message=error.detail)
         except (httpx.HTTPError, ValueError, sqlite3.Error, KeyError, TypeError):
+            release_slot()
             yield event('error', message='Generation failed or connection ended. Incomplete turns are not saved.')
         finally:
-            chat_requests.pop(identifier, None)
-            if entry['owns_slot']:
-                lock.release()
-    return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering':'no'})
+            release_slot()
+    return ChatStream(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering':'no'})
 
 
 @app.post('/api/chat/{request_id}/cancel', dependencies=[Depends(auth)])

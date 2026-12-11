@@ -1,5 +1,6 @@
 """Exercise shared chat/development activity and cancellation through HTTP."""
 import asyncio
+import base64
 import json
 import threading
 import time
@@ -129,3 +130,41 @@ def test_queued_chat_runs_after_release_and_active_cancel_releases_slot(activity
     assert client.get('/api/health').json()['inference']['state'] == 'idle'
     assert len(client.get('/api/conversations').json()) == 1
     assert client.post('/api/chat/missing/cancel').status_code == 404
+
+
+@pytest.mark.parametrize('phase', ['queued', 'delta'])
+def test_cancel_during_blocked_http_send_cleans_up_the_inference_slot(activity_client, phase):
+    client, gate, started, calls = activity_client
+    blocked = threading.Event()
+    async def request_with_slow_reader():
+        payload = json.dumps({'model': 'fixture-model', 'content': 'Slow reader'}).encode()
+        sent = False
+        never = asyncio.Event()
+        credentials = base64.b64encode((a.USERNAME + ':' + a.PASSWORD).encode())
+        scope = {'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.3'},
+                 'http_version': '1.1', 'method': 'POST', 'scheme': 'http', 'path': '/api/chat',
+                 'raw_path': b'/api/chat', 'query_string': b'', 'root_path': '',
+                 'server': ('testserver', 80), 'client': ('127.0.0.1', 1),
+                 'headers': [(b'authorization', b'Basic ' + credentials), (b'content-type', b'application/json')]}
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {'type': 'http.request', 'body': payload, 'more_body': False}
+            await never.wait()
+        async def send(message):
+            if message['type'] == 'http.response.body' and ('"type": "' + phase + '"').encode() in message.get('body', b''):
+                blocked.set()
+                await never.wait()
+        await a.app(scope, receive, send)
+    request = client.portal.start_task_soon(request_with_slow_reader)
+    try:
+        assert blocked.wait(3)
+        activity = client.get('/api/health').json()['inference']
+        current = activity['active'] or activity['queued'][0]
+        assert client.post('/api/chat/' + current['id'] + '/cancel').status_code == 200
+        wait_for(lambda: client.get('/api/health').json(),
+                 lambda value: value['inference']['state'] == 'idle' and not value['inference']['queued'])
+        assert client.get('/api/conversations').json() == []
+    finally:
+        request.cancel()

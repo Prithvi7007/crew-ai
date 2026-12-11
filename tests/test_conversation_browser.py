@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from test_browser import browser_page, running_app
+from test_browser import browser_page, ollama_control, running_app
 
 pytestmark = pytest.mark.browser
 

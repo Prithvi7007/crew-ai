@@ -116,6 +116,29 @@ test('older health failure cannot undo a successful manual reconnect', async () 
   assert.match(lab.element('health-summary').textContent, /Ollama connected/);
 });
 
+test('manual reconnect labels an empty model list as reachable with no models', async () => {
+  const lab = await client();
+  lab.intercept = path => path === '/api/models' ? response([]) : undefined;
+  await lab.element('retry').onclick();
+  assert.equal(lab.element('send').disabled, true);
+  assert.match(lab.element('health-summary').textContent, /No models installed/);
+  assert.doesNotMatch(lab.element('health-summary').textContent, /unavailable/i);
+});
+
+test('failed or cancelled submission preserves a newer unsent draft', async () => {
+  const lab = await client();
+  let finish;
+  const held = new Promise(resolve => { finish = resolve; });
+  lab.intercept = path => path === '/api/chat' ? held : undefined;
+  lab.element('model').value = 'fixture-model';
+  lab.element('prompt').value = 'Original request';
+  const sending = lab.element('form').onsubmit({preventDefault() {}});
+  lab.element('prompt').value = 'A newer unsent draft';
+  finish(response({detail: 'Request cancelled'}, 503));
+  await sending;
+  assert.equal(lab.element('prompt').value, 'A newer unsent draft');
+});
+
 for (const operation of ['rename', 'delete']) {
   test(`${operation} targets the chat named when its dialog opened`, async () => {
     const lab = await client();

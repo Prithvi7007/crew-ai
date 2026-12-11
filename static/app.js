@@ -220,7 +220,14 @@ async function connect() {
     const list = await (await api('/api/models')).json();
     if (seq !== connectionSeq) return;
     populateModels(list);
-    if (!list.length) throw Error('No installed models');
+    if (!list.length) {
+      connected = false;
+      $('connection').textContent = 'No models installed';
+      $('health-summary').textContent = 'Gateway online · No models installed';
+      $('health-detail').textContent = 'Ollama is reachable. Install a model on the desktop to start chatting.';
+      status('No installed models');
+      return;
+    }
     connected = true;
     $('dot').classList.add('online');
     $('connection').textContent = 'Ollama connected';
@@ -320,7 +327,7 @@ $('form').onsubmit = async event => {
       (cancelled ? 'Request cancelled. Check history if it finished at the same time.' : error.name === 'AbortError' ? 'Stopped. Refresh history to confirm whether the turn completed.' : error.message));
     if (!completed) {
       output.body.textContent += '\n[Incomplete response — refresh history to confirm saved state]';
-      $('prompt').value = content;
+      if (!$('prompt').value) $('prompt').value = content;
     }
   } finally {
     controller = null;

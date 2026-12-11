@@ -17,10 +17,21 @@ function Get-RecoverySettings($Task) {
 
 function Set-RecoverySettings($Task, $Values) {
     # Update only these settings; never replace the action, principal, credentials or triggers.
-    $settings = $Task.Settings
+    # A fresh CIM object leaves disabled RestartOnFailure absent from its XML.
+    # Setting its Count/Interval to null on an existing object emits invalid XML.
+    $settings = New-ScheduledTaskSettingsSet
+    foreach ($property in $Task.Settings.CimInstanceProperties) {
+        if ($property.Name -in @('RestartCount', 'RestartInterval')) { continue }
+        if ($null -eq $settings.CimInstanceProperties[$property.Name]) {
+            throw ('Cannot preserve unsupported task setting: ' + $property.Name)
+        }
+        $settings.CimInstanceProperties[$property.Name].Value = $property.Value
+    }
     $settings.ExecutionTimeLimit = $Values.ExecutionTimeLimit
-    $settings.RestartCount = $Values.RestartCount
-    $settings.RestartInterval = $Values.RestartInterval
+    if ($Values.RestartCount -gt 0) {
+        $settings.RestartCount = $Values.RestartCount
+        $settings.RestartInterval = $Values.RestartInterval
+    }
     Set-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -Settings $settings | Out-Null
 }
 
@@ -105,7 +116,12 @@ if ($before -eq 'Disabled') {
 } elseif ($before -eq 'Queued') {
     $outcome = 'already_queued'
 } elseif ($before -ne 'Running') {
-    Start-ScheduledTask -TaskName $config.TaskName -TaskPath $config.TaskPath
+    try {
+        Start-ScheduledTask -TaskName $config.TaskName -TaskPath $config.TaskPath
+    } catch {
+        Write-RecoveryLog @{outcome = 'start_failed'; previous_state = $before; error_code = $_.Exception.HResult}
+        throw
+    }
     $outcome = 'start_requested'
 }
 $localOllama = $false

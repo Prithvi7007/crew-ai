@@ -10,8 +10,9 @@ function OriginalParts {
     [xml]$xml = Export-ScheduledTask -TaskName $taskName
     return ($xml.Task.Actions.OuterXml + $xml.Task.Principals.OuterXml + $xml.Task.Triggers.OuterXml)
 }
-function Wait-State($Expected) {
-    for ($i = 0; $i -lt 50; $i++) {
+function Wait-State($Expected, $Seconds = 5) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
         if ([string](Get-ScheduledTask -TaskName $taskName).State -eq $Expected) { return }
         Start-Sleep -Milliseconds 100
     }
@@ -38,6 +39,31 @@ try {
     Assert ((Get-Content (Join-Path $directory 'config.json') -Raw) -eq $backup) 'Repeat installation overwrote the original backup.'
     Stop-ScheduledTask -TaskName $taskName
     Wait-State 'Ready'
+    # Exercise the registered periodic watchdog, including its actual action and principal.
+    Wait-State 'Running' 80
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ([string](Get-ScheduledTask -TaskName $watchdog).State -eq 'Running' -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+    }
+    $scheduled = Get-ScheduledTaskInfo -TaskName $watchdog
+    Assert ($scheduled.LastRunTime -gt (Get-Date).AddMinutes(-2)) 'The registered watchdog never ran.'
+    Assert ($scheduled.LastTaskResult -eq 0) 'The registered watchdog action did not complete successfully.'
+    $records = Get-Content (Join-Path $directory 'recovery.log') | ForEach-Object { $_ | ConvertFrom-Json }
+    Assert (@($records | Where-Object { $_.outcome -eq 'start_requested' }).Count -ge 2) 'The scheduled watchdog did not record stopped-task recovery.'
+    Stop-ScheduledTask -TaskName $taskName
+    Wait-State 'Ready'
+    function global:Start-ScheduledTask { throw 'Simulated start failure' }
+    $failed = $false
+    try {
+        & $script -Mode Check -InstallDirectory $directory
+    } catch {
+        $failed = $true
+    } finally {
+        Remove-Item Function:\Start-ScheduledTask
+    }
+    Assert $failed 'A failed restart was swallowed.'
+    $last = Get-Content (Join-Path $directory 'recovery.log') | Select-Object -Last 1 | ConvertFrom-Json
+    Assert ($last.outcome -eq 'start_failed' -and $null -ne $last.error_code) 'Failed recovery was not logged.'
     & $script -Mode Check -InstallDirectory $directory
     Wait-State 'Running'
     Stop-ScheduledTask -TaskName $taskName
