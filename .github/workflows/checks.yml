@@ -13,6 +13,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  python-isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - run: docker build -t crew-ai-python:0.5.0 sandbox
+      - name: Real offline Python, artifacts, timeout and cancellation isolation
+        env:
+          CREW_REQUIRE_SANDBOX: '1'
+        run: python -m pytest -q -m sandbox
   windows-recovery:
     runs-on: windows-2025
     timeout-minutes: 10
@@ -42,7 +58,9 @@ jobs:
       - name: Backend behavior
         run: python -m pytest -q
       - name: JavaScript syntax
-        run: node --check static/app.js
+        run: |
+          node --check static/app.js
+          node --check static/research.js
       - name: History request races
         run: node --test tests/test_history_races.mjs
       - name: Install browser

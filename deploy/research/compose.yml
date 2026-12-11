@@ -1,0 +1,14 @@
+services:
+  search:
+    image: ${CREW_SEARXNG_IMAGE:?Set a reviewed SearXNG image tag or digest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8087:8080"
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?Generate a private instance secret}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0

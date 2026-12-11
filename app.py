@@ -5,11 +5,13 @@ import os
 import secrets
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import aclosing, closing
 from pathlib import Path
 from uuid import uuid4
 
 from connection_health import ConnectionHealth
+import research_chat
+import research_store
 
 import httpx
 import anyio
@@ -53,6 +55,7 @@ def db():
     c.execute('''CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         role TEXT NOT NULL, content TEXT NOT NULL)''')
+    research_store.schema(c)
     c.create_function('contains_ci', 2,
         lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,
         deterministic=True)
@@ -83,7 +86,7 @@ async def home():
 
 @app.get('/assets/{name}', dependencies=[Depends(auth)])
 async def asset(name: str):
-    if name not in {'app.js', 'style.css'}:
+    if name not in {'app.js', 'style.css', 'research.js'}:
         raise HTTPException(404)
     return FileResponse(ROOT / 'static' / name)
 
@@ -147,7 +150,14 @@ async def get_conversation(cid: str):
         row = c.execute('SELECT * FROM conversations WHERE id=?', (cid,)).fetchone()
         if row is None:
             raise HTTPException(404, 'Conversation not found')
-        return {**dict(row), 'messages': [dict(r) for r in c.execute('SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id', (cid,))]}
+        messages = []
+        for r in c.execute('SELECT id,role,content FROM messages WHERE conversation_id=? ORDER BY id', (cid,)):
+            message = {'role': r['role'], 'content': r['content']}
+            evidence = research_store.evidence(c, r['id'])
+            if evidence:
+                message['evidence'] = evidence
+            messages.append(message)
+        return {**dict(row), 'messages': messages}
 
 
 class Chat(BaseModel):
@@ -156,6 +166,9 @@ class Chat(BaseModel):
     content: str = Field(min_length=1, max_length=20000)
     context: int = Field(default=4096, ge=2048, le=16384)
     think: bool = False
+    file_ids: list[str] = Field(default_factory=list)
+    web_search: bool = False
+    python: bool = False
 
 
 class ChatStream(StreamingResponse):
@@ -209,40 +222,35 @@ async def chat(req: Chat):
                 raise HTTPException(413, 'Conversation exceeds the MVP context guard. Start a new chat or increase context.')
             started = time.monotonic()
             yield event('starting', request_id=identifier)
-            payload = {'model': req.model, 'messages': previous + [{'role':'user','content':req.content}],
-                       'stream': True, 'think': req.think, 'keep_alive':'5m',
-                       'options': {'num_ctx': req.context, 'num_predict': 2048}}
-            async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=8), trust_env=False) as client:
-                async with client.stream('POST', OLLAMA + '/api/chat', json=payload) as r:
-                    r.raise_for_status()
-                    completed = False
-                    async for line in r.aiter_lines():
-                        if not line:
-                            continue
-                        d = json.loads(line)
-                        if d.get('error'):
-                            raise ValueError('Ollama returned an error')
-                        delta = d.get('message', {}).get('content', '')
-                        if delta:
-                            entry['state'] = 'generating'
-                            if first is None:
-                                first = time.monotonic() - started
-                            chunks.append(delta)
-                            yield event('delta', content=delta)
-                        if d.get('done'):
-                            if not chunks:
-                                raise ValueError('No visible output returned')
-                            with closing(db()) as c, c:
-                                c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, req.content.strip()[:65], req.model, time.time()))
-                                c.executemany('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', [(cid,'user',req.content),(cid,'assistant',''.join(chunks))])
-                            duration = d.get('eval_duration', 0)
-                            entry['state'] = 'completed'
-                            release_slot()
-                            yield event('done', conversation_id=cid, metrics={'ttft_s': round(first, 3), 'wall_s': round(time.monotonic()-started, 3), 'tokens': d.get('eval_count'), 'tps': round(d.get('eval_count',0)*1e9/duration,2) if duration else None, 'load_s': round(d.get('load_duration',0)/1e9,3), 'done_reason': d.get('done_reason')})
-                            completed = True
-                            break
-                    if not completed:
-                        raise ValueError('Stream ended without completion')
+            with closing(db()) as c:
+                evidence, inputs, messages = await research_chat.prepare(req, c, previous)
+            if evidence['sources'] or evidence['warnings']:
+                yield event('sources', evidence=evidence)
+            async with aclosing(research_chat.generate(OLLAMA, req, messages, inputs, evidence)) as generation:
+                async for item in generation:
+                    kind = item['type']
+                    if kind == 'delta':
+                        entry['state'] = 'generating'
+                        if first is None:
+                            first = time.monotonic() - started
+                        chunks.append(item['content'])
+                        yield event('delta', content=item['content'])
+                    elif kind == 'model_done':
+                        if not chunks:
+                            raise ValueError('No visible output returned')
+                        with closing(db()) as c, c:
+                            c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, req.content.strip()[:65], req.model, time.time()))
+                            c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', (cid,'user',req.content))
+                            mid = c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', (cid,'assistant',''.join(chunks))).lastrowid
+                            if req.file_ids or req.web_search or req.python:
+                                c.execute('INSERT INTO research_evidence VALUES (?,?)', (mid, json.dumps(evidence, ensure_ascii=False)))
+                        duration = item.get('eval_duration', 0)
+                        entry['state'] = 'completed'
+                        release_slot()
+                        yield event('done', conversation_id=cid, metrics={'ttft_s': round(first, 3), 'wall_s': round(time.monotonic()-started, 3), 'tokens': item.get('eval_count'), 'tps': round(item.get('eval_count',0)*1e9/duration,2) if duration else None, 'load_s': round(item.get('load_duration',0)/1e9,3), 'done_reason': item.get('done_reason')})
+                    else:
+                        entry['state'] = 'running_python' if kind == 'tool_start' else 'generating'
+                        yield json.dumps(item, ensure_ascii=False) + '\n'
         except asyncio.CancelledError:
             if not entry['cancelled']:
                 raise
@@ -314,3 +322,5 @@ async def delete_conversation(cid: str):
 # The developer gateway reuses authentication, SQLite, and the inference lock.
 import developer_gateway
 developer_gateway.install(app, globals())
+import research_api
+research_api.install(app, globals())

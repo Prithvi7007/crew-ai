@@ -1,6 +1,6 @@
 # CREW AI
 
-Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed at v0.3.0; v0.4.0 adds safe Markdown presentation and code copying.
+Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed at v0.4.0. v0.5 adds uploaded-file grounding, opt-in SearXNG search and offline container Python; this source update has not been deployed.
 
 Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
 
@@ -53,7 +53,12 @@ Follow [deploy/README.md](deploy/README.md) before deploying. Production credent
 - Connection retry preserves the current draft; saved history remains available while Ollama is offline.
 - A connection/activity panel separates gateway reachability, upstream readiness, empty model lists and shared inference activity. Automatic checks recover the connection without replacing the draft, selection, search or operation feedback.
 - Chat waits for the existing inference slot instead of failing when a coding job is running. Waiting/running chats and development jobs can be cancelled from the activity panel; Stop also closes the current browser request.
-- Assistant responses render a limited Markdown subset using safe DOM elements, including headings, tables, lists, links and copyable fenced code. User messages remain literal; raw HTML and remote images are not embedded. Research tools, Python execution, and uploaded files remain planned work.
+- Assistant responses render a limited Markdown subset using safe DOM elements, including headings, tables, lists, links and copyable fenced code. User messages remain literal; raw HTML and remote images are not embedded.
+- Upload/select PDF, UTF-8 text, Markdown, CSV and code files. Answers show the original line/page excerpts sent to the model, retained with saved history. Uploaded code is data and is never automatically executed.
+- Web search explicitly sends the message to a private SearXNG service and displays timestamped search excerpts/links. It does not fetch full pages. Unavailable search is shown honestly.
+- Allow Python lets a compatible Ollama model invoke the offline runner. Exact code, stdout/stderr, status and downloadable artifacts remain inspectable in chat/history. Files are fresh per-run copies. No host execution fallback exists. Research controls report unavailable services rather than silently pretending to execute.
+
+See [v0.5 scope](docs/v0.5-workspace.md) and [private services](deploy/research/README.md) for configuration, operational resource policy, verification and rollout. The chat gateway must never be in the Docker group; only the separately installed restricted Unix-socket runner controls containers. Local tests simulate providers. Real-container and browser CI are separate gates, and live SearXNG/Ollama tool verification remains a deployment check.
 
 The browser chat worker serializes inference. It requests a 2K output cap, sends the most recent 40 messages, and accepts 2K–16K context with a conservative byte guard. These inherited MVP choices are tracked for measurement and revision in the roadmap. Thinking tokens are not displayed; throughput reported by Ollama can include hidden reasoning tokens. Cancellation close to completion can race with persistence: refresh history to verify the saved state.
 

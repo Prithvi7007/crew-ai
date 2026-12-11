@@ -16,3 +16,4 @@ starlette==1.10.0
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 uvicorn==0.56.0
+pypdf==7.0.0
