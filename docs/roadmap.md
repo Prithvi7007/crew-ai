@@ -2,21 +2,21 @@
 
 ## Verified deployed baseline
 
-The private gateway at https://ai.cadacrew.fun isv0.2.0, revision `7076ca65cc7e98c90707653251c347edbcaeda40`. Plugin status confirmed this identity and all five installed model aliases. Conversation search/rename/delete are deployed. Thisv0.3.0 branch is a source candidate; it has not been installed on the VPS or desktop.
+The private gateway at https://ai.cadacrew.fun is v0.3.0, revision `9017c36a0250ee69bcf6ff1e007bf7b499aca39b`. Plugin status confirms connectivity and all five model aliases. PR #7 merged Markdown presentation; v0.4.0 release metadata and exact-revision CI are pending. The desktop recovery installer remains unverified on the user's computer.
 
 | Capability | Evidence | Live state |
 |---|---|---|
-| Authentication, models, streaming, history, reconnect, metrics | Existing API and real Chromium checks; real model answers previously observed | Deployedv0.2.0 |
-| Conversation search/rename/delete | PR #5 merged;37 baseline backend checks,16 Chromium cases,6 deterministic race checks; synthetic release persistence/cascade checks passed | Deployedv0.2.0 |
+| Authentication, models, streaming, history, reconnect, metrics | Existing API and real Chromium checks; real model answers previously observed | Deployed v0.3.0 |
+| Conversation search/rename/delete | PR #5 merged;37 baseline backend checks,16 Chromium cases,6 deterministic race checks; synthetic release persistence/cascade checks passed | Deployed v0.3.0 |
 | Persistent Qwen4 development jobs | PR #4 and real feature work; observed65536 allocation; gateway never executes generated code | Deployed |
-| Cached connection health and safe activity summaries | v0.3 source;13 independent probe checks plus5 shared activity/cancellation checks | Not deployed |
-| Waiting/cancellable chat and visible development activity | v0.3 source;10 client race checks plus21 Chromium cases in PR CI | Not deployed |
+| Cached connection health and safe activity summaries | PR #6 merged and deployed; probe and shared activity checks passed | Deployed v0.3.0 |
+| Waiting/cancellable chat and visible development activity | PR #6 merged and deployed; client race and Chromium checks passed | Deployed v0.3.0 |
 | Windows stopped-task recovery and restore | Native disposable Task Scheduler script in current PR CI; user confirmed failure restart is absent | Not installed on desktop |
-| Markdown/code presentation | Next everyday-use slice | Not implemented |
+| Markdown/code presentation | PR #7 merged; PR CI run 48694909447 passed; release metadata CI pending | Not deployed |
 | Files/retrieval, attributable research and isolated computation | Following product slices | Not implemented |
 | Integrated development lab and multi-user capacity | Follow useful work and measured capacity | Not implemented |
 
-## Current slice: reliability
+## Previous slice: reliability
 
 See [v0.3 specification](v0.3-reliability.md), [Qwen contribution/evidence](qwen4/v03-health-evidence.md), and [Windows recovery](../deploy/windows/README.md).
 
@@ -28,10 +28,10 @@ Local backend/client checks pass. Local Chromium download is blocked by403 and t
 
 ## Delivery and remaining work
 
-1. Reviewv0.3 source, Qwen provenance, CI and recovery/restore behavior.
-2. After merge, prepare the pinned release with source/data backups and exact deployment commands. The bridge root broker requires exact-command review; source development does not.
-3. Install the reviewed Windows tooling under the task owner's account and prove stopped-task, network and reboot/login recovery using task state and the VPS model list. The original stop reason remains unknown; the user-confirmed unlimited task duration rules out the72-hour-limit hypothesis.
-4. Continue with Markdown/code presentation, then project files, sourced research and isolated Python. Keep using Qwen for scoped real changes with independent tests and human review.
+1. Verify v0.4.0 release metadata and exact-revision CI, then prepare pinned release commands with source/data backups and rollback. Root broker execution requires exact-command approval.
+2. Install the reviewed Windows tooling under the task owner's account and verify stopped-task, network and reboot/login recovery. The original stop reason remains unknown.
+3. Continue with project files, sourced research and isolated Python. Keep using Qwen for scoped real changes with independent tests and human review.
+
 
 ## Settings preserved
 
