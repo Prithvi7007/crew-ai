@@ -25,6 +25,7 @@ class Element {
   querySelectorAll(selector) { return this.children.filter(node => node.tag === selector); }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   focus() {}
+  setAttribute(name, value) { this[name] = value; }
   showModal() { this.open = true; }
   close() { this.open = false; }
 }
@@ -35,12 +36,16 @@ async function client() {
   const timers = new Map();
   let timerId = 0, committed = false, title = 'Saved conversation';
   const lab = {element, timers, intercept: null, mutations: []};
+  lab.health = {gateway: 'online', build: {version: 'fixture', revision: 'fixture'},
+    ollama: {state: 'ready', reason: null, last_success_at: 100, models: [{name: 'fixture-model', size: 1}]},
+    inference: {state: 'idle', active: null, queued: []}};
   const fetch = async (path, options = {}) => {
     const intercepted = lab.intercept?.(path, options);
     if (intercepted) return intercepted;
     const url = new URL(path, 'https://fixture.invalid');
     if (url.pathname === '/api/status') return response({version: 'fixture', revision: 'fixture'});
     if (url.pathname === '/api/models') return response([{name: 'fixture-model', size: 1}]);
+    if (url.pathname === '/api/health') return response(lab.health);
     if (/^\/api\/conversations\/c[12]$/.test(url.pathname)) {
       const id = url.pathname.split('/').pop();
       if (options.method === 'PATCH') { lab.mutations.push(id); title = JSON.parse(options.body).title; committed = true; }
@@ -52,14 +57,17 @@ async function client() {
   };
   const context = vm.createContext({
     document: {getElementById: element, createElement: tag => new Element(tag),
-      querySelectorAll: () => [element('dlg-rename'), element('dlg-delete')]},
-    fetch, AbortController,
+      querySelectorAll: () => [element('dlg-rename'), element('dlg-delete')], hidden: false,
+      addEventListener() {}},
+    fetch, AbortController, AbortSignal,
+    setInterval: callback => { lab.healthTick = callback; return 1; },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: id => timers.delete(id)
   });
   vm.runInContext(source, context);
   await turn();
   await element('history').children[0].onclick();
+  lab.poll = () => vm.runInContext('pollHealth()', context);
   lab.input = query => { element('history-search').value = query; element('history-search').listeners.input(); };
   lab.runTimers = async () => {
     const queued = [...timers.entries()];
@@ -75,6 +83,61 @@ async function client() {
   lab.mutate = async name => { lab.openDialog(name); return lab.submit(name); };
   return lab;
 }
+
+test('automatic health recovery preserves draft, selected chat, search and feedback', async () => {
+  const lab = await client();
+  lab.element('prompt').value = 'Keep my draft';
+  lab.element('history-search').value = 'Saved';
+  lab.element('status').textContent = 'Conversation renamed; history refresh failed';
+  lab.health.ollama = {state: 'unavailable', reason: 'connection_failed', models: [], last_success_at: 100};
+  await lab.poll();
+  assert.equal(lab.element('send').disabled, true);
+  assert.match(lab.element('health-summary').textContent, /Gateway online.*unavailable/i);
+  lab.health.ollama = {state: 'ready', models: [{name: 'fixture-model', size: 1}], last_success_at: 110};
+  await lab.poll();
+  assert.equal(lab.element('send').disabled, false);
+  assert.equal(lab.element('prompt').value, 'Keep my draft');
+  assert.equal(lab.element('history-search').value, 'Saved');
+  assert.equal(lab.element('conv-title').textContent, 'Saved conversation');
+  assert.equal(lab.element('status').textContent, 'Conversation renamed; history refresh failed');
+});
+
+test('older health failure cannot undo a successful manual reconnect', async () => {
+  const lab = await client();
+  let finish;
+  const held = new Promise(resolve => { finish = resolve; });
+  lab.intercept = path => path === '/api/health' ? held : undefined;
+  const old = lab.poll();
+  await lab.element('retry').onclick();
+  finish(response({gateway: 'online', ollama: {state: 'unavailable', reason: 'connection_failed', models: []},
+    inference: {state: 'idle', active: null, queued: []}}));
+  await old;
+  assert.equal(lab.element('send').disabled, false);
+  assert.match(lab.element('health-summary').textContent, /Ollama connected/);
+});
+
+test('manual reconnect labels an empty model list as reachable with no models', async () => {
+  const lab = await client();
+  lab.intercept = path => path === '/api/models' ? response([]) : undefined;
+  await lab.element('retry').onclick();
+  assert.equal(lab.element('send').disabled, true);
+  assert.match(lab.element('health-summary').textContent, /No models installed/);
+  assert.doesNotMatch(lab.element('health-summary').textContent, /unavailable/i);
+});
+
+test('failed or cancelled submission preserves a newer unsent draft', async () => {
+  const lab = await client();
+  let finish;
+  const held = new Promise(resolve => { finish = resolve; });
+  lab.intercept = path => path === '/api/chat' ? held : undefined;
+  lab.element('model').value = 'fixture-model';
+  lab.element('prompt').value = 'Original request';
+  const sending = lab.element('form').onsubmit({preventDefault() {}});
+  lab.element('prompt').value = 'A newer unsent draft';
+  finish(response({detail: 'Request cancelled'}, 503));
+  await sending;
+  assert.equal(lab.element('prompt').value, 'A newer unsent draft');
+});
 
 for (const operation of ['rename', 'delete']) {
   test(`${operation} targets the chat named when its dialog opened`, async () => {

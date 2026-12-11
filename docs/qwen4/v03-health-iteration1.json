@@ -1,0 +1,32 @@
+{
+  "task_id": "0a1cdc41-0a80-4759-bb5b-b4e550fd947a",
+  "request_id": "auto-e7b50b7da2934bb8a7448ea1d2326403d69e0740f4903fc74241a4fa489033f5",
+  "state": "completed",
+  "model": "qwen4-64k:latest",
+  "requested_context": 65536,
+  "output_tokens": 3500,
+  "think": false,
+  "prompt_sha256": "427b740c03a4dab3f9d6df199d73658bf199864143d419450343173dabe7daee",
+  "response": "```json\n{\"summary\":\"ConnectionHealth probes an Ollama-compatible /api/tags endpoint with httpx, caches results via monotonic TTL, coalesces concurrent callers with an asyncio.Lock + double-check pattern, validates schema strictly, returns deep copies, preserves last_success_at across failures, and classifies network/HTTP/schema errors without leaking internals.\",\"files\":[{\"path\":\"connection_health.py\",\"content\":\"import asyncio\\nimport copy\\nimport time\\n\\nimport httpx\\n\\n\\nclass ConnectionHealth:\\n    def __init__(self, base_url: str, *, ttl: float = 5.0, timeout: float = 3.0,\\n                 clock=time.monotonic, wall_clock=time.time):\\n        self._base_url = base_url.rstrip('/') + '/api/tags'\\n        self._ttl = ttl\\n        self._timeout = timeout\\n        self._clock = clock\\n        self._wall_clock = wall_clock\\n        self._lock = asyncio.Lock()\\n        self._cache = None\\n        self._cache_time = 0.0\\n        self._last_success_at = None\\n\\n    async def snapshot(self):\\n        \\\"\\\"\\\"Return a fresh independent dict describing upstream connectivity.\\\"\\\"\\\"\\n        if self._cache is not None and (self._clock() - self._cache_time) < self._ttl:\\n            return copy.deepcopy(self._cache)\\n\\n        async with self._lock:\\n            # Double-check after acquiring lock (coalescing)\\n            if self._cache is not None and (self._clock() - self._cache_time) < self._ttl:\\n                return copy.deepcopy(self._cache)\\n\\n            result = await self._probe()\\n            self._cache = result\\n            self._cache_time = self._clock()\\n            if result['state'] in ('ready', 'empty'):\\n                self._last_success_at = result['checked_at']\\n\\n            return copy.deepcopy(result)\\n\\n    async def _probe(self):\\n        checked_at = self._wall_clock()\\n        state = 'ready'\\n        reason = None\\n        models = []\\n\\n        try:\\n            async with asyncio.timeout(self._timeout):\\n                async with httpx.AsyncClient(\\n                    timeout=self._timeout, trust_env=False\\n                ) as client:\\n                    response = await client.get(self._base_url)\\n                    response.raise_for_status()\\n                    body = response.json()\\n        except TimeoutError:\\n            return self._failure_result(checked_at, 'timeout')\\n        except httpx.TimeoutException:\\n            return self._failure_result(checked_at, 'timeout')\\n        except httpx.ConnectError:\\n            return self._failure_result(checked_at, 'connection_failed')\\n        except httpx.HTTPError:\\n            return self._failure_result(checked_at, 'http_error')\\n        except (KeyError, TypeError, ValueError, AttributeError):\\n            return self._failure_result(checked_at, 'invalid_response')\\n\\n        # Validate schema\\n        if not isinstance(body, dict):\\n            return self._failure_result(checked_at, 'invalid_response')\\n        raw_models = body.get('models')\\n        if not isinstance(raw_models, list):\\n            return self._failure_result(checked_at, 'invalid_response')\\n\\n        if len(raw_models) == 0:\\n            return {\\n                'state': 'empty',\\n                'reason': None,\\n                'checked_at': checked_at,\\n                'last_success_at': self._last_success_at,\\n                'models': [],\\n            }\\n\\n        # Parse models\\n        for entry in raw_models:\\n            if not isinstance(entry, dict):\\n                continue\\n            name = entry.get('name')\\n            if not isinstance(name, str) or not name:\\n                continue\\n            size = entry.get('size')\\n            if not isinstance(size, int) or isinstance(size, bool) or size < 0:\\n                size = None\\n            models.append({'name': name, 'size': size})\\n\\n        return {\\n            'state': 'ready',\\n            'reason': None,\\n            'checked_at': checked_at,\\n            'last_success_at': self._last_success_at,\\n            'models': models,\\n        }\\n\\n    def _failure_result(self, checked_at, reason):\\n        return {\\n            'state': 'unavailable',\\n            'reason': reason,\\n            'checked_at': checked_at,\\n            'last_success_at': self._last_success_at,\\n            'models': [],\\n        }\\n\"}]}\n```",
+  "metrics": {
+    "ttft_s": 4.0061939265578985,
+    "wall_s": 51.18841911572963,
+    "tokens": 994,
+    "prompt_tokens": 582,
+    "tps": 21.15491265809094,
+    "load_s": 0.0041991,
+    "done_reason": "stop",
+    "truncated": false,
+    "requested_context": 65536,
+    "observed_context": 65536,
+    "context_verified": true,
+    "model_context_limit": 1048576
+  },
+  "error": null,
+  "created": 1796948661.2923253,
+  "updated": 1796948713.0125465,
+  "submitted_revision": "7076ca65cc7e98c90707653251c347edbcaeda40",
+  "application_revision": "7076ca65cc7e98c90707653251c347edbcaeda40",
+  "code_applied": false,
+  "code_executed": false
+}

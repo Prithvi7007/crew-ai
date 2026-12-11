@@ -38,6 +38,7 @@ class Tasks:
         self.b = backend
         self.worker = self.inference = None
         self.active_id = None
+        self.running_id = None
         self.stopping = False
 
     def initialize(self):
@@ -68,6 +69,21 @@ class Tasks:
                 'error': row['error'], 'created': row['created'], 'updated': row['updated'],
                 'submitted_revision': row['submitted_revision'],
                 'application_revision': row['application_revision'], 'code_applied': False, 'code_executed': False}
+
+    def activity(self):
+        with closing(self.b['db']()) as db:
+            rows = db.execute("SELECT id,request_json,state,created FROM developer_tasks WHERE state IN ('queued','running') OR id=? ORDER BY created,id", (self.running_id,)).fetchall()
+        active, queued = None, []
+        for row in rows:
+            request = json.loads(row['request_json'])
+            entry = {'id': row['id'], 'kind': 'development', 'model': request['model'],
+                     'state': row['state'], 'created': row['created']}
+            if row['id'] == self.running_id:
+                entry['state'] = 'cancelling' if row['state'] == 'cancelled' else ('starting' if row['state'] == 'queued' else 'running')
+                active = entry
+            elif row['state'] == 'queued':
+                queued.append(entry)
+        return {'active': active, 'queued': queued}
 
     async def model_info(self, model):
         if model not in {m['name'] for m in await self.b['models']()}:
@@ -129,65 +145,72 @@ class Tasks:
 
     async def run(self, task_id):
         async with self.b['lock']:
-            if self.get(task_id)['state'] != 'queued':
-                return
-            with closing(self.b['db']()) as db:
-                raw = db.execute('SELECT request_json FROM developer_tasks WHERE id=?', (task_id,)).fetchone()[0]
-            request = TaskRequest.model_validate_json(raw)
-            info = await self.model_info(request.model)
-            if not info['model_context_limit'] or request.context > info['model_context_limit']:
-                raise ValueError('Model context metadata changed before task execution.')
-            self.update(task_id, state='running', application_revision=self.b['REVISION'])
-            start, first, flushed = time.monotonic(), None, time.monotonic()
-            parts, terminal = [], None
-            payload = {'model': request.model, 'messages': [{'role': 'user', 'content': request.content}],
-                       'stream': True, 'think': request.think, 'keep_alive': '15m',
-                       'options': {'num_ctx': request.context, 'num_predict': request.output_tokens}}
-            # Jobs outlive individual MCP requests. Cancellation closes this stream.
-            async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=8), trust_env=False) as client:
-                async with client.stream('POST', self.b['OLLAMA'] + '/api/chat', json=payload) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if not line:
-                            continue
-                        event = json.loads(line)
-                        if event.get('error'):
-                            raise ValueError('Ollama generation failed.')
-                        delta = event.get('message', {}).get('content', '')
-                        if delta:
-                            if not isinstance(delta, str):
-                                raise ValueError('Invalid model output.')
-                            first = first if first is not None else time.monotonic() - start
-                            parts.append(delta)
-                            if time.monotonic() - flushed >= 0.5:
-                                self.update(task_id, response=''.join(parts))
-                                flushed = time.monotonic()
-                        if event.get('done'):
-                            terminal = event
-                            break
-                if not terminal or not parts or terminal.get('done_reason') not in {'stop', 'length'}:
-                    raise ValueError('Generation ended without a complete response.')
-                observed = None
-                try:
-                    running = await client.get(self.b['OLLAMA'] + '/api/ps', timeout=8)
-                    running.raise_for_status()
-                    observed = next((m.get('context_length') for m in running.json()['models']
-                                     if m.get('name') == request.model or m.get('model') == request.model), None)
-                except (httpx.HTTPError, ValueError, TypeError, KeyError):
-                    pass
-            duration = terminal.get('eval_duration', 0)
-            metrics = {'ttft_s': first, 'wall_s': time.monotonic() - start,
-                       'tokens': terminal.get('eval_count'), 'prompt_tokens': terminal.get('prompt_eval_count'),
-                       'tps': terminal.get('eval_count', 0) * 1e9 / duration if duration else None,
-                       'load_s': terminal.get('load_duration', 0) / 1e9,
-                       'done_reason': terminal['done_reason'], 'truncated': terminal['done_reason'] == 'length',
-                       'requested_context': request.context, 'observed_context': observed,
-                       'context_verified': type(observed) is int and observed >= request.context,
-                       'model_context_limit': info['model_context_limit']}
-            self.update(task_id, response=''.join(parts), metrics_json=json.dumps(metrics))
-            if type(observed) is int and observed < request.context:
-                raise ValueError('Ollama allocated less context than requested; output is not verified for this context.')
-            self.update(task_id, state='completed')
+            self.running_id = task_id
+            try:
+                await self.generate(task_id)
+            finally:
+                self.running_id = None
+
+    async def generate(self, task_id):
+        if self.get(task_id)['state'] != 'queued':
+            return
+        with closing(self.b['db']()) as db:
+            raw = db.execute('SELECT request_json FROM developer_tasks WHERE id=?', (task_id,)).fetchone()[0]
+        request = TaskRequest.model_validate_json(raw)
+        info = await self.model_info(request.model)
+        if not info['model_context_limit'] or request.context > info['model_context_limit']:
+            raise ValueError('Model context metadata changed before task execution.')
+        self.update(task_id, state='running', application_revision=self.b['REVISION'])
+        start, first, flushed = time.monotonic(), None, time.monotonic()
+        parts, terminal = [], None
+        payload = {'model': request.model, 'messages': [{'role': 'user', 'content': request.content}],
+                   'stream': True, 'think': request.think, 'keep_alive': '15m',
+                   'options': {'num_ctx': request.context, 'num_predict': request.output_tokens}}
+        # Jobs outlive individual MCP requests. Cancellation closes this stream.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=8), trust_env=False) as client:
+            async with client.stream('POST', self.b['OLLAMA'] + '/api/chat', json=payload) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    event = json.loads(line)
+                    if event.get('error'):
+                        raise ValueError('Ollama generation failed.')
+                    delta = event.get('message', {}).get('content', '')
+                    if delta:
+                        if not isinstance(delta, str):
+                            raise ValueError('Invalid model output.')
+                        first = first if first is not None else time.monotonic() - start
+                        parts.append(delta)
+                        if time.monotonic() - flushed >= 0.5:
+                            self.update(task_id, response=''.join(parts))
+                            flushed = time.monotonic()
+                    if event.get('done'):
+                        terminal = event
+                        break
+            if not terminal or not parts or terminal.get('done_reason') not in {'stop', 'length'}:
+                raise ValueError('Generation ended without a complete response.')
+            observed = None
+            try:
+                running = await client.get(self.b['OLLAMA'] + '/api/ps', timeout=8)
+                running.raise_for_status()
+                observed = next((m.get('context_length') for m in running.json()['models']
+                                 if m.get('name') == request.model or m.get('model') == request.model), None)
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                pass
+        duration = terminal.get('eval_duration', 0)
+        metrics = {'ttft_s': first, 'wall_s': time.monotonic() - start,
+                   'tokens': terminal.get('eval_count'), 'prompt_tokens': terminal.get('prompt_eval_count'),
+                   'tps': terminal.get('eval_count', 0) * 1e9 / duration if duration else None,
+                   'load_s': terminal.get('load_duration', 0) / 1e9,
+                   'done_reason': terminal['done_reason'], 'truncated': terminal['done_reason'] == 'length',
+                   'requested_context': request.context, 'observed_context': observed,
+                   'context_verified': type(observed) is int and observed >= request.context,
+                   'model_context_limit': info['model_context_limit']}
+        self.update(task_id, response=''.join(parts), metrics_json=json.dumps(metrics))
+        if type(observed) is int and observed < request.context:
+            raise ValueError('Ollama allocated less context than requested; output is not verified for this context.')
+        self.update(task_id, state='completed')
 
     async def loop(self):
         while True:

@@ -18,13 +18,24 @@ ANSWER = 'Hello from the simulated local model 👋'
 
 
 @pytest.fixture
-def running_app(tmp_path):
+def ollama_control():
+    return {'offline': False, 'hold': False, 'started': threading.Event(), 'release': threading.Event(), 'calls': []}
+
+
+@pytest.fixture
+def running_app(tmp_path, ollama_control):
     class Ollama(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            data = json.dumps({'models': [{'name': 'large-test-model', 'size': 1000}, {'name': 'small-test-model', 'size': 100}]}).encode()
+            if ollama_control['offline']:
+                self.send_error(503)
+                return
+            if self.path == '/api/ps':
+                data = json.dumps({'models': [{'name': 'large-test-model', 'context_length': 65536}]}).encode()
+            else:
+                data = json.dumps({'models': [{'name': 'large-test-model', 'size': 1000}, {'name': 'small-test-model', 'size': 100}]}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(data)))
@@ -32,7 +43,17 @@ def running_app(tmp_path):
             self.wfile.write(data)
 
         def do_POST(self):
-            self.rfile.read(int(self.headers['Content-Length']))
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path == '/api/show':
+                data = json.dumps({'model_info': {'general.architecture': 'fixture', 'fixture.context_length': 131072}}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            ollama_control['calls'].append(body)
+            hold = ollama_control['hold']
             events = [{'message': {'content': 'Hello from '}, 'done': False},
                       {'message': {'content': 'the simulated local model 👋'}, 'done': False},
                       {'done': True, 'eval_count': 8, 'eval_duration': 1000000000, 'done_reason': 'stop'}]
@@ -41,10 +62,17 @@ def running_app(tmp_path):
             self.send_header('Content-Type', 'application/x-ndjson')
             self.send_header('Content-Length', str(sum(map(len, data))))
             self.end_headers()
-            for chunk in data:
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                time.sleep(0.05)
+            try:
+                for index, chunk in enumerate(data):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    if index == 0:
+                        ollama_control['started'].set()
+                        if hold:
+                            ollama_control['release'].wait(20)
+                    time.sleep(0.05)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     upstream = ThreadingHTTPServer(('127.0.0.1', 0), Ollama)
     thread = threading.Thread(target=upstream.serve_forever, daemon=True)
@@ -76,6 +104,7 @@ def running_app(tmp_path):
             pytest.fail('App startup timed out')
         yield base
     finally:
+        ollama_control['release'].set()
         process.terminate()
         try:
             process.wait(timeout=5)
@@ -109,7 +138,7 @@ def test_chat_streams_persists_and_shows_build(browser_page):
     from playwright.sync_api import expect
     page, base = browser_page
     page.goto(base)
-    expect(page.locator('#build')).to_have_text('v0.2.0 · browser-test')
+    expect(page.locator('#build')).to_have_text('v0.3.0 · browser-test')
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#model')).to_have_value('small-test-model')
     page.get_by_role('textbox', name='Message', exact=True).fill('Browser connection test')

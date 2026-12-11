@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id);
 let cid = null, busy = false, controller = null, connected = false;
 let searchSeq = 0, currentQuery = '', renamePending = false, deletePending = false;
 let selectedTitle = '';
+let connectionSeq = 0, healthPending = false, activitySignature = '';
 const welcome = $('messages').innerHTML;
 
 async function api(path, opts = {}) {
@@ -9,7 +10,9 @@ async function api(path, opts = {}) {
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try { message = (await response.json()).detail || message; } catch {}
-    throw Error(message);
+    const error = Error(message);
+    error.status = response.status;
+    throw error;
   }
   return response;
 }
@@ -106,36 +109,141 @@ $('new').onclick = () => {
 $('messages').addEventListener('click', event => {
   if (event.target.dataset.prompt) $('prompt').value = event.target.dataset.prompt;
 });
+function populateModels(models) {
+  const list = [...models].sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity));
+  const selected = $('model').value;
+  if (JSON.stringify([...$('model').options].map(option => option.value)) === JSON.stringify(list.map(model => model.name))) return;
+  $('model').replaceChildren();
+  for (const model of list) {
+    const option = document.createElement('option');
+    option.value = model.name;
+    option.textContent = model.name;
+    $('model').append(option);
+  }
+  if (list.some(model => model.name === selected)) $('model').value = selected;
+}
+function connectionControls() {
+  $('send').disabled = !connected || busy;
+  $('retry').disabled = busy;
+  if (connected) $('dot').classList.add('online');
+  else $('dot').classList.remove('online');
+}
+function renderActivity(inference) {
+  const requests = [...(inference.active ? [inference.active] : []), ...inference.queued];
+  $('activity-count').textContent = inference.active
+    ? `${inference.active.kind === 'development' ? 'Coding task' : 'Chat'} ${inference.active.state} · ${inference.queued.length} waiting`
+    : `${inference.state === 'busy' ? 'Model busy' : 'Idle'} · ${inference.queued.length} waiting`;
+  const signature = JSON.stringify(requests);
+  if (signature === activitySignature) return;
+  activitySignature = signature;
+  const focused = document.activeElement?.dataset.requestId;
+  $('activity-list').replaceChildren();
+  for (const request of requests) {
+    const row = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = `${request.kind === 'development' ? 'Coding task' : 'Chat'} · ${request.model} · ${request.state}`;
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = request.state === 'cancelling' ? 'Cancelling…' : 'Cancel';
+    cancel.disabled = request.state === 'cancelling';
+    cancel.dataset.requestId = request.id;
+    cancel.setAttribute('aria-label', `Cancel ${request.kind} request ${request.id.slice(0, 8)}`);
+    cancel.onclick = async () => {
+      cancel.disabled = true;
+      $('activity-error').textContent = '';
+      try {
+        const path = request.kind === 'development' ? '/api/dev/tasks/' : '/api/chat/';
+        await api(path + encodeURIComponent(request.id) + '/cancel', {method: 'POST'});
+        $('activity-error').textContent = 'Cancellation requested. Check saved history if the request finished at the same time.';
+      } catch (error) {
+        $('activity-error').textContent = error.status === 404 ? 'Request already finished. Check saved history.' : error.message;
+      } finally {
+        cancel.disabled = false;
+        await pollHealth();
+      }
+    };
+    row.append(label, cancel);
+    $('activity-list').append(row);
+  }
+  if (focused) {
+    const replacement = [...$('activity-list').querySelectorAll('button')].find(button => button.dataset.requestId === focused);
+    (replacement || $('health-toggle')).focus();
+  }
+}
+function renderHealth(data) {
+  const upstream = data.ollama;
+  connected = upstream.state === 'ready';
+  const description = connected ? 'Ollama connected' : upstream.state === 'empty' ? 'No models installed' : 'Desktop connection unavailable';
+  $('connection').textContent = description;
+  $('health-summary').textContent = `Gateway online · ${description}`;
+  $('health-detail').textContent = upstream.state === 'unavailable'
+    ? (upstream.reason === 'timeout' ? 'Ollama did not answer the health check in time. ' : 'Ollama could not be reached or returned an invalid response. ') + 'Check desktop Ollama and its SSH tunnel. Automatic checks will retry.'
+    : upstream.state === 'empty' ? 'Ollama is reachable. Install a model on the desktop to start chatting.'
+    : 'Chat and coding jobs share one inference slot. Waiting chats stay attached to this browser connection.';
+  $('health-last').textContent = upstream.last_success_at
+    ? `Last connected ${new Date(upstream.last_success_at * 1000).toLocaleTimeString()}` : 'No successful connection observed yet';
+  $('build').textContent = `v${data.build.version} · ${data.build.revision.slice(0, 12)}`;
+  if (!busy && connected) populateModels(upstream.models);
+  renderActivity(data.inference);
+  connectionControls();
+}
+async function pollHealth() {
+  if (healthPending || document.hidden) return;
+  healthPending = true;
+  const seq = ++connectionSeq;
+  try {
+    const data = await (await api('/api/health', {signal: AbortSignal.timeout(6000)})).json();
+    if (seq !== connectionSeq) return;
+    renderHealth(data);
+  } catch (error) {
+    if (seq !== connectionSeq) return;
+    connected = false;
+    $('connection').textContent = 'Gateway unavailable';
+    $('health-summary').textContent = 'Gateway unavailable · connection status unknown';
+    $('health-detail').textContent = 'Cannot reach CREW AI. Your draft and displayed history are kept. Automatic checks will retry.';
+    $('activity-count').textContent = 'Activity unknown';
+    connectionControls();
+  } finally {
+    healthPending = false;
+  }
+}
 async function connect() {
+  const seq = ++connectionSeq;
+  let gatewayReached = false;
   $('retry').disabled = true;
   $('send').disabled = true;
   try {
     const build = await (await api('/api/status')).json();
+    if (seq !== connectionSeq) return;
+    gatewayReached = true;
     $('build').textContent = `v${build.version} · ${build.revision.slice(0, 12)}`;
     const list = await (await api('/api/models')).json();
-    const selected = $('model').value;
-    list.sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity));
-    $('model').replaceChildren();
-    for (const model of list) {
-      const option = document.createElement('option');
-      option.value = model.name;
-      option.textContent = model.name;
-      $('model').append(option);
+    if (seq !== connectionSeq) return;
+    populateModels(list);
+    if (!list.length) {
+      connected = false;
+      $('connection').textContent = 'No models installed';
+      $('health-summary').textContent = 'Gateway online · No models installed';
+      $('health-detail').textContent = 'Ollama is reachable. Install a model on the desktop to start chatting.';
+      status('No installed models');
+      return;
     }
-    if (!list.length) throw Error('No installed models');
-    if (list.some(model => model.name === selected)) $('model').value = selected;
     connected = true;
     $('dot').classList.add('online');
     $('connection').textContent = 'Ollama connected';
+    $('health-summary').textContent = 'Gateway online · Ollama connected';
+    $('health-detail').textContent = 'Automatic health checks refresh connection and activity every five seconds.';
     status('');
   } catch (error) {
+    if (seq !== connectionSeq) return;
     connected = false;
     $('dot').classList.remove('online');
     $('connection').textContent = 'Ollama unavailable';
+    $('health-summary').textContent = gatewayReached ? 'Gateway online · Desktop connection unavailable' : 'Gateway unavailable · connection status unknown';
+    $('health-detail').textContent = 'Automatic checks will retry. Keep desktop Ollama and its SSH tunnel running.';
     status(error.message);
   } finally {
-    $('send').disabled = !connected || busy;
-    $('retry').disabled = busy;
+    if (seq === connectionSeq) connectionControls();
   }
 }
 $('retry').onclick = async () => {
@@ -162,6 +270,7 @@ $('form').onsubmit = async event => {
   turn('user', content);
   const output = turn('assistant');
   let completed = false;
+  let cancelled = false;
   status('Connecting / loading model…');
   try {
     const response = await api('/api/chat', {
@@ -182,6 +291,15 @@ $('form').onsubmit = async event => {
       for (const line of lines) {
         if (!line) continue;
         const item = JSON.parse(line);
+        if (item.type === 'queued') {
+          status('Waiting for inference slot…');
+          pollHealth();
+        }
+        if (item.type === 'starting') status('Connecting / loading model…');
+        if (item.type === 'cancelled') {
+          cancelled = true;
+          throw Error(item.message || 'Request cancelled. Check saved history.');
+        }
         if (item.type === 'delta') {
           output.body.textContent += item.content;
           status('Generating…');
@@ -206,14 +324,15 @@ $('form').onsubmit = async event => {
     await history();
   } catch (error) {
     status(completed ? 'Saved; history refresh failed.' :
-      (error.name === 'AbortError' ? 'Stopped. Refresh history to confirm whether the turn completed.' : error.message));
+      (cancelled ? 'Request cancelled. Check history if it finished at the same time.' : error.name === 'AbortError' ? 'Stopped. Refresh history to confirm whether the turn completed.' : error.message));
     if (!completed) {
       output.body.textContent += '\n[Incomplete response — refresh history to confirm saved state]';
-      $('prompt').value = content;
+      if (!$('prompt').value) $('prompt').value = content;
     }
   } finally {
     controller = null;
     setBusy(false);
+    pollHealth();
     scroll();
   }
 };
@@ -346,3 +465,5 @@ document.querySelectorAll('dialog').forEach(dialog => {
 
 connect();
 history().catch(error => status(error.message));
+setInterval(pollHealth, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollHealth(); });

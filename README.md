@@ -1,6 +1,6 @@
 # CREW AI
 
-Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed; this branch adds conversation management for the next reviewed release.
+Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed at v0.2.0; this branch prepares v0.3.0 connection health, waiting/cancellation and Windows task recovery.
 
 Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
 
@@ -51,11 +51,17 @@ Follow [deploy/README.md](deploy/README.md) before deploying. Production credent
 - Search saved titles and message text, rename a conversation, or delete it with named confirmation. Search remains active across chat and history updates.
 - SQLite conversations and per-response first-visible-token time, wall time, token throughput, and load time.
 - Connection retry preserves the current draft; saved history remains available while Ollama is offline.
+- A connection/activity panel separates gateway reachability, upstream readiness, empty model lists and shared inference activity. Automatic checks recover the connection without replacing the draft, selection, search or operation feedback.
+- Chat waits for the existing inference slot instead of failing when a coding job is running. Waiting/running chats and development jobs can be cancelled from the activity panel; Stop also closes the current browser request.
 - Plain-text rendering safely displays model output. Rich Markdown, research tools, Python execution, and uploaded files remain planned work.
 
 The browser chat worker serializes inference. It requests a 2K output cap, sends the most recent 40 messages, and accepts 2K–16K context with a conservative byte guard. These inherited MVP choices are tracked for measurement and revision in the roadmap. Thinking tokens are not displayed; throughput reported by Ollama can include hidden reasoning tokens. Cancellation close to completion can race with persistence: refresh history to verify the saved state.
 
 Use one worker and disable reverse-proxy buffering for `/api/chat`. Basic authentication supports private single-user testing; multi-user identity is future scope.
+
+Chat waiting is tied to its browser stream and does not survive browser or service restart. Development jobs remain persistent; uncertain running jobs become interrupted after restart. The activity list is ordered by submission time for display, not a guarantee of cross-kind execution order. A model-loading wait is not reported as measured generation speed.
+
+See [Windows task recovery](deploy/windows/README.md) for the reviewed installer, verification and restore instructions. A VPS health check cannot identify which desktop/SSH/Ollama component stopped. Desktop installation and live recovery verification are separate from this source change.
 
 ## Local-model development
 
