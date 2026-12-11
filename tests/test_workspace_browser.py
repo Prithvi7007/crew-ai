@@ -90,3 +90,17 @@ def test_plugins_render_untrusted_manifest_as_text(browser_page):
     expect(page.locator('#plugin-list')).to_contain_text(manifest['name'])
     assert page.locator('#plugin-list img').count()==0
     assert page.locator('#plugin-list script').count()==0
+
+
+def test_delayed_background_submission_preserves_newer_draft(browser_page):
+    from playwright.sync_api import expect
+    page,base=browser_page;page.goto(base);expect(page.locator('#project-new')).to_be_enabled()
+    create_project(page,'Draft safety')
+    held=[]
+    page.route('**/api/runs',lambda route:held.append(route) if route.request.method=='POST' else route.continue_())
+    page.locator('#prompt').fill('Submit this first');page.locator('#send').click()
+    expect(page.locator('#send')).to_be_disabled()
+    page.locator('#prompt').fill('A newer unsent draft')
+    assert held;held[0].continue_()
+    expect(page.locator('#send')).to_be_enabled()
+    expect(page.locator('#prompt')).to_have_value('A newer unsent draft')

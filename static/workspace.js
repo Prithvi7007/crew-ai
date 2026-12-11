@@ -7,7 +7,7 @@
   let mutating=false;
   let polling = false, submitKey = null, submittedBody = '', grantsPending = false;
   const drafts = new Map(), compared = new Set();
-  const url = (path,id=project.id) => path+(path.includes('?')?'&':'?')+'project_id='+encodeURIComponent(id);
+  const url = (path,id=project.id) => id==='personal' ? path : path+(path.includes('?')?'&':'?')+'project_id='+encodeURIComponent(id);
   const json = async (path,options) => (await ui.api(path,options)).json();
   const send = (method,body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const error = (id,e) => { $(id).textContent=e.message; };
@@ -36,10 +36,10 @@
     if (busy || uploading) return;
     drafts.set(project.id,$('prompt').value);
     const next=projects.find(p=>p.id===id);if (!next) return;
-    const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;
+    const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;
     ready=false;controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
     $('context').value=String(project.settings.context);$('output-tokens').value=String(project.settings.output_tokens);
-    $('think').checked=project.settings.think;$('background-run').checked=id!=='personal';applyModel();
+    $('think').checked=project.settings.think;$('background-run').checked=id!=='personal';applyModel();estimate();
     globalThis.CrewResearch.reset();
     try {
       await Promise.all([ui.history(),globalThis.CrewResearch.refresh(project.settings.file_ids)]);
@@ -145,13 +145,14 @@
         };row.append(cancel);
       } else {
         const retry=node('button','Retry with current instructions and plugins');retry.type='button';retry.onclick=async()=>{
-          retry.disabled=true;
+          retry.disabled=true;const own=epoch,targetProject=project.id;
           try {
-            const old=await json(url('/api/runs/'+run.id));
+            const old=await json(url('/api/runs/'+run.id,targetProject));
+            if(own!==epoch)return;
             if(!confirm('Start a new linked run with the previous message, model, context and files, plus current project instructions and enabled plugin versions?')){retry.disabled=false;return;}
-            const saved=await json('/api/runs',send('POST',{request_key:crypto.randomUUID(),parent_run_id:old.id,chat:{...old.request,project_id:project.id}}));
-            compared.clear();await openRun(saved.id);
-          } catch(e){error('runs-error',e);retry.disabled=false;}
+            const saved=await json('/api/runs',send('POST',{request_key:crypto.randomUUID(),parent_run_id:old.id,chat:{...old.request,project_id:targetProject}}));
+            if(own!==epoch)return;compared.clear();await openRun(saved.id);
+          } catch(e){if(own===epoch)error('runs-error',e);retry.disabled=false;}
         };row.append(retry);
       }
       $('run-list').append(row);
@@ -178,8 +179,10 @@
   $('runs-open').onclick=()=>{$('runs-error').textContent='';$('runs-dialog').showModal();poll(true);};
   $('runs-compare').onclick=async()=>{
     if(compared.size!==2){$('runs-error').textContent='Select exactly two runs to compare.';return;}
+    const own=epoch;
     try {
       const [left,right]=[...compared],result=await json(url('/api/runs/compare?left='+encodeURIComponent(left)+'&right='+encodeURIComponent(right)));
+      if(own!==epoch)return;
       $('comparison').replaceChildren();
       for(const run of result.runs) {
         const section=node('section');section.append(node('h3',run.request.content),node('p',run.state+' · '+run.id));
@@ -187,16 +190,16 @@
         const body=node('div');ui.renderMarkdown(body,run.response);section.append(body);globalThis.CrewResearch.render(section,run.evidence);$('comparison').append(section);
       }
       $('compare-dialog').showModal();
-    } catch(e){error('runs-error',e);}
+    } catch(e){if(own===epoch)error('runs-error',e);}
   };
   async function submit(chat) {
-    const own=epoch,body=JSON.stringify({...chat,...settings()});
+    const own=epoch,draft=$('prompt').value,body=JSON.stringify({...chat,...settings()});
     if(body!==submittedBody || !submitKey){submitKey=crypto.randomUUID();submittedBody=body;}
     ui.setBusy(true);
     try {
       const run=await json('/api/runs',send('POST',{request_key:submitKey,chat:JSON.parse(body)}));
       submitKey=null;submittedBody='';if(own!==epoch)return;
-      $('prompt').value='';await openRun(run.id);ui.status('Run saved. You can refresh or switch projects.');
+      if($('prompt').value===draft)$('prompt').value='';await openRun(run.id);ui.status('Run saved. You can refresh or switch projects.');
     } catch(e){if(own===epoch)ui.status(e.message+' · Your draft is kept. Retry uses the same request key.');}
     finally {ui.setBusy(false);}
   }

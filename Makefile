@@ -10,7 +10,7 @@ check:
 	node --check static/app.js
 	node --check static/research.js
 	node --check static/workspace.js
-	node --test tests/test_history_races.mjs
+	node --test tests/test_history_races.mjs tests/test_workspace_races.mjs
 
 browser:
 	$(PYTHON) -m playwright install chromium

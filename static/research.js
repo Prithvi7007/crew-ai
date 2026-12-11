@@ -148,6 +148,7 @@
           } catch { button.textContent = 'Download failed — reopen the saved chat to retry'; }
         };
         details.append(button);
+        if(artifact.sha256)details.append(node('small','Artifact SHA-256: '+artifact.sha256));
       }
     }
     parent.append(details);

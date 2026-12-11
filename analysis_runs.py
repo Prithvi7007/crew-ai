@@ -69,10 +69,8 @@ class Runs:
                 if parent['state'] not in TERMINAL:raise HTTPException(409,'Wait for or cancel the previous run before retrying')
             if req.conversation_id:store.owns(c,'conversation',req.conversation_id,req.project_id)
             for fid in req.file_ids:store.owns(c,'file',fid,req.project_id)
-            plan['history']=[dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id',(req.conversation_id or '',))]
-            # Snapshots include history at submission; a queued run never silently gains a different prompt.
-            from context_window import choose_history
-            try:choose_history(plan['history'],req.content,req.context,req.output_tokens,plan['instructions'],req.context_mode)
+            # Store only the bounded, actually selected history, with explicit omission counts.
+            try:plan['history'],plan['history_omitted']=store.history(c,req.conversation_id,req,plan['instructions'])
             except ValueError as error:raise HTTPException(413,str(error)) from None
             c.execute('''INSERT OR IGNORE INTO analysis_runs
                 (id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated,submitted_revision,parent_run_id)
@@ -136,13 +134,18 @@ class Runs:
             self.current=row[0]
             self.execution=asyncio.create_task(self.execute(self.current))
             try:await self.execution
+            except asyncio.CancelledError:
+                if self.stopping:raise
+                # An execution can be cancelled before its first step; never kill the queue.
+                with closing(self.b['db']()) as c,c:
+                    c.execute("UPDATE analysis_runs SET state='cancelled',updated=? WHERE id=? AND state IN ('queued','running')",(time.time(),self.current))
             finally:self.execution=None;self.current=None
 
     async def cancel(self,identifier,project_id):
         with closing(self.b['db']()) as c,c:
             row=self.row(c,identifier,project_id)
             if row['state'] in TERMINAL:return self.public(row)
-            if identifier!=self.current:
+            if row['state']=='queued' or identifier!=self.current:
                 c.execute("UPDATE analysis_runs SET state='cancelled',updated=? WHERE id=?",(time.time(),identifier))
                 return {'id':identifier,'state':'cancelled'}
         task=self.execution

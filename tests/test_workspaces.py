@@ -262,3 +262,57 @@ def test_restart_resumes_queued_but_never_replays_running(tmp_path,monkeypatch):
         assert wait(c,second,p)['response']=='recovered'
         assert len(generated)==1
     assert not a.lock.locked()
+
+
+def test_cancel_before_execution_first_step_does_not_replay_or_kill_worker(tmp_path,monkeypatch):
+    import analysis_runs
+    from contextlib import suppress
+    monkeypatch.setattr(a,'DB',tmp_path/'cancel-boundary.db')
+    with closing(a.db()) as db,db:
+        now=time.time()
+        for i in ('first','second'):
+            db.execute('''INSERT INTO analysis_runs
+                (id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated)
+                VALUES (?,?,?,'personal',?,?,'queued',?,?)''',
+                (i,i,i,json.dumps(chat('personal')),json.dumps({'instructions':'','enabled':[],'plugins':[],'history':[]}),now,now))
+    executed=[]
+    async def response(req,plan):
+        async def stream():
+            executed.append(True)
+            yield json.dumps({'type':'delta','content':'second'})
+            yield json.dumps({'type':'done','conversation_id':'saved','metrics':{}})
+        return a.ChatStream(stream())
+    manager=analysis_runs.Runs({**vars(a),'chat_response':response})
+    async def scenario():
+        worker=asyncio.create_task(manager.worker())
+        await asyncio.sleep(0) # worker has created execution but execute has not taken its first step
+        assert manager.current=='first'
+        assert (await manager.cancel('first','personal'))['state']=='cancelled'
+        for _ in range(100):
+            if manager.get('second','personal')['state']=='completed':break
+            await asyncio.sleep(.01)
+        assert not worker.done()
+        assert manager.get('first','personal')['state']=='cancelled'
+        assert manager.get('second','personal')['state']=='completed'
+        manager.stopping=True;worker.cancel()
+        with suppress(asyncio.CancelledError):await worker
+    asyncio.run(scenario())
+    assert executed==[True]
+
+
+def test_recent_history_snapshots_only_selected_pairs_and_reports_omissions(client,monkeypatch):
+    c,calls=client;p=project(c)
+    with closing(a.db()) as db,db:
+        db.execute('INSERT INTO conversations VALUES (?,?,?,?)',('history','history','fixture',time.time()))
+        import workspace_store
+        workspace_store.attach(db,'conversation','history',p)
+        for index in range(100):
+            for role in ('user','assistant'):
+                db.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)',('history',role,f'{index} '+('x'*100)))
+    assert c.post('/api/runs',json={'request_key':'strict','chat':chat(p,conversation_id='history',context=2048,output_tokens=1024)}).status_code==413
+    run=wait(c,submit(c,p,conversation_id='history',context=2048,output_tokens=1024,context_mode='recent'),p)
+    assert 0<len(run['plan']['history'])<200
+    assert run['plan']['history_omitted']==200-len(run['plan']['history'])
+    assert run['evidence']['context']['omitted_messages']==run['plan']['history_omitted']
+    assert run['plan']['history'][-1]['content'].startswith('99 ')
+    with closing(a.db()) as db:assert db.execute("SELECT count(*) FROM messages WHERE conversation_id='history'").fetchone()[0]==202

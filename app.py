@@ -245,12 +245,15 @@ async def chat_response(req, plan=None):
                     raise HTTPException(404, 'Conversation no longer exists.')
                 if req.conversation_id: workspace_store.owns(c,'conversation',cid,req.project_id)
                 previous = plan.get('history')
+                omitted = plan.get('history_omitted',0)
                 if previous is None:
-                    previous = [dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id', (cid,))]
+                    try:previous,omitted=workspace_store.history(c,cid,req,plan['instructions'])
+                    except ValueError as error:raise HTTPException(413,str(error)) from None
             try:
                 previous, allocation = choose_history(previous,req.content,req.context,req.output_tokens,plan['instructions'],req.context_mode)
             except ValueError as error:
                 raise HTTPException(413,str(error)) from None
+            allocation['omitted_messages'] += omitted
             if req.project_id or {'output_tokens','context_mode'} & req.model_fields_set:
                 yield event('context', allocation=allocation)
             started = time.monotonic()

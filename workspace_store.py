@@ -83,3 +83,37 @@ def create(c, name):
     c.execute('INSERT INTO projects VALUES (?,?,?,?,?,?)',
               (identifier,name,'',json.dumps(DEFAULTS),now,now))
     return project(c,identifier)
+
+
+def history(c, conversation_id, req, instructions):
+    """Preflight content bytes, then load only the selected history, never an unbounded transcript."""
+    import os
+    from context_window import choose_history
+    cid=conversation_id or ''
+    total,size=c.execute('SELECT count(*),COALESCE(sum(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?',(cid,)).fetchone()
+    resource_bytes=int(os.getenv('CREW_HISTORY_BYTES',32*1024*1024))
+    budget=(req.context-req.output_tokens)*3-len(req.content.encode())-len(instructions.encode())
+    if budget<0:raise ValueError('Message and instructions exceed input budget')
+    if req.context_mode=='strict':
+        if size>budget:raise ValueError('Conversation exceeds input budget. Increase context or choose recent complete turns.')
+        if size+total*64>resource_bytes:raise ValueError('History exceeds server memory resources. Choose recent complete turns or start a new chat.')
+        messages=[dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id',(cid,))]
+    else:
+        selected=[];used=0;pending=None
+        # Metadata cursor streams backwards; content is fetched only after a complete pair fits.
+        for row in c.execute('SELECT id,role,length(CAST(content AS BLOB)) AS bytes FROM messages WHERE conversation_id=? ORDER BY id DESC',(cid,)):
+            if row['role']=='assistant':pending=row
+            elif row['role']=='user' and pending is not None:
+                amount=row['bytes']+pending['bytes']
+                if used+amount>budget:break
+                if used+amount+(len(selected)+2)*64>resource_bytes:
+                    raise ValueError('Selected history exceeds server memory resources. Lower context or start a new chat.')
+                used+=amount;selected.extend([row['id'],pending['id']]);pending=None
+            else:pending=None
+        records=[]
+        for offset in range(0,len(selected),500):
+            ids=selected[offset:offset+500]
+            records.extend(c.execute('SELECT id,role,content FROM messages WHERE id IN ('+','.join('?' for _ in ids)+')',ids))
+        messages=[{'role':r['role'],'content':r['content']} for r in sorted(records,key=lambda r:r['id'])]
+    retained,allocation=choose_history(messages,req.content,req.context,req.output_tokens,instructions,req.context_mode)
+    return retained,total-len(retained)

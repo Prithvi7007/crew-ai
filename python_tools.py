@@ -1,5 +1,6 @@
 """Gateway client for the restricted local runner; no local execution fallback."""
 import base64
+import hashlib
 import os
 import httpx
 
@@ -46,7 +47,7 @@ async def run(code, files):
             raw = base64.b64decode(item['data'], validate=True)
             if len(raw) != item['size'] or len(raw) > 1024 * 1024:
                 raise ValueError('Invalid Python artifact')
-            artifacts.append({'name': str(item['name'])[:200], 'size': len(raw), 'data': item['data']})
+            artifacts.append({'name': str(item['name'])[:200], 'size': len(raw), 'data': item['data'], 'sha256':hashlib.sha256(raw).hexdigest()})
         return {'code': code, 'stdout': data['stdout'][:65536], 'stderr': data['stderr'][:65536],
                 'exit_code': data.get('exit_code'), 'timed_out': bool(data.get('timed_out')),
                 'truncated': bool(data.get('truncated')), 'artifacts': artifacts}
