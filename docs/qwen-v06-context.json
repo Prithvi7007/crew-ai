@@ -1,0 +1,32 @@
+{
+  "task_id": "0bfa7180-98e7-4c1d-be28-54f4af33f355",
+  "request_id": "crew-ai-v06-context-65k-1",
+  "state": "completed",
+  "model": "qwen4:latest",
+  "requested_context": 65536,
+  "output_tokens": 1800,
+  "think": false,
+  "prompt_sha256": "70d93353d9c80db24e0fbfcfba9a780addb37cc20a9628d596a7716e36e5a18c",
+  "metrics": {
+    "ttft_s": 119.08137776236981,
+    "wall_s": 185.6469152001664,
+    "tokens": 1307,
+    "prompt_tokens": 315,
+    "tps": 19.724509719840345,
+    "load_s": 115.9076571,
+    "done_reason": "stop",
+    "truncated": false,
+    "requested_context": 65536,
+    "observed_context": 65536,
+    "context_verified": true,
+    "model_context_limit": 1048576
+  },
+  "error": null,
+  "created": 1797012826.107828,
+  "updated": 1797013012.5055892,
+  "submitted_revision": "4fd58813146fab13be1fb9bb43bd0972bc49646b",
+  "application_revision": "4fd58813146fab13be1fb9bb43bd0972bc49646b",
+  "code_applied": true,
+  "code_executed": false,
+  "review_notes": "Used as a starting point. Query-overhead validation, integer/type validation and simpler selection metadata added by reviewer. Tests cover non-ASCII, pair integrity and no mutation."
+}

@@ -12,13 +12,18 @@ from uuid import uuid4
 from connection_health import ConnectionHealth
 import research_chat
 import research_store
+import workspace_store
+import workspace_api
+import plugin_registry
+from context_window import choose_history
 
 import httpx
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+from typing import Literal
 
 ROOT = Path(__file__).resolve().parent
 VERSION = (ROOT / 'VERSION').read_text().strip()
@@ -56,6 +61,8 @@ def db():
         id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         role TEXT NOT NULL, content TEXT NOT NULL)''')
     research_store.schema(c)
+    workspace_store.schema(c)
+    plugin_registry.schema(c)
     c.create_function('contains_ci', 2,
         lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,
         deterministic=True)
@@ -86,7 +93,7 @@ async def home():
 
 @app.get('/assets/{name}', dependencies=[Depends(auth)])
 async def asset(name: str):
-    if name not in {'app.js', 'style.css', 'research.js'}:
+    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js'}:
         raise HTTPException(404)
     return FileResponse(ROOT / 'static' / name)
 
@@ -127,26 +134,25 @@ async def health_status():
 
 
 @app.get('/api/conversations', dependencies=[Depends(auth)])
-async def conversations(q: str = ''):
+async def conversations(q: str = '', project_id: str | None = None):
     q = q.strip()
     if len(q) > 200:
         raise HTTPException(422, 'Search query exceeds 200 characters')
     with closing(db()) as c:
-        if q:
-            rows = c.execute(
-                '''SELECT DISTINCT c.* FROM conversations c
-                   LEFT JOIN messages m ON m.conversation_id = c.id
-                   WHERE contains_ci(c.title, ?) OR contains_ci(m.content, ?)
-                   ORDER BY c.updated DESC, c.id ASC LIMIT 200''',
-                (q, q)).fetchall()
-        else:
-            rows = c.execute('SELECT * FROM conversations ORDER BY updated DESC, id ASC LIMIT 200').fetchall()
+        workspace_store.project(c, project_id)
+        condition = workspace_store.scope('conversation','c')
+        rows = c.execute(
+            f'''SELECT DISTINCT c.* FROM conversations c LEFT JOIN messages m ON m.conversation_id=c.id
+                WHERE {condition} AND (?='' OR contains_ci(c.title,?) OR contains_ci(m.content,?))
+                ORDER BY c.updated DESC,c.id ASC LIMIT 200''',
+            (workspace_store.key(project_id),q,q,q)).fetchall()
         return [dict(r) for r in rows]
 
 
 @app.get('/api/conversations/{cid}', dependencies=[Depends(auth)])
-async def get_conversation(cid: str):
+async def get_conversation(cid: str, project_id: str | None = None):
     with closing(db()) as c:
+        workspace_store.owns(c,'conversation',cid,project_id)
         row = c.execute('SELECT * FROM conversations WHERE id=?', (cid,)).fetchone()
         if row is None:
             raise HTTPException(404, 'Conversation not found')
@@ -164,7 +170,11 @@ class Chat(BaseModel):
     conversation_id: str | None = None
     model: str = Field(min_length=1, max_length=150)
     content: str = Field(min_length=1, max_length=20000)
-    context: int = Field(default=4096, ge=2048, le=16384)
+    context: int = Field(default=4096, ge=2048, le=125000, strict=True)
+    output_tokens: int = Field(default=1024, ge=1, strict=True)
+    context_mode: Literal['strict','recent'] = 'strict'
+    project_id: str | None = None
+    _plan: dict | None = PrivateAttr(default=None)
     think: bool = False
     file_ids: list[str] = Field(default_factory=list)
     web_search: bool = False
@@ -184,19 +194,35 @@ class ChatStream(StreamingResponse):
 
 @app.post('/api/chat', dependencies=[Depends(auth)])
 async def chat(req: Chat):
+    return await chat_response(req)
+
+
+async def validate_chat(req):
     if not req.content.strip():
         raise HTTPException(422, 'Empty message')
     if req.model not in {m['name'] for m in await models()}:
         raise HTTPException(400, 'Model not installed')
-    cid = req.conversation_id or str(uuid4())
+    if req.output_tokens >= req.context:
+        raise HTTPException(422,'Output tokens must be smaller than context')
+    if req.context > 16384:
+        info = await app.state.developer_tasks.model_info(req.model)
+        limit = info.get('model_context_limit')
+        if not isinstance(limit,int) or req.context > limit:
+            raise HTTPException(422,'Requested context exceeds verified model metadata')
     with closing(db()) as c:
-        if req.conversation_id and not c.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
-            raise HTTPException(404, 'Conversation not found')
+        return workspace_api.freeze(c,req)
+
+
+async def chat_response(req, plan=None):
+    if plan is None:
+        plan = await validate_chat(req)
+    req._plan = plan
+    cid = req.conversation_id or str(uuid4())
 
     async def stream():
         identifier = str(uuid4())
         entry = {'id': identifier, 'kind': 'chat', 'model': req.model, 'state': 'queued',
-                 'created': time.time(), 'task': asyncio.current_task(), 'cancelled': False, 'owns_slot': False}
+                 'created': time.time(), 'task': asyncio.current_task(), 'cancelled': False, 'owns_slot': False, 'project_id': workspace_store.key(req.project_id)}
         chat_requests[identifier] = entry
         started = None
         first = None
@@ -217,9 +243,16 @@ async def chat(req: Chat):
             with closing(db()) as c:
                 if req.conversation_id and not c.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
                     raise HTTPException(404, 'Conversation no longer exists.')
-                previous = [dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 40', (cid,))][::-1]
-            if sum(len(m['content'].encode()) for m in previous) + len(req.content.encode()) > req.context * 3:
-                raise HTTPException(413, 'Conversation exceeds the MVP context guard. Start a new chat or increase context.')
+                if req.conversation_id: workspace_store.owns(c,'conversation',cid,req.project_id)
+                previous = plan.get('history')
+                if previous is None:
+                    previous = [dict(r) for r in c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id', (cid,))]
+            try:
+                previous, allocation = choose_history(previous,req.content,req.context,req.output_tokens,plan['instructions'],req.context_mode)
+            except ValueError as error:
+                raise HTTPException(413,str(error)) from None
+            if req.project_id or {'output_tokens','context_mode'} & req.model_fields_set:
+                yield event('context', allocation=allocation)
             started = time.monotonic()
             yield event('starting', request_id=identifier)
             with closing(db()) as c:
@@ -240,9 +273,12 @@ async def chat(req: Chat):
                             raise ValueError('No visible output returned')
                         with closing(db()) as c, c:
                             c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, req.content.strip()[:65], req.model, time.time()))
+                            workspace_store.attach(c,'conversation',cid,req.project_id)
                             c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', (cid,'user',req.content))
                             mid = c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', (cid,'assistant',''.join(chunks))).lastrowid
-                            if req.file_ids or req.web_search or req.python:
+                            evidence['context'] = allocation
+                            evidence['plan'] = {k:v for k,v in plan.items() if k!='history'}
+                            if req.file_ids or req.web_search or req.python or req.project_id:
                                 c.execute('INSERT INTO research_evidence VALUES (?,?)', (mid, json.dumps(evidence, ensure_ascii=False)))
                         duration = item.get('eval_duration', 0)
                         entry['state'] = 'completed'
@@ -284,7 +320,7 @@ class RenameBody(BaseModel):
 
 
 @app.patch('/api/conversations/{cid}', dependencies=[Depends(auth)])
-async def rename_conversation(cid: str, req: RenameBody):
+async def rename_conversation(cid: str, req: RenameBody, project_id: str | None = None):
     if lock.locked():
         raise HTTPException(409, 'A model is already generating. Finish that request first.')
     title = req.title.strip()
@@ -294,6 +330,7 @@ async def rename_conversation(cid: str, req: RenameBody):
     conn = db()
     try:
         with conn:
+            workspace_store.owns(conn,'conversation',cid,project_id)
             if not conn.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
                 raise HTTPException(404, 'Conversation not found')
             conn.execute('UPDATE conversations SET title=? WHERE id=?', (title, cid))
@@ -304,12 +341,14 @@ async def rename_conversation(cid: str, req: RenameBody):
 
 
 @app.delete('/api/conversations/{cid}', dependencies=[Depends(auth)])
-async def delete_conversation(cid: str):
+async def delete_conversation(cid: str, project_id: str | None = None):
     if lock.locked():
         raise HTTPException(409, 'A model is already generating. Finish that request first.')
     conn = db()
     try:
         with conn:
+            workspace_store.owns(conn,'conversation',cid,project_id)
+            if workspace_store.conversation_busy(conn,cid):raise HTTPException(409,'Cancel queued/running analyses in this conversation first')
             if not conn.execute('SELECT 1 FROM conversations WHERE id=?', (cid,)).fetchone():
                 raise HTTPException(404, 'Conversation not found')
             conn.execute('DELETE FROM conversations WHERE id=?', (cid,))
@@ -324,3 +363,7 @@ import developer_gateway
 developer_gateway.install(app, globals())
 import research_api
 research_api.install(app, globals())
+
+workspace_api.install(app, globals())
+import analysis_runs
+analysis_runs.install(app, globals())

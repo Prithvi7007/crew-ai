@@ -2,6 +2,8 @@ const $ = id => document.getElementById(id);
 let cid = null, busy = false, controller = null, connected = false;
 let searchSeq = 0, currentQuery = '', renamePending = false, deletePending = false;
 let selectedTitle = '';
+let chatViewSeq = 0;
+const scoped = path => globalThis.CrewWorkspace?.url(path) || path;
 let connectionSeq = 0, healthPending = false, activitySignature = '';
 const welcome = $('messages').innerHTML;
 
@@ -212,7 +214,7 @@ async function history() {
   const q = currentQuery;
   let items;
   try {
-    items = await (await api('/api/conversations' + (q ? '?q=' + encodeURIComponent(q) : ''))).json();
+    items = await (await api(scoped('/api/conversations' + (q ? '?q=' + encodeURIComponent(q) : '')))).json();
   } catch (error) {
     if (seq !== searchSeq) return;
     throw error;
@@ -238,8 +240,11 @@ async function history() {
 }
 async function openChat(id) {
   if (busy) return;
+  const seq = ++chatViewSeq;
+  globalThis.CrewWorkspace?.detach();
   try {
-    const conversation = await (await api('/api/conversations/' + encodeURIComponent(id))).json();
+    const conversation = await (await api(scoped('/api/conversations/' + encodeURIComponent(id)))).json();
+    if (seq !== chatViewSeq) return;
     cid = id;
     selectedTitle = conversation.title;
     $('messages').replaceChildren();
@@ -258,6 +263,8 @@ async function openChat(id) {
 }
 $('new').onclick = () => {
   if (busy) return;
+  ++chatViewSeq;
+  globalThis.CrewWorkspace?.detach();
   cid = null;
   selectedTitle = '';
   globalThis.CrewResearch?.reset();
@@ -282,9 +289,10 @@ function populateModels(models) {
     $('model').append(option);
   }
   if (list.some(model => model.name === selected)) $('model').value = selected;
+  globalThis.CrewWorkspace?.applyModel();
 }
 function connectionControls() {
-  $('send').disabled = !connected || busy;
+  $('send').disabled = !connected || busy || globalThis.CrewWorkspace?.ready === false;
   $('retry').disabled = busy;
   if (connected) $('dot').classList.add('online');
   else $('dot').classList.remove('online');
@@ -340,7 +348,7 @@ function renderHealth(data) {
   $('health-detail').textContent = upstream.state === 'unavailable'
     ? (upstream.reason === 'timeout' ? 'Ollama did not answer the health check in time. ' : 'Ollama could not be reached or returned an invalid response. ') + 'Check desktop Ollama and its SSH tunnel. Automatic checks will retry.'
     : upstream.state === 'empty' ? 'Ollama is reachable. Install a model on the desktop to start chatting.'
-    : 'Chat and coding jobs share one inference slot. Waiting chats stay attached to this browser connection.';
+    : 'Chat, background runs and coding jobs share one inference slot. Foreground chats stay attached to this browser; background runs can be reopened.';
   $('health-last').textContent = upstream.last_success_at
     ? `Last connected ${new Date(upstream.last_success_at * 1000).toLocaleTimeString()}` : 'No successful connection observed yet';
   $('build').textContent = `v${data.build.version} · ${data.build.revision.slice(0, 12)}`;
@@ -414,6 +422,7 @@ $('retry').onclick = async () => {
 function setBusy(value) {
   busy = value;
   globalThis.CrewResearch?.setBusy(value);
+  globalThis.CrewWorkspace?.setBusy(value);
   $('send').disabled = value || !connected;
   $('stop').hidden = !value;
   $('history-search').disabled = value;
@@ -427,6 +436,10 @@ $('form').onsubmit = async event => {
   if (!content || !$('model').value) return;
   let tools = {};
   try { tools = globalThis.CrewResearch?.snapshot() || {}; } catch (error) { status(error.message); return; }
+  if (globalThis.CrewWorkspace?.background()) {
+    await globalThis.CrewWorkspace.submit({conversation_id:cid, model:$('model').value,content,...tools});
+    return;
+  }
   setBusy(true);
   controller = new AbortController();
   $('prompt').value = '';
@@ -441,7 +454,7 @@ $('form').onsubmit = async event => {
     const response = await api('/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversation_id: cid, model: $('model').value, content,
-        context: Number($('context').value), think: $('think').checked, ...tools }),
+        context: Number($('context').value), think: $('think').checked, ...tools, ...(globalThis.CrewWorkspace?.settings() || {}) }),
       signal: controller.signal
     });
     const reader = response.body.getReader();
@@ -560,7 +573,7 @@ $('dlg-rename').querySelector('form').onsubmit = async (e) => {
   $('rename-cancel').disabled = true;
   $('rename-error').textContent = '';
   try {
-    const conv = await (await api('/api/conversations/' + encodeURIComponent(targetCid), {
+    const conv = await (await api(scoped('/api/conversations/' + encodeURIComponent(targetCid)), {
       method: 'PATCH', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({title})
     })).json();
@@ -612,7 +625,7 @@ $('dlg-delete').querySelector('form').onsubmit = async (e) => {
   $('delete-cancel').disabled = true;
   $('delete-error').textContent = '';
   try {
-    await api('/api/conversations/' + encodeURIComponent(targetCid), {method: 'DELETE'});
+    await api(scoped('/api/conversations/' + encodeURIComponent(targetCid)), {method: 'DELETE'});
     if (cid === targetCid) {
       cid = null;
       selectedTitle = '';
@@ -641,6 +654,21 @@ document.querySelectorAll('dialog').forEach(dialog => {
   });
 });
 
+globalThis.CrewChatUI = {
+  history, status, turn, renderMarkdown, api, setBusy,
+  cid:()=>cid,
+  reset() { ++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;updateToolbar(); },
+  showRun(run) {
+    ++chatViewSeq;cid=null;selectedTitle='';updateToolbar();$('messages').replaceChildren();
+    turn('user',run.request.content);
+    const output=turn('assistant',run.response || 'Waiting for the inference slot…');
+    globalThis.CrewResearch?.render(output.element,run.evidence);
+    const details=document.createElement('details');details.append(Object.assign(document.createElement('summary'),{textContent:'Run settings and versions'}));
+    const pre=document.createElement('pre');pre.textContent=JSON.stringify({id:run.id,state:run.state,settings:run.request,plan:run.plan,metrics:run.metrics,submitted_revision:run.submitted_revision,application_revision:run.application_revision},null,2);details.append(pre);output.element.append(details);
+    status(`${run.state}${run.error ? ' · '+run.error : ''}${run.metrics?.done_reason==='length' ? ' · output limit reached' : ''}`);
+  },
+  connectionControls
+};
 connect();
 history().catch(error => status(error.message));
 setInterval(pollHealth, 5000);

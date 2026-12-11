@@ -61,6 +61,7 @@ jobs:
         run: |
           node --check static/app.js
           node --check static/research.js
+          node --check static/workspace.js
       - name: History request races
         run: node --test tests/test_history_races.mjs
       - name: Install browser

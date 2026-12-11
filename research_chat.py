@@ -2,6 +2,9 @@
 import json
 import os
 
+import plugin_registry
+import workspace_store
+
 import httpx
 from fastapi import HTTPException
 
@@ -27,10 +30,15 @@ def context_message(sources, warnings, inputs, python):
 
 
 async def prepare(req, connection, previous):
+    plan = getattr(req,'_plan',None) or {'instructions':'','enabled':['files','web','python'],'plugins':[]}
+    for fid in req.file_ids: workspace_store.owns(connection,'file',fid,getattr(req,'project_id',None))
     chunks, inputs = research_store.selected(connection, req.file_ids, include_data=req.python)
+    instructions = plan['instructions']
+    tool_schemas=([python_tools.TOOL] if req.python and 'python' in plan['enabled'] else []) + (plugin_registry.tools(plan['plugins']) if req.python else [])
+    capacity = (req.context - getattr(req,'output_tokens',0)) * 3 - (len(json.dumps(tool_schemas,ensure_ascii=False).encode()) if req.python else 0)
     sources, warnings = [], []
-    overhead = sum(len(m['content'].encode()) for m in previous) + len(req.content.encode())
-    budget = req.context * 3 - overhead - 1600
+    overhead = sum(len(m['content'].encode()) for m in previous) + len(req.content.encode()) + len(instructions.encode())
+    budget = capacity - overhead - 1600
     if budget < 200 and (req.file_ids or req.web_search or req.python):
         raise HTTPException(413, 'Not enough context for research tools. Increase context or start a new chat.')
     web = []
@@ -51,7 +59,7 @@ async def prepare(req, connection, previous):
     if req.file_ids or req.web_search or req.python:
         while True:
             message = context_message(sources, warnings, inputs, req.python)
-            excess = len(message['content'].encode()) + overhead - req.context * 3
+            excess = len(message['content'].encode()) + overhead - capacity
             if excess <= 0:
                 break
             if not sources:
@@ -64,20 +72,27 @@ async def prepare(req, connection, previous):
             longest['text'] = excerpt(longest['text'], req.content, reduced)
             if not longest['text']:
                 sources.remove(longest)
-        return evidence, inputs, [message] + previous + [{'role': 'user', 'content': req.content}]
+        previous = [message] + previous
+    if instructions: previous = [{'role':'system','content':instructions}] + previous
     return evidence, inputs, previous + [{'role': 'user', 'content': req.content}]
 
 
 async def generate(ollama, req, messages, inputs, evidence):
     if req.python and not await python_tools.ready():
         raise HTTPException(503, 'Python runner is unavailable. Retry or turn Python off.')
+    plan = getattr(req,'_plan',None) or {'enabled':['files','web','python'],'plugins':[]}
+    custom = {plugin_registry.tool_name(p):p for p in plan['plugins']} if req.python else {}
+    enabled_tools = ([python_tools.TOOL] if req.python and 'python' in plan['enabled'] else []) + plugin_registry.tools(list(custom.values()))
     calls = 0
     totals = {'eval_count': 0, 'eval_duration': 0, 'load_duration': 0}
     while True:
         payload = {'model': req.model, 'messages': messages, 'stream': True, 'think': req.think,
-                   'keep_alive': '5m', 'options': {'num_ctx': req.context, 'num_predict': 2048}}
+                   'keep_alive': '5m', 'options': {'num_ctx': req.context, 'num_predict': getattr(req,'output_tokens',2048)}}
         if req.python:
-            payload['tools'] = [python_tools.TOOL]
+            payload['tools'] = enabled_tools
+        estimate = sum(len(m.get('content','').encode()) for m in messages) + (len(json.dumps(enabled_tools,ensure_ascii=False).encode()) if req.python else 0)
+        if estimate > (req.context - getattr(req,'output_tokens',0))*3:
+            raise HTTPException(413,'Tool schemas and input exceed the selected input budget. Increase context or disable tools.')
         answer, tool_calls, complete, visible = [], [], False, False
         async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=8), trust_env=False) as client:
             async with client.stream('POST', ollama + '/api/chat', json=payload) as response:
@@ -117,21 +132,31 @@ async def generate(ollama, req, messages, inputs, evidence):
             args = function.get('arguments') or {}
             if isinstance(args, str):
                 args = json.loads(args)
-            code = args.get('code') if isinstance(args, dict) else None
-            if function.get('name') != 'run_python' or not isinstance(code, str) or not code.strip() or len(code.encode()) > 200000:
-                raise ValueError('Invalid Python tool call')
-            yield {'type': 'tool_start', 'code': code}
+            name = function.get('name')
+            plugin = custom.get(name)
+            run_inputs = inputs
+            if plugin:
+                plugin_registry.validate_arguments(plugin['parameters'],args)
+                code = plugin['code']
+                run_inputs = inputs + [{'name':'plugin-arguments.json','data':json.dumps(args,ensure_ascii=False,allow_nan=False).encode()}]
+            else:
+                code = args.get('code') if isinstance(args,dict) else None
+                if name != 'run_python' or 'python' not in plan['enabled'] or not isinstance(code,str) or not code.strip() or len(code.encode())>200000:
+                    raise ValueError('Invalid or disabled Python tool call')
+            provenance = {'key':plugin['key'],'digest':plugin['digest'],'arguments':args} if plugin else None
+            yield {'type': 'tool_start', 'code': code, 'plugin':provenance}
             try:
-                result = await python_tools.run(code, inputs)
+                result = await python_tools.run(code, run_inputs)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 result = {'code': code, 'stdout': '', 'stderr': 'Python runner failed. No successful result is available.',
                           'exit_code': None, 'timed_out': False, 'artifacts': [], 'truncated': False}
+            if provenance: result['plugin']=provenance
             evidence['python'].append(result)
             yield {'type': 'tool_result', 'result': result}
             summary = {**result, 'artifacts': [{k: v for k, v in x.items() if k != 'data'} for x in result['artifacts']]}
-            messages.append({'role': 'tool', 'tool_name': 'run_python', 'content': json.dumps(summary)})
+            messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(summary)})
         # Keep later tool results inside the same inherited context policy too.
-        if sum(len(json.dumps(m, ensure_ascii=False).encode()) for m in messages) > req.context * 3:
+        if sum(len(json.dumps(m, ensure_ascii=False).encode()) for m in messages) > (req.context - getattr(req,'output_tokens',0)) * 3:
             raise HTTPException(413, 'Python results exceed the selected context. Increase context or select less input.')
         if visible:
             yield {'type': 'delta', 'content': '\n\n'}

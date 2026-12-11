@@ -9,6 +9,7 @@ check:
 	$(PYTHON) -m pytest -q
 	node --check static/app.js
 	node --check static/research.js
+	node --check static/workspace.js
 	node --test tests/test_history_races.mjs
 
 browser:

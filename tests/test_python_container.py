@@ -80,3 +80,21 @@ print('x'*100000)
 ''')
     assert out['truncated'] and len(out['stdout']) == 65536
     assert out['artifacts'] == []
+
+
+def test_real_versioned_forecast_plugin_and_saved_artifacts():
+    import json
+    from pathlib import Path
+    from plugin_registry import Manifest, validate_schema, validate_arguments
+    root=Path(__file__).resolve().parents[1]
+    manifest=Manifest.model_validate_json((root/'examples/forecast-baseline.json').read_text()).model_dump()
+    validate_schema(manifest['parameters']);args={'column':'attendance','horizon':3}
+    validate_arguments(manifest['parameters'],args)
+    out=run(manifest['code'],[
+        {'name':'selected.csv','data':base64.b64encode((root/'examples/weekly-synthetic.csv').read_bytes()).decode()},
+        {'name':'plugin-arguments.json','data':base64.b64encode(json.dumps(args).encode()).decode()}])
+    assert out['exit_code']==0,out
+    summary=json.loads(out['stdout']);assert summary['rows']==8 and summary['last']==140
+    artifacts={x['name']:base64.b64decode(x['data']) for x in out['artifacts']}
+    assert artifacts['forecast.csv'].decode().splitlines()==['step,forecast','1,140.0','2,140.0','3,140.0']
+    assert json.loads(artifacts['summary.json'])==summary

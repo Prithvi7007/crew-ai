@@ -9,6 +9,7 @@ from fastapi.responses import Response
 import python_tools
 import research_chat
 import research_store
+import workspace_store
 
 
 def install(app, gateway):
@@ -26,12 +27,14 @@ def install(app, gateway):
                 'python_calls': research_chat.MAX_CALLS, 'runner': runner}
 
     @app.get('/api/files', dependencies=dependencies)
-    async def files():
+    async def files(project_id: str | None = None):
         with closing(gateway['db']()) as c:
-            return [dict(r) for r in c.execute('SELECT id,name,size,created FROM research_files ORDER BY created DESC')]
+            workspace_store.project(c,project_id)
+            return [dict(r) for r in c.execute('SELECT id,name,size,created FROM research_files f WHERE '+workspace_store.scope('file','f')+' ORDER BY created DESC',(workspace_store.key(project_id),))]
 
     @app.post('/api/files', dependencies=dependencies)
-    async def upload(request: Request, name: str):
+    async def upload(request: Request, name: str, project_id: str | None = None):
+        with closing(gateway['db']()) as c: workspace_store.project(c,project_id)
         data = bytearray()
         async for part in request.stream():
             data.extend(part)
@@ -42,11 +45,15 @@ def install(app, gateway):
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         with closing(gateway['db']()) as c, c:
-            return research_store.put(c, name, bytes(data), chunks)
+            workspace_store.project(c,project_id)
+            result=research_store.put(c, name, bytes(data), chunks)
+            workspace_store.attach(c,'file',result['id'],project_id)
+            return result
 
     @app.get('/api/files/{identifier}', dependencies=dependencies)
-    async def download(identifier: str):
+    async def download(identifier: str, project_id: str | None = None):
         with closing(gateway['db']()) as c:
+            workspace_store.owns(c,'file',identifier,project_id)
             row = c.execute('SELECT name,data FROM research_files WHERE id=?', (identifier,)).fetchone()
             if row is None:
                 raise HTTPException(404, 'File not found')
@@ -54,10 +61,12 @@ def install(app, gateway):
                             headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(row['name'], safe='')})
 
     @app.delete('/api/files/{identifier}', dependencies=dependencies)
-    async def delete(identifier: str):
+    async def delete(identifier: str, project_id: str | None = None):
         if gateway['lock'].locked():
             raise HTTPException(409, 'Finish the active inference request before deleting files.')
         with closing(gateway['db']()) as c, c:
+            workspace_store.owns(c,'file',identifier,project_id)
+            if workspace_store.file_busy(c,identifier): raise HTTPException(409,'Cancel queued/running analyses using this file first')
             if not c.execute('DELETE FROM research_files WHERE id=?', (identifier,)).rowcount:
                 raise HTTPException(404, 'File not found')
         return Response(status_code=204)
