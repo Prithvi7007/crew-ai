@@ -181,3 +181,55 @@ for (const operation of ['rename', 'delete']) {
     assert.equal(lab.element('status').textContent, committedStatus);
   });
 }
+
+
+// Exercise the renderer from the actual app source without a browser or an
+// HTML parser. Element creation is recorded; no raw-HTML sink is permitted.
+test('Markdown renderer builds only safe DOM and copies exact fenced code', async () => {
+  let copied;
+  class MarkdownElement {
+    constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; }
+    append(...items) { this.children.push(...items); }
+    replaceChildren(...items) { this.children = items; }
+    set innerHTML(_) { throw new Error('Unsafe HTML sink'); }
+  }
+  const context = vm.createContext({
+    document: {createElement: tag => new MarkdownElement(tag)},
+    navigator: {clipboard: {writeText: async text => { copied = text; }}},
+    URL
+  });
+  const from = source.indexOf('function appendInline(');
+  const to = source.indexOf('function turn(role,');
+  assert.ok(from >= 0 && to > from);
+  vm.runInContext(source.slice(from, to), context);
+  const render = vm.runInContext('renderMarkdown', context);
+  const body = new MarkdownElement('div');
+  const fence = String.fromCharCode(96).repeat(3);
+  const rawCode = 'print("<script>")\n  # indent';
+  const input = [
+    '## Results', '', '**bold** and ' + String.fromCharCode(96) + 'inline' + String.fromCharCode(96), '',
+    '| Name | Score |', '| --- | ---: |', '| Qwen | 42 |', '',
+    '<img src=x onerror=alert(1)>', '[bad](javascript:alert(1))',
+    '![remote](https://example.test/pixel)', '[safe](https://example.test/path)', '',
+    fence + 'python', rawCode, fence, '', '- One', '- Two'
+  ].join('\n');
+  const nodes = root => [root, ...root.children.filter(x => typeof x === 'object').flatMap(nodes)];
+  render(body, input, false);
+  assert.equal(nodes(body).filter(x => x.tag === 'button').length, 0);
+  render(body, input);
+  const all = nodes(body);
+  assert.ok(all.some(x => x.tag === 'h2'));
+  assert.ok(all.some(x => x.tag === 'strong' && x.textContent === 'bold'));
+  assert.ok(all.some(x => x.tag === 'table'));
+  assert.equal(all.filter(x => x.tag === 'li').length, 2);
+  assert.ok(!all.some(x => ['img', 'script', 'iframe', 'object', 'embed'].includes(x.tag)));
+  const links = all.filter(x => x.tag === 'a');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].href, 'https://example.test/path');
+  assert.equal(links[0].rel, 'noopener noreferrer');
+  assert.equal(all.find(x => x.tag === 'pre').children[0].textContent, rawCode);
+  await all.find(x => x.tag === 'button').onclick();
+  assert.equal(copied, rawCode);
+  render(body, fence + 'python\n' + rawCode);
+  assert.equal(nodes(body).filter(x => x.tag === 'button').length, 0);
+});
