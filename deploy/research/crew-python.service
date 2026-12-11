@@ -1,0 +1,25 @@
+[Unit]
+Description=CREW AI restricted offline Python runner
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=crew-python
+Group=crew-ai
+SupplementaryGroups=docker
+WorkingDirectory=/opt/crew-ai/current
+EnvironmentFile=-/etc/crew-python.env
+RuntimeDirectory=crew-python
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/opt/crew-ai/current/.venv/bin/python -m uvicorn python_runner:app --uds /run/crew-python/runner.sock --no-access-log
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

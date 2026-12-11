@@ -246,7 +246,11 @@ async function openChat(id) {
     if ([...$('model').options].some(option => option.value === conversation.model)) {
       $('model').value = conversation.model;
     }
-    conversation.messages.forEach(message => turn(message.role, message.content));
+    conversation.messages.forEach(message => {
+      const output = turn(message.role, message.content);
+      if (message.evidence) globalThis.CrewResearch?.render(output.element, message.evidence);
+    });
+    globalThis.CrewResearch?.reset();
     updateToolbar();
     await history();
     status('');
@@ -256,6 +260,7 @@ $('new').onclick = () => {
   if (busy) return;
   cid = null;
   selectedTitle = '';
+  globalThis.CrewResearch?.reset();
   $('messages').innerHTML = welcome;
   updateToolbar();
   status('');
@@ -408,6 +413,7 @@ $('retry').onclick = async () => {
 };
 function setBusy(value) {
   busy = value;
+  globalThis.CrewResearch?.setBusy(value);
   $('send').disabled = value || !connected;
   $('stop').hidden = !value;
   $('history-search').disabled = value;
@@ -419,6 +425,8 @@ $('form').onsubmit = async event => {
   if (busy || !connected) return;
   const content = $('prompt').value.trim();
   if (!content || !$('model').value) return;
+  let tools = {};
+  try { tools = globalThis.CrewResearch?.snapshot() || {}; } catch (error) { status(error.message); return; }
   setBusy(true);
   controller = new AbortController();
   $('prompt').value = '';
@@ -433,7 +441,7 @@ $('form').onsubmit = async event => {
     const response = await api('/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversation_id: cid, model: $('model').value, content,
-        context: Number($('context').value), think: $('think').checked }),
+        context: Number($('context').value), think: $('think').checked, ...tools }),
       signal: controller.signal
     });
     const reader = response.body.getReader();
@@ -449,6 +457,9 @@ $('form').onsubmit = async event => {
       for (const line of lines) {
         if (!line) continue;
         const item = JSON.parse(line);
+        globalThis.CrewResearch?.event(output.element, item);
+        if (item.type === 'tool_start') status('Running Python in an offline container…');
+        if (item.type === 'tool_result') status('Python finished · model is interpreting the result…');
         if (item.type === 'queued') {
           status('Waiting for inference slot…');
           pollHealth();
