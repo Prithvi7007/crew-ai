@@ -60,7 +60,6 @@ async function client() {
       querySelectorAll: () => [element('dlg-rename'), element('dlg-delete')], hidden: false,
       addEventListener() {}},
     fetch, AbortController, AbortSignal,
-    CrewWorkspace:{background:()=>false,submitChat:async chat=>{try{await fetch('/api/runs',{method:'POST',body:JSON.stringify(chat)});}catch{} }},
     setInterval: callback => { lab.healthTick = callback; return 1; },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: id => timers.delete(id)
@@ -69,6 +68,7 @@ async function client() {
   await turn();
   await element('history').children[0].onclick();
   lab.poll = () => vm.runInContext('pollHealth()', context);
+  lab.setWorkspace=value=>{context.CrewWorkspace=value;};
   lab.input = query => { element('history-search').value = query; element('history-search').listeners.input(); };
   lab.runTimers = async () => {
     const queued = [...timers.entries()];
@@ -130,13 +130,16 @@ test('failed or cancelled submission preserves a newer unsent draft', async () =
   const lab = await client();
   let finish;
   const held = new Promise(resolve => { finish = resolve; });
-  lab.intercept = path => path === '/api/runs' ? held : undefined;
+  let submitted;
+  lab.setWorkspace({background:()=>false,submitChat:async chat=>{submitted=chat;await held;}});
   lab.element('model').value = 'fixture-model';
   lab.element('prompt').value = 'Original request';
   const sending = lab.element('form').onsubmit({preventDefault() {}});
   lab.element('prompt').value = 'A newer unsent draft';
   finish(response({detail: 'Request cancelled'}, 503));
   await sending;
+  assert.equal(submitted.content,'Original request');
+  assert.equal(submitted.model,'fixture-model');
   assert.equal(lab.element('prompt').value, 'A newer unsent draft');
 });
 
