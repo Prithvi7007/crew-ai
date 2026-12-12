@@ -7,6 +7,7 @@ from contextlib import closing
 import httpx
 from context_window import choose_history
 import memory_store
+import memory_semantic
 import workspace_store
 import model_backend
 import research_chat
@@ -91,6 +92,13 @@ async def assemble(gateway,req,plan,previous):
         if req.context_mode=='strict':available=max(0,available-sum(len(m['content'].encode()) for m in previous))
         memory_budget=min(int(os.getenv('CREW_MEMORY_CONTEXT_BYTES','4096')),available//4)
         items=memory_store.recall(c,req.project_id,req.content,max(0,memory_budget-len(MEMORY_HEADER.encode()))) if mode!='off' else []
+    items,retrieval=await memory_semantic.recall(gateway,req,max(0,memory_budget-len(MEMORY_HEADER.encode())),items,revision,mode)
+    with closing(gateway['db']()) as c:
+        current_mode=policy(c,req.project_id);current_revision=memory_store.epoch(c,req.project_id)
+        if current_mode!=mode or current_revision!=revision:
+            mode=current_mode;revision=current_revision
+            items=memory_store.recall(c,req.project_id,req.content,max(0,memory_budget-len(MEMORY_HEADER.encode()))) if mode!='off' else []
+            retrieval={'method':'lexical','reason':'Memory changed during retrieval'}
     recalled=note(items);summary=None;warnings=[]
     reserve=min(int(os.getenv('CREW_MEMORY_SUMMARY_BYTES','2048')),max(0,capacity-overhead-len(recalled.encode()))//4) if req.context_mode=='summary' else 0
     selected,allocation=choose_history(previous,req.content,req.context,req.output_tokens,plan['instructions']+recalled,req.context_mode,reserve_bytes=reserve+tool_reserve)
@@ -111,7 +119,7 @@ async def assemble(gateway,req,plan,previous):
     allocation['tool_reserve_bytes']=tool_reserve
     if plan.get('generation'):
         allocation['generation']=plan['generation']
-    metadata={'mode':mode,'revision':revision,'used':[{'id':x['id'],'key':x['key'],'text':x['text']} for x in items],
+    metadata={'mode':mode,'revision':revision,'retrieval':retrieval,'used':[{'id':x['id'],'key':x['key'],'text':x['text']} for x in items],
               'summary':summary,'summary_metrics':summary.get('generation_metrics',{}) if summary and summary.get('generated_this_turn') else {},
               'summary_s':summary.get('generation_s',0) if summary and summary.get('generated_this_turn') else 0,'warnings':warnings,'maintenance_s':round(time.monotonic()-started,3)}
     return selected,combined,metadata,allocation
