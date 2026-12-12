@@ -60,6 +60,7 @@ async function client() {
       querySelectorAll: () => [element('dlg-rename'), element('dlg-delete')], hidden: false,
       addEventListener() {}},
     fetch, AbortController, AbortSignal,
+    CrewWorkspace:{background:()=>false,submitChat:async chat=>{try{await fetch('/api/runs',{method:'POST',body:JSON.stringify(chat)});}catch{} }},
     setInterval: callback => { lab.healthTick = callback; return 1; },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: id => timers.delete(id)
@@ -129,7 +130,7 @@ test('failed or cancelled submission preserves a newer unsent draft', async () =
   const lab = await client();
   let finish;
   const held = new Promise(resolve => { finish = resolve; });
-  lab.intercept = path => path === '/api/chat' ? held : undefined;
+  lab.intercept = path => path === '/api/runs' ? held : undefined;
   lab.element('model').value = 'fixture-model';
   lab.element('prompt').value = 'Original request';
   const sending = lab.element('form').onsubmit({preventDefault() {}});
