@@ -62,7 +62,7 @@ def wait_for(read, predicate):
 
 def enqueue(client, key):
     result = client.post('/api/dev/tasks', json={'request_id': key, 'model': 'fixture-model',
-                                               'content': 'PRIVATE prompt ' + key})
+                                               'content': 'PRIVATE prompt ' + key, 'context':65536, 'output_tokens':8192})
     assert result.status_code == 202
     return result.json()['task_id']
 
