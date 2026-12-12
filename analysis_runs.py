@@ -52,7 +52,7 @@ class Runs:
                           evidence=json.loads(row['evidence_json'] or '{}'),metrics=json.loads(row['metrics_json'] or '{}'))
         if full:
             plan=result['plan']
-            result['resumable']=row['state']=='interrupted' and plan.get('workflow_version')==agent_workflow.VERSION
+            result['resumable']=row['state']=='interrupted' and row['application_revision']==self.b['REVISION'] and plan.get('workflow_version')==agent_workflow.VERSION
             result['workflow']='langgraph' if plan.get('workflow_version') else 'legacy'
         return result
 
@@ -66,10 +66,10 @@ class Runs:
             else:
                 result['events']=[{'seq':r['seq'],**json.loads(r['payload'])} for r in c.execute(
                     'SELECT seq,payload FROM analysis_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(identifier,after))]
-            progress=c.execute("SELECT json_extract(payload,'$.step') FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='workflow' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
+            progress=c.execute("SELECT json_extract(payload,'$.step'),seq FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='workflow' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
             result['progress']=progress[0] if progress else None
-            observed=c.execute("SELECT payload FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='model_progress' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
-            result['model_progress']=json.loads(observed[0]) if observed else None
+            observed=c.execute("SELECT payload,seq FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='model_progress' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
+            result['model_progress']=json.loads(observed[0]) if observed and (not progress or observed[1]>progress[1]) else None
             result['last_seq']=c.execute('SELECT COALESCE(MAX(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
             return result
 
@@ -112,9 +112,9 @@ class Runs:
         if not events and not updates:return
         with closing(self.b['db']()) as c,c:
             c.executemany('INSERT INTO analysis_events VALUES (?,?,?)',[(identifier,n,json.dumps(item,ensure_ascii=False)) for n,item in events])
-            if updates and not c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone():
+            if not c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone():
                 assignments=','.join(k+'=?' for k in updates)
-                c.execute('UPDATE analysis_runs SET '+assignments+',updated=? WHERE id=?',(*updates.values(),time.time(),identifier))
+                c.execute('UPDATE analysis_runs SET '+(assignments+',' if assignments else '')+'updated=? WHERE id=?',(*updates.values(),time.time(),identifier))
         events.clear();updates.clear()
 
     async def execute(self,identifier):
@@ -267,7 +267,7 @@ def install(app,gateway):
             result=[]
             for row in c.execute('SELECT * FROM analysis_runs WHERE project_id=? ORDER BY created DESC,id',(store.key(project_id),)):
                 item=manager.public(row);plan=json.loads(row['plan_json'])
-                item['resumable']=row['state']=='interrupted' and plan.get('workflow_version')==agent_workflow.VERSION and not agent_ledger.unknown(c,row['id'])
+                item['resumable']=row['state']=='interrupted' and row['application_revision']==gateway['REVISION'] and plan.get('workflow_version')==agent_workflow.VERSION and not agent_ledger.unknown(c,row['id'])
                 result.append(item)
             return result
 
