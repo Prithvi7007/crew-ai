@@ -1,11 +1,12 @@
 """Native asynchronous Ollama adapter. No hosted tracing or model substitution."""
 import json
 import httpx
+import model_policy
 
 
 async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None):
     payload={'model':req.model,'messages':messages,'stream':True,'think':req.think if think is None else think,
-             'keep_alive':'5m','options':{'num_ctx':req.context,'num_predict':output_tokens or req.output_tokens}}
+             'keep_alive':model_policy.keep_alive('5m'),'options':{'num_ctx':req.context,'num_predict':output_tokens or req.output_tokens}}
     if tools:payload['tools']=tools
     if format_schema is not None:payload['format']=format_schema
     text=[];calls=[];complete=False;data={}

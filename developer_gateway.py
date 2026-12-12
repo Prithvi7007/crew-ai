@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, closing, suppress
 from uuid import uuid4
 
 import httpx
+import model_policy
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
@@ -18,8 +19,8 @@ class TaskRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=120)
     model: str = Field(default='qwen4:latest', min_length=1, max_length=150)
     content: str = Field(min_length=1)
-    context: int = Field(default=65536, ge=2048, le=MAX_CONTEXT, strict=True)
-    output_tokens: int = Field(default=8192, ge=1, strict=True)
+    context: int = Field(default=MAX_CONTEXT, ge=2048, le=MAX_CONTEXT, strict=True)
+    output_tokens: int = Field(default=16384, ge=1, strict=True)
     think: bool = False
 
     @model_validator(mode='after')
@@ -164,7 +165,7 @@ class Tasks:
         start, first, flushed = time.monotonic(), None, time.monotonic()
         parts, terminal = [], None
         payload = {'model': request.model, 'messages': [{'role': 'user', 'content': request.content}],
-                   'stream': True, 'think': request.think, 'keep_alive': '15m',
+                   'stream': True, 'think': request.think, 'keep_alive': model_policy.keep_alive('15m'),
                    'options': {'num_ctx': request.context, 'num_predict': request.output_tokens}}
         # Jobs outlive individual MCP requests. Cancellation closes this stream.
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=8), trust_env=False) as client:
@@ -259,7 +260,7 @@ def install(app, backend):
     @app.get('/api/dev/capabilities', dependencies=protected)
     async def capabilities():
         return {'api_version': 1, 'revision': backend['REVISION'], 'default_model': 'qwen4:latest',
-                'default_context': 65536, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 8192,
+                'default_context': MAX_CONTEXT, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 16384,
                 'persistent_jobs': True, 'serialized_inference': True, 'code_execution': False}
 
     @app.post('/api/dev/model-info', dependencies=protected)
