@@ -37,10 +37,10 @@ async function client(){
     connectionControls(){},cid:()=>null,setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},showDurableChat:async run=>{lab.shown=run;},renderMarkdown(){}};
   context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag),querySelectorAll:()=>[],hidden:false,addEventListener(){}},
     CrewChatUI:ui,CrewResearch:{reset(){},refresh:async()=>{},snapshot:()=>({file_ids:[]}),render(){}},
-    crypto:{randomUUID},TextEncoder,confirm:()=>true,setInterval(){},URL,AbortSignal,window:{addEventListener(){}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
+    crypto:{randomUUID},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,AbortSignal,window:{addEventListener(){}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
   vm.runInContext(source,context);await tick();
   lab.switch=async id=>{element('project-select').value=id;await element('project-select').onchange();};
-  lab.workspace=context.CrewWorkspace;lab.session=session;lab.pollChat=()=>vm.runInContext('void 0',context);
+  lab.workspace=context.CrewWorkspace;lab.session=session;lab.pollChat=()=>lab.chatTick();
   lab.showRuns=async()=>{element('runs-open').onclick();await tick();};
   return lab;
 }
@@ -94,4 +94,8 @@ test('durable normal chat retries a lost acknowledgement with the exact same key
   assert.equal(bodies.length,1);assert.match(lab.element('status').textContent,/reconnecting/);
   const stored=JSON.parse(lab.session.get('crew.pending-chat.v1'));assert.equal(stored.key,bodies[0].request_key);
   assert.equal(stored.chat.content,'submitted');
+  lab.element('prompt').value='A newer unsent draft';await lab.pollChat();
+  assert.equal(bodies.length,2);assert.deepEqual(bodies[0],bodies[1]);
+  assert.equal(lab.shown.id,'saved');assert.equal(lab.element('prompt').value,'A newer unsent draft');
+  assert.equal(lab.session.has('crew.pending-chat.v1'),false);
 });
