@@ -42,8 +42,11 @@ def route(req, enabled, previous_user=''):
 
 def effective(req, plan):
     routing = plan.get('routing')
-    if routing is None:
-        return req  # older frozen runs and API requests
-    return req.model_copy(update={'python':routing['python'],
-                                  'web_search':routing['web_search'],
-                                  'file_ids':[] if routing['mode']=='off' else req.file_ids})
+    updates={}
+    if routing is not None:
+        updates.update(python=routing['python'],web_search=routing['web_search'],
+                       file_ids=[] if routing['mode']=='off' else req.file_ids)
+    generation=plan.get('generation')
+    if generation is not None:
+        updates.update({key:generation[key] for key in ('context','output_tokens','context_mode')})
+    return req.model_copy(update=updates) if updates else req  # older frozen runs

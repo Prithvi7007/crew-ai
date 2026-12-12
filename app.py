@@ -15,6 +15,7 @@ import research_store
 import workspace_store
 import workspace_api
 import tool_routing
+import generation_budget
 import plugin_registry
 import memory_store
 import memory_api
@@ -187,6 +188,7 @@ class Chat(BaseModel):
     web_search: bool = False
     python: bool = False
     tool_mode: Literal['auto','manual','off'] = 'manual'
+    generation_mode: Literal['auto','manual'] = 'manual'
 
 
 class ChatStream(StreamingResponse):
@@ -210,15 +212,27 @@ async def validate_chat(req):
         raise HTTPException(422, 'Empty message')
     if req.model not in {m['name'] for m in await models()}:
         raise HTTPException(400, 'Model not installed')
-    if req.output_tokens >= req.context:
+    if req.generation_mode == 'manual' and req.output_tokens >= req.context:
         raise HTTPException(422,'Output tokens must be smaller than context')
-    if req.context > 16384:
+    if req.generation_mode == 'manual' and req.context > 16384:
         info = await app.state.developer_tasks.model_info(req.model)
         limit = info.get('model_context_limit')
         if not isinstance(limit,int) or req.context > limit:
             raise HTTPException(422,'Requested context exceeds verified model metadata')
     with closing(db()) as c:
-        return workspace_api.freeze(c,req)
+        plan=workspace_api.freeze(c,req)
+        history_bytes=c.execute('SELECT COALESCE(sum(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?',(req.conversation_id or '',)).fetchone()[0]
+    if req.generation_mode == 'auto':
+        try:
+            info=await app.state.developer_tasks.model_info(req.model)
+            limit=info.get('model_context_limit')
+        except HTTPException:
+            limit=None
+        try:
+            plan['generation']=generation_budget.allocate(tool_routing.effective(req,plan),plan,history_bytes=history_bytes,model_limit=limit)
+        except ValueError as error:
+            raise HTTPException(413,str(error)) from None
+    return plan
 
 
 async def chat_response(req, plan=None):
@@ -264,7 +278,7 @@ async def chat_response(req, plan=None):
                 raise HTTPException(413,str(error)) from None
             if memory_note:previous=[{'role':'system','content':memory_note}]+previous
             allocation['omitted_messages'] += omitted
-            if req.project_id or {'output_tokens','context_mode'} & req.model_fields_set:
+            if req.project_id or plan.get('generation') or {'output_tokens','context_mode'} & req.model_fields_set:
                 yield event('context', allocation=allocation)
             started = time.monotonic()
             yield event('starting', request_id=identifier)
@@ -296,7 +310,7 @@ async def chat_response(req, plan=None):
                             memory_metadata['warnings']+=pending_memory['warnings']
                             evidence['context'] = allocation
                             evidence['plan'] = {k:v for k,v in plan.items() if k!='history'}
-                            if req.file_ids or req.web_search or req.python or req.project_id or saved_memory or memory_metadata['used'] or memory_metadata['warnings'] or memory_metadata['summary'] or pending_memory['metrics']:
+                            if req.file_ids or req.web_search or req.python or req.project_id or plan.get('generation') or saved_memory or memory_metadata['used'] or memory_metadata['warnings'] or memory_metadata['summary'] or pending_memory['metrics']:
                                 c.execute('INSERT INTO research_evidence VALUES (?,?)', (mid, json.dumps(evidence, ensure_ascii=False)))
                         duration = item.get('eval_duration', 0)
                         entry['state'] = 'completed'
