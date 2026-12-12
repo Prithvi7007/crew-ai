@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 import workspace_store as store
 import agent_ledger
 import agent_workflow
+import model_backend
 import tool_routing
 import memory_store
 import aiosqlite
@@ -51,7 +52,7 @@ class Runs:
                           evidence=json.loads(row['evidence_json'] or '{}'),metrics=json.loads(row['metrics_json'] or '{}'))
         if full:
             plan=result['plan']
-            result['resumable']=row['state']=='interrupted' and plan.get('workflow_version')==agent_workflow.VERSION
+            result['resumable']=row['state']=='interrupted' and row['application_revision']==self.b['REVISION'] and plan.get('workflow_version')==agent_workflow.VERSION
             result['workflow']='langgraph' if plan.get('workflow_version') else 'legacy'
         return result
 
@@ -65,8 +66,10 @@ class Runs:
             else:
                 result['events']=[{'seq':r['seq'],**json.loads(r['payload'])} for r in c.execute(
                     'SELECT seq,payload FROM analysis_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(identifier,after))]
-            progress=c.execute("SELECT json_extract(payload,'$.step') FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='workflow' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
+            progress=c.execute("SELECT json_extract(payload,'$.step'),seq FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='workflow' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
             result['progress']=progress[0] if progress else None
+            observed=c.execute("SELECT payload,seq FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='model_progress' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
+            result['model_progress']=json.loads(observed[0]) if observed and (not progress or observed[1]>progress[1]) else None
             result['last_seq']=c.execute('SELECT COALESCE(MAX(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
             return result
 
@@ -109,9 +112,9 @@ class Runs:
         if not events and not updates:return
         with closing(self.b['db']()) as c,c:
             c.executemany('INSERT INTO analysis_events VALUES (?,?,?)',[(identifier,n,json.dumps(item,ensure_ascii=False)) for n,item in events])
-            if updates and not c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone():
+            if not c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone():
                 assignments=','.join(k+'=?' for k in updates)
-                c.execute('UPDATE analysis_runs SET '+assignments+',updated=? WHERE id=?',(*updates.values(),time.time(),identifier))
+                c.execute('UPDATE analysis_runs SET '+(assignments+',' if assignments else '')+'updated=? WHERE id=?',(*updates.values(),time.time(),identifier))
         events.clear();updates.clear()
 
     async def execute(self,identifier):
@@ -146,7 +149,7 @@ class Runs:
                     elif kind=='error':updates.update(state='failed',error=str(item.get('message','Generation failed')))
                     elif kind=='cancelled':updates.update(state='cancelled',error=item.get('message'))
                     if kind in {'sources','tool_result','context','memory'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
-                    if first_delta or time.monotonic()-last>=.25 or kind in {'workflow','tool_start','tool_result','done','error','cancelled'}:
+                    if first_delta or time.monotonic()-last>=.25 or kind in {'workflow','model_progress','tool_start','tool_result','done','error','cancelled'}:
                         self.flush(identifier,events,updates);last=time.monotonic()
             if not done and 'state' not in updates:
                 with closing(self.b['db']()) as c:
@@ -154,8 +157,11 @@ class Runs:
                 if state not in TERMINAL:updates.update(state='failed',error='Generation ended without a final result')
         except asyncio.CancelledError:
             updates.update(state='interrupted' if self.stopping else 'cancelled',error='Execution stopped; partial output retained. Retry explicitly to start a new run.')
-        except httpx.HTTPError:
-            updates.update(state='interrupted',error='Model connection failed. Resume saved steps when the connection is ready.')
+        except model_backend.ModelFailure as error:
+            seq+=1;events.append((seq,{'type':'model_failure','kind':error.kind,'stage':error.stage,'elapsed_s':error.elapsed,'status':error.status,'recoverable':error.recoverable}))
+            updates.update(state='interrupted' if error.recoverable else 'failed',error=str(error)+(' Resume saved steps when available.' if error.recoverable else ' Inspect the run before retrying.'))
+        except httpx.HTTPError as error:
+            updates.update(state='interrupted',error=type(error).__name__+' during workflow HTTP request. Inspect the saved run before retrying.')
         except agent_ledger.UnknownToolOutcome as error:
             updates.update(state='interrupted',error=str(error))
         except HTTPException as error:
@@ -261,7 +267,7 @@ def install(app,gateway):
             result=[]
             for row in c.execute('SELECT * FROM analysis_runs WHERE project_id=? ORDER BY created DESC,id',(store.key(project_id),)):
                 item=manager.public(row);plan=json.loads(row['plan_json'])
-                item['resumable']=row['state']=='interrupted' and plan.get('workflow_version')==agent_workflow.VERSION and not agent_ledger.unknown(c,row['id'])
+                item['resumable']=row['state']=='interrupted' and row['application_revision']==gateway['REVISION'] and plan.get('workflow_version')==agent_workflow.VERSION and not agent_ledger.unknown(c,row['id'])
                 result.append(item)
             return result
 
