@@ -270,6 +270,7 @@
       if(pendingChat!==active || active.project!==project.id)return;
       await ui.showDurableChat(run);
       if(!['queued','running'].includes(run.state)){
+        if(run.state==='cancelled' && !$('prompt').value)$('prompt').value=run.request.content;
         clearChat();
         if(run.state==='completed')try{await ui.history();}catch{}
       }
@@ -324,5 +325,5 @@
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollChat();poll();}});
   window.addEventListener('online',()=>{pollChat();poll();});
   window.addEventListener('pageshow',()=>{pollChat();});
-  listProjects().then(()=>switchProject(projects.some(p=>p.id===pendingChat?.project)?pendingChat.project:'personal')).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
+  listProjects().then(()=>{if(pendingChat && !projects.some(p=>p.id===pendingChat.project))clearChat();return switchProject(pendingChat?.project || 'personal');}).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
 })();
