@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, closing, suppress
 from uuid import uuid4
 
 import httpx
+import model_policy
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
@@ -164,7 +165,7 @@ class Tasks:
         start, first, flushed = time.monotonic(), None, time.monotonic()
         parts, terminal = [], None
         payload = {'model': request.model, 'messages': [{'role': 'user', 'content': request.content}],
-                   'stream': True, 'think': request.think, 'keep_alive': '15m',
+                   'stream': True, 'think': request.think, 'keep_alive': model_policy.keep_alive('15m'),
                    'options': {'num_ctx': request.context, 'num_predict': request.output_tokens}}
         # Jobs outlive individual MCP requests. Cancellation closes this stream.
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=8), trust_env=False) as client:
