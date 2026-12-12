@@ -162,7 +162,7 @@ def test_failed_rename_recovers_controls_and_prevents_duplicate_requests(browser
 
 
 @pytest.mark.parametrize('width', [390, 412, 640, 720])
-def test_mobile_dialog_keyboard_and_generation_guard(browser_page, width):
+def test_mobile_dialog_keyboard_and_generation_guard(browser_page, ollama_control, width):
     from playwright.sync_api import expect
     page, base = browser_page
     page.set_viewport_size({'width': width, 'height': 844})
@@ -180,14 +180,14 @@ def test_mobile_dialog_keyboard_and_generation_guard(browser_page, width):
     page.keyboard.press('Escape')
     expect(dialog).not_to_be_visible()
     expect(action(page, 'Rename')).to_be_enabled()
-    pending = []
-    page.route('**/api/chat', lambda route: pending.append(route))
+    ollama_control['hold']=True
     page.locator('#prompt').fill('Hold generation')
     page.locator('#send').click()
     expect(action(page, 'Rename')).to_be_disabled()
     expect(action(page, 'Delete')).to_be_disabled()
     page.get_by_role('button', name='Stop generation', exact=True).click()
     expect(action(page, 'Rename')).to_be_enabled()
+    ollama_control['release'].set()
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
 
 
@@ -324,10 +324,10 @@ def test_new_chat_title_uses_sent_unicode_message_and_preserves_new_draft(browse
     page, base = browser_page
     ready(page, base)
     pending = []
-    page.route('**/api/chat', lambda route: pending.append((route, route.fetch())))
+    page.route('**/api/runs', lambda route: pending.append((route, route.fetch())) if route.request.method=='POST' else route.continue_())
     content = '😀' * 70 + ' original message'
     page.locator('#prompt').fill(content)
-    with page.expect_request(lambda request: request.method == 'POST' and urlparse(request.url).path == '/api/chat'):
+    with page.expect_request(lambda request: request.method == 'POST' and urlparse(request.url).path == '/api/runs'):
         page.locator('#send').click()
     wait_held(page, pending)
     page.locator('#prompt').fill('A different unsent draft')

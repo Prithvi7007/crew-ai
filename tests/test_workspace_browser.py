@@ -52,6 +52,7 @@ def test_background_refresh_switch_drafts_and_compare(browser_page):
     from playwright.sync_api import expect
     page,base=browser_page;page.goto(base);expect(page.locator('#project-new')).to_be_enabled()
     pid=create_project(page,'Durable analysis')
+    page.locator('#tool-menu>summary').click();page.locator('#background-run').check();page.locator('#tool-menu>summary').click()
     page.locator('#prompt').fill('Synthetic forecast first');page.locator('#send').click()
     expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
     expect(page.locator('#status')).to_have_text('completed',timeout=12000)
@@ -62,7 +63,7 @@ def test_background_refresh_switch_drafts_and_compare(browser_page):
     page.locator('#project-select').select_option(pid);page.locator('#runs-open').click()
     page.get_by_role('button',name='Synthetic forecast first · completed',exact=True).click()
     expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
-    page.locator('#new').click();page.locator('#prompt').fill('Synthetic forecast second');page.locator('#send').click()
+    page.locator('#new').click();page.locator('#tool-menu>summary').click();page.locator('#background-run').check();page.locator('#tool-menu>summary').click();page.locator('#prompt').fill('Synthetic forecast second');page.locator('#send').click()
     expect(page.locator('#status')).to_have_text('completed',timeout=12000)
     page.locator('#runs-open').click()
     page.get_by_role('checkbox',name='Compare Synthetic forecast first').check();page.get_by_role('checkbox',name='Compare Synthetic forecast second').check()
@@ -75,6 +76,7 @@ def test_background_can_cancel_after_browser_refresh(browser_page,ollama_control
     from playwright.sync_api import expect
     page,base=browser_page;page.goto(base);expect(page.locator('#project-new')).to_be_enabled()
     pid=create_project(page,'Cancellation')
+    page.locator('#tool-menu>summary').click();page.locator('#background-run').check();page.locator('#tool-menu>summary').click()
     ollama_control['hold']=True
     page.locator('#prompt').fill('Hold background model');page.locator('#send').click()
     assert ollama_control['started'].wait(5)
@@ -99,6 +101,7 @@ def test_delayed_background_submission_preserves_newer_draft(browser_page):
     from playwright.sync_api import expect
     page,base=browser_page;page.goto(base);expect(page.locator('#project-new')).to_be_enabled()
     create_project(page,'Draft safety')
+    page.locator('#tool-menu>summary').click();page.locator('#background-run').check();page.locator('#tool-menu>summary').click()
     held=[]
     page.route('**/api/runs',lambda route:held.append(route) if route.request.method=='POST' else route.continue_())
     page.locator('#prompt').fill('Submit this first');page.locator('#send').click()

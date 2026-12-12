@@ -96,7 +96,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 'started':time.time(),'first':None,'memory_revision':metadata['revision'],'artifact_repairs':0,'continuations':0}
 
     async def model(state):
-        writer=get_stream_writer();writer({'type':'workflow','step':'Generating response'})
+        writer=get_stream_writer();writer({'type':'workflow','step':'Generating code and planning tools' if expected else 'Generating response'})
         if request_size(state['messages'],schemas)>capacity:
             if expected:return {'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
             raise HTTPException(413,'Input, memory and tool results exceed context. Increase context or select less input.')
@@ -174,6 +174,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     else:result=await github_tools.execute(args,project['id'],plan['github_repos'])
                     receipt={'kind':'github','result':result}
                 else:
+                    writer({'type':'workflow','step':'Executing Python in the offline sandbox'})
                     writer({'type':'tool_start','code':code,'plugin':provenance})
                     try:result=await python_tools.run(code,inputs)
                     except (httpx.HTTPError,ValueError,KeyError,TypeError):
@@ -185,7 +186,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
             if receipt['kind']=='python':
                 result=receipt['result']
-                if expected:result=await artifact_contract.inspect_result(result,expected)
+                if expected:
+                    writer({'type':'workflow','step':'Validating generated files'})
+                    result=await artifact_contract.inspect_result(result,expected)
                 evidence['python'].append(result);writer({'type':'tool_result','result':result})
                 summary={**result,'artifacts':[{k:v for k,v in x.items() if k!='data'} for x in result['artifacts']]}
             elif receipt['kind']=='github':
@@ -255,6 +258,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(run_id,)).fetchone()
             if committed:
                 writer({'type':'done','conversation_id':committed['conversation_id'],'metrics':json.loads(committed['metrics_json'])});return {}
+        writer({'type':'workflow','step':'Saving response and memory'})
         pending=await memory_context.candidates(gateway,req,state['memory_revision'])
         evidence=copy.deepcopy(state['evidence']);totals=state['totals'];duration=totals['eval_duration']
         metrics={'ttft_s':round(state['first'] or 0,3),'wall_s':round(time.time()-state['started'],3),

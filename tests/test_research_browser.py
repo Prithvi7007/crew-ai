@@ -39,19 +39,23 @@ def test_web_python_render_safe_code_stdout_download_and_mobile(browser_page, wi
     page.set_viewport_size({'width': width, 'height': 1000})
     page.route('**/api/capabilities', lambda route: route.fulfill(json={'files': True, 'upload_bytes': 20971520, 'search': True, 'python': True, 'python_calls': 3}))
     captured = []
-    events = [
-        {'type': 'queued'}, {'type': 'starting'},
-        {'type': 'sources', 'evidence': {'sources': [{'kind': 'web', 'label': 'W1', 'name': '<script>source</script>',
-            'locator': 'search excerpt', 'url': 'https://example.org/report', 'text': 'A measured 42', 'retrieved': '2026-12-11'}], 'warnings': []}},
-        {'type': 'tool_start', 'code': 'print(6 * 7)'},
-        {'type': 'tool_result', 'result': {'code': 'print(6 * 7)', 'stdout': '42\n', 'stderr': '<img src=x onerror=alert(1)>',
-            'exit_code': 0, 'timed_out': False, 'truncated': False, 'artifacts': [{'name': 'result.txt', 'size': 2, 'data': 'NDI='}]}},
-        {'type': 'delta', 'content': 'The result is **42** [W1].'},
-        {'type': 'done', 'conversation_id': 'fixture', 'metrics': {'tps': 1, 'ttft_s': 1, 'wall_s': 1, 'load_s': 0}}]
+    evidence={'sources':[{'kind':'web','label':'W1','name':'<script>source</script>',
+        'locator':'search excerpt','url':'https://example.org/report','text':'A measured 42','retrieved':'2026-12-11'}],
+        'warnings':[], 'python':[{'code':'print(6 * 7)','stdout':'42\n','stderr':'<img src=x onerror=alert(1)>',
+        'exit_code':0,'timed_out':False,'truncated':False,'artifacts':[{'name':'result.txt','size':2,'data':'NDI='}]}]}
+    answer='The result is **42** [W1].'
     def chat(route):
-        captured.append(route.request.post_data_json)
-        route.fulfill(content_type='application/x-ndjson', body='\n'.join(json.dumps(x) for x in events)+'\n')
-    page.route('**/api/chat', chat)
+        if route.request.method!='POST':
+            return route.continue_()
+        captured.append(route.request.post_data_json['chat'])
+        route.fulfill(json={'id':'fixture-run'})
+    page.route('**/api/runs',chat)
+    page.route('**/api/runs/fixture-run?*',lambda route:route.fulfill(json={
+        'id':'fixture-run','state':'completed','conversation_id':'fixture','request':captured[0],
+        'response':answer,'evidence':evidence,'metrics':{'tps':1,'ttft_s':1,'wall_s':1,'load_s':0}}))
+    page.route('**/api/conversations/fixture',lambda route:route.fulfill(json={
+        'id':'fixture','title':'Research and calculate','model':'small-test-model',
+        'messages':[{'role':'user','content':'Research and calculate'},{'role':'assistant','content':answer,'evidence':evidence}]}))
     page.goto(base)
     page.locator('#tool-menu>summary').click()
     page.locator('#web-search').check(); page.locator('#allow-python').check()

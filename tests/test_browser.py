@@ -262,3 +262,63 @@ def test_markdown_untrusted_html_and_narrow_layout(browser_page, ollama_control)
     page.locator('#sidebar-toggle').click()
     page.locator('#history button').click()
     assert_safe()
+
+
+def test_normal_chat_survives_reload_and_offline_tab_then_continues(browser_page,ollama_control):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.goto(base);expect(page.locator('#send')).to_be_enabled()
+    ollama_control['hold']=True
+    page.locator('#prompt').fill('Keep this ordinary chat running')
+    page.locator('#send').click()
+    try:
+        expect(page.locator('.turn.assistant .body')).to_have_text('Hello from')
+        run=next(r for r in page.request.get(base+'/api/runs').json() if r['chat_view'])
+        assert run['state']=='running'
+        page.reload()
+        expect(page.locator('.turn.user .body')).to_have_text('Keep this ordinary chat running')
+        expect(page.locator('.turn.assistant .body')).to_have_text('Hello from')
+        page.context.set_offline(True)
+        page.wait_for_timeout(1600)
+        expect(page.locator('#status')).to_contain_text('reconnecting')
+    finally:
+        ollama_control['hold']=False;ollama_control['release'].set()
+        page.context.set_offline(False)
+    expect(page.locator('#status')).to_have_text('Saved to history',timeout=15000)
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    assert len(ollama_control['calls'])==1
+    saved=page.request.get(base+'/api/runs/'+run['id']).json()
+    cid=saved['conversation_id']
+    page.locator('#prompt').fill('A follow-up in the same conversation')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_have_text('Saved to history',timeout=15000)
+    expect(page.locator('.turn.user .body')).to_have_count(2)
+    messages=page.request.get(base+'/api/conversations/'+cid).json()['messages']
+    assert [m['role'] for m in messages]==['user','assistant','user','assistant']
+    assert messages[-2]['content']=='A follow-up in the same conversation'
+    assert len(page.request.get(base+'/api/conversations').json())==1
+    assert len(ollama_control['calls'])==2
+
+
+def test_normal_chat_lost_submit_ack_does_not_duplicate_generation(browser_page,ollama_control):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.goto(base);expect(page.locator('#send')).to_be_enabled()
+    requests=[]
+    def lose_first_ack(route):
+        if route.request.method!='POST':return route.continue_()
+        requests.append(route.request.post_data_json)
+        if len(requests)==1:
+            response=route.fetch()
+            assert response.ok
+            return route.abort()
+        route.continue_()
+    page.route('**/api/runs',lose_first_ack)
+    page.locator('#prompt').fill('Only execute this message once')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_have_text('Saved to history',timeout=15000)
+    assert len(requests)==2 and requests[0]==requests[1]
+    assert len(ollama_control['calls'])==1
+    runs=page.request.get(base+'/api/runs').json()
+    assert len(runs)==1 and runs[0]['state']=='completed'
+    assert page.evaluate("sessionStorage.getItem('crew.pending-chat.v1')") is None

@@ -26,6 +26,7 @@ class Submit(BaseModel):
     request_key: str = Field(min_length=1,max_length=150)
     chat: dict
     parent_run_id: str | None = None
+    chat_view: bool = False
 
 
 class Runs:
@@ -44,7 +45,7 @@ class Runs:
     def public(self,row,full=False):
         result={k:row[k] for k in ('id','project_id','state','error','conversation_id','parent_run_id','created','updated','submitted_revision','application_revision')}
         req=json.loads(row['request_json'])
-        result.update(model=req['model'],title=req['content'][:100])
+        result.update(model=req['model'],title=req['content'][:100],chat_view=bool(json.loads(row['plan_json']).get('chat_view')))
         if full:
             result.update(request=req,plan=json.loads(row['plan_json']),response=row['response'],
                           evidence=json.loads(row['evidence_json'] or '{}'),metrics=json.loads(row['metrics_json'] or '{}'))
@@ -54,13 +55,16 @@ class Runs:
             result['workflow']='langgraph' if plan.get('workflow_version') else 'legacy'
         return result
 
-    def get(self,identifier,project_id,after=0):
+    def get(self,identifier,project_id,after=0,compact=False):
         with closing(self.b['db']()) as c:
             row=self.row(c,identifier,project_id)
             result=self.public(row,True)
             result['resumable']=result['resumable'] and not agent_ledger.unknown(c,identifier)
-            result['events']=[{'seq':r['seq'],**json.loads(r['payload'])} for r in c.execute(
-                'SELECT seq,payload FROM analysis_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(identifier,after))]
+            if compact:
+                result.pop('plan',None)
+            else:
+                result['events']=[{'seq':r['seq'],**json.loads(r['payload'])} for r in c.execute(
+                    'SELECT seq,payload FROM analysis_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(identifier,after))]
             progress=c.execute("SELECT json_extract(payload,'$.step') FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='workflow' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
             result['progress']=progress[0] if progress else None
             result['last_seq']=c.execute('SELECT COALESCE(MAX(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
@@ -69,7 +73,7 @@ class Runs:
     async def enqueue(self,request):
         req=self.b['Chat'].model_validate(request.chat)
         canonical=req.model_dump_json()
-        fingerprint=hashlib.sha256((canonical+'\n'+str(request.parent_run_id)).encode()).hexdigest()
+        fingerprint=hashlib.sha256((canonical+'\n'+str(request.parent_run_id)+('\nchat-view' if request.chat_view else '')).encode()).hexdigest()
         with closing(self.b['db']()) as c:
             prior=c.execute('SELECT * FROM analysis_runs WHERE request_key=?',(request.request_key,)).fetchone()
             if prior:
@@ -79,6 +83,7 @@ class Runs:
         req=tool_routing.effective(req,plan)
         identifier,now=str(uuid4()),time.time()
         plan['workflow_version']=agent_workflow.VERSION
+        if request.chat_view:plan['chat_view']=True
         plan['conversation_id']=req.conversation_id or str(uuid4())
         with closing(self.b['db']()) as c,c:
             # Recheck membership after the asynchronous model lookup; freeze can precede a concurrent delete.
@@ -130,6 +135,7 @@ class Runs:
                 async for raw in stream:
                     item=json.loads(raw);seq+=1;events.append((seq,item))
                     kind=item['type']
+                    first_delta=kind=='delta' and not response
                     if kind=='delta':response+=item['content'];updates['response']=response
                     elif kind=='sources':evidence.update(item['evidence'])
                     elif kind=='tool_result':evidence.setdefault('python',[]).append(item['result'])
@@ -140,7 +146,7 @@ class Runs:
                     elif kind=='error':updates.update(state='failed',error=str(item.get('message','Generation failed')))
                     elif kind=='cancelled':updates.update(state='cancelled',error=item.get('message'))
                     if kind in {'sources','tool_result','context','memory'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
-                    if time.monotonic()-last>=.25 or kind in {'done','error','cancelled'}:
+                    if first_delta or time.monotonic()-last>=.25 or kind in {'workflow','tool_start','tool_result','done','error','cancelled'}:
                         self.flush(identifier,events,updates);last=time.monotonic()
             if not done and 'state' not in updates:
                 with closing(self.b['db']()) as c:
@@ -266,9 +272,9 @@ def install(app,gateway):
         return {'runs':rows,'note':'Compare recorded settings, code, evidence and outputs. No automatic quality score is assigned.'}
 
     @app.get('/api/runs/{identifier}',dependencies=protected)
-    async def get(identifier:str,project_id:str|None=None,after:int=0):
+    async def get(identifier:str,project_id:str|None=None,after:int=0,compact:bool=False):
         if after<0:raise HTTPException(422,'Event cursor must be nonnegative')
-        return manager.get(identifier,project_id,after)
+        return manager.get(identifier,project_id,after,compact)
 
     @app.post('/api/runs/{identifier}/resume',dependencies=protected)
     async def resume(identifier:str,project_id:str|None=None):return await manager.resume(identifier,project_id)

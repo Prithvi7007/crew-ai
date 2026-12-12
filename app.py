@@ -132,6 +132,9 @@ async def build_status():
 @app.get('/api/health', dependencies=[Depends(auth)])
 async def health_status():
     connection = await health_probe.snapshot()
+    import model_policy
+    connection['models']=model_policy.visible(connection['models'])
+    if connection['state']=='ready' and not connection['models']:connection['state']='empty'
     development = app.state.developer_tasks.activity()
     public = lambda entry: {key: entry[key] for key in ('id', 'kind', 'model', 'state', 'created')}
     active = next((public(entry) for entry in chat_requests.values() if entry['owns_slot']), None)

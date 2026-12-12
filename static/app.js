@@ -1,8 +1,8 @@
 const $ = id => document.getElementById(id);
-let cid = null, busy = false, controller = null, connected = false;
+let cid = null, busy = false, connected = false;
 let searchSeq = 0, currentQuery = '', renamePending = false, deletePending = false;
 let selectedTitle = '';
-let chatViewSeq = 0;
+let chatViewSeq = 0, durableView = null;
 const scoped = path => globalThis.CrewWorkspace?.url(path) || path;
 let connectionSeq = 0, healthPending = false, activitySignature = '';
 const welcome = $('messages').innerHTML;
@@ -240,6 +240,7 @@ async function history() {
 }
 async function openChat(id) {
   if (busy) return;
+  durableView=null;
   const seq = ++chatViewSeq;
   globalThis.CrewWorkspace?.detach();
   try {
@@ -349,7 +350,7 @@ function renderHealth(data) {
   $('health-detail').textContent = upstream.state === 'unavailable'
     ? (upstream.reason === 'timeout' ? 'Ollama did not answer the health check in time. ' : 'Ollama could not be reached or returned an invalid response. ') + 'Check desktop Ollama and its SSH tunnel. Automatic checks will retry.'
     : upstream.state === 'empty' ? 'Ollama is reachable. Install a model on the desktop to start chatting.'
-    : 'Chat, background runs and coding jobs share one inference slot. Foreground chats stay attached to this browser; background runs can be reopened.';
+    : 'Chat, background runs and coding jobs share one inference slot. Chats and background runs are saved on the server and can be reopened.';
   $('health-last').textContent = upstream.last_success_at
     ? `Last connected ${new Date(upstream.last_success_at * 1000).toLocaleTimeString()}` : 'No successful connection observed yet';
   $('build').textContent = `v${data.build.version} · ${data.build.revision.slice(0, 12)}`;
@@ -437,100 +438,11 @@ $('form').onsubmit = async event => {
   if (!content || !$('model').value) return;
   let tools = {};
   try { tools = globalThis.CrewResearch?.snapshot() || {}; } catch (error) { status(error.message); return; }
-  if (globalThis.CrewWorkspace?.background()) {
-    await globalThis.CrewWorkspace.submit({conversation_id:cid, model:$('model').value,content,...tools});
-    return;
-  }
-  setBusy(true);
-  controller = new AbortController();
-  $('prompt').value = '';
-  $('messages').querySelector('.welcome')?.remove();
-  turn('user', content);
-  const output = turn('assistant');
-  let completed = false;
-  let cancelled = false;
-  let rawAnswer = '';
-  status('Connecting / loading model…');
-  try {
-    const response = await api('/api/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversation_id: cid, model: $('model').value, content,
-        context: Number($('context').value), think: $('think').checked, ...tools, ...(globalThis.CrewWorkspace?.settings() || {}) }),
-      signal: controller.signal
-    });
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let pending = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      pending += decoder.decode(value, { stream: true });
-      const lines = pending.split('\n');
-      pending = lines.pop();
-      let changed = false;
-      for (const line of lines) {
-        if (!line) continue;
-        const item = JSON.parse(line);
-        globalThis.CrewResearch?.event(output.element, item);
-        if (item.type === 'tool_start') status('Running Python in an offline container…');
-        if (item.type === 'tool_result') status('Python finished · model is interpreting the result…');
-        if (item.type === 'queued') {
-          status('Waiting for inference slot…');
-          pollHealth();
-        }
-        if (item.type === 'starting') status('Connecting / loading model…');
-        if (item.type === 'cancelled') {
-          cancelled = true;
-          throw Error(item.message || 'Request cancelled. Check saved history.');
-        }
-        if (item.type === 'delta') {
-          rawAnswer += item.content;
-          changed = true;
-          status('Generating…');
-        }
-        if (item.type === 'error') throw Error(item.message);
-        if (item.type === 'done') {
-          renderMarkdown(output.body, rawAnswer);
-          completed = true;
-          cid = item.conversation_id;
-          if (!selectedTitle) selectedTitle = Array.from(content).slice(0, 65).join('');
-          updateToolbar();
-          const m = item.metrics;
-          const label = document.createElement('details');
-          label.className = 'metrics';
-          const summary = document.createElement('summary');summary.textContent='Response details';label.append(summary);
-          const info=document.createElement('p');
-          info.textContent = `${m.tps ?? '—'} tokens/s · first token ${m.ttft_s}s · total ${m.wall_s}s · load ${m.load_s}s${m.done_reason === 'length' ? ' · output limit reached' : ''}`;
-          label.append(info);output.element.append(label);
-          status('Saved to history');
-        }
-      }
-      if (changed && !completed) {
-        renderMarkdown(output.body, rawAnswer, false);
-        scroll();
-      }
-    }
-    if (!completed) throw Error('Incomplete stream');
-    await history();
-  } catch (error) {
-    status(completed ? 'Saved; history refresh failed.' :
-      (cancelled ? 'Request cancelled. Check history if it finished at the same time.' : error.name === 'AbortError' ? 'Stopped. Refresh history to confirm whether the turn completed.' : error.message));
-    if (!completed) {
-      renderMarkdown(output.body, rawAnswer, false);
-      const notice = document.createElement('p');
-      notice.className = 'md-incomplete';
-      notice.textContent = '[Incomplete response — refresh history to confirm saved state]';
-      output.body.append(notice);
-      if (!$('prompt').value) $('prompt').value = content;
-    }
-  } finally {
-    controller = null;
-    setBusy(false);
-    pollHealth();
-    scroll();
-  }
+  const chat={conversation_id:cid,model:$('model').value,content,...tools};
+  if (globalThis.CrewWorkspace?.background()) await globalThis.CrewWorkspace.submit(chat);
+  else await globalThis.CrewWorkspace.submitChat(chat);
 };
-$('stop').onclick = () => controller?.abort();
+$('stop').onclick = () => globalThis.CrewWorkspace?.cancelChat();
 $('prompt').addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -660,9 +572,50 @@ document.querySelectorAll('dialog').forEach(dialog => {
 globalThis.CrewChatUI = {
   history, status, turn, renderMarkdown, api, setBusy, openChat,
   cid:()=>cid,
-  reset() { ++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;updateToolbar(); },
+  reset() { durableView=null;++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;updateToolbar(); },
+  async showDurableChat(run) {
+    const finished=run.state==='completed';
+    const priorId=run.request.conversation_id;
+    if(!durableView || durableView.id!==run.id || (finished && !durableView.finished)) {
+      const seq=++chatViewSeq;
+      const target=finished ? run.conversation_id : priorId;
+      let conversation=null;
+      if(target) conversation=await (await api(scoped('/api/conversations/'+encodeURIComponent(target)))).json();
+      if(seq!==chatViewSeq)return;
+      $('messages').replaceChildren();
+      cid=conversation?.id || null;
+      selectedTitle=conversation?.title || '';
+      let output;
+      for(const message of conversation?.messages || []) {
+        output=turn(message.role,message.content);
+        if(message.evidence)globalThis.CrewResearch?.render(output.element,message.evidence);
+      }
+      if(!finished || !output) {
+        turn('user',run.request.content);
+        output=turn('assistant');
+      }
+      durableView={id:run.id,output,finished};
+      updateToolbar();
+    }
+    const output=durableView.output;
+    renderMarkdown(output.body,run.response || '',finished);
+    for(const child of [...output.element.children].slice(2))child.remove();
+    globalThis.CrewResearch?.render(output.element,run.evidence);
+    if(finished) {
+      cid=run.conversation_id;updateToolbar();
+      const m=run.metrics || {};
+      const label=document.createElement('details');label.className='metrics';
+      label.append(Object.assign(document.createElement('summary'),{textContent:'Response details'}));
+      label.append(Object.assign(document.createElement('p'),{textContent:`${m.tps ?? '—'} tokens/s · first token ${m.ttft_s ?? '—'}s · total ${m.wall_s ?? '—'}s · load ${m.load_s ?? '—'}s`}));
+      output.element.append(label);
+      status('Saved to history');
+    } else if(run.state==='queued')status('Waiting for inference slot…');
+    else if(run.state==='running')status(run.progress==='Generating response'?'Generating…':(run.progress || 'Waiting for inference slot…'));
+    else status(`${run.state} · ${run.error || 'Partial response retained in Runs.'}`);
+    scroll();
+  },
   showRun(run) {
-    ++chatViewSeq;cid=null;selectedTitle='';updateToolbar();$('messages').replaceChildren();
+    durableView=null;++chatViewSeq;cid=null;selectedTitle='';updateToolbar();$('messages').replaceChildren();
     turn('user',run.request.content);
     const output=turn('assistant',run.response || 'Waiting for the inference slot…');
     globalThis.CrewResearch?.render(output.element,run.evidence);
