@@ -45,6 +45,7 @@
       await Promise.all([ui.history(),globalThis.CrewResearch.refresh(project.settings.file_ids)]);
       if (own!==epoch)return;
       ready=true;controls();if(wasReady)ui.status('');
+      await recoverChat();
       await poll();
     } catch(e) { if (own===epoch) { ready=true;controls();ui.status(e.message); } }
   }
@@ -239,6 +240,68 @@
       $('compare-dialog').showModal();
     } catch(e){if(own===epoch)error('runs-error',e);}
   };
+  // A normal conversation uses the same durable server queue as analysis.
+  // Store the submission only until the server acknowledges it. Afterwards
+  // session storage holds identifiers, not conversation text or file bytes.
+  const CHAT_KEY='crew.pending-chat.v1';
+  let pendingChat=null,chatPolling=false;
+  try{const saved=JSON.parse(sessionStorage.getItem(CHAT_KEY)||'null');if(saved && typeof saved.project==='string' && typeof saved.key==='string' && (saved.id || saved.chat))pendingChat=saved;}catch{}
+  function saveChat(){
+    try{if(pendingChat)sessionStorage.setItem(CHAT_KEY,JSON.stringify(pendingChat));else sessionStorage.removeItem(CHAT_KEY);}catch{}
+  }
+  function clearChat(){pendingChat=null;saveChat();ui.setBusy(false);}
+  async function pollChat(){
+    if(chatPolling || !pendingChat || !ready || document.hidden || pendingChat.project!==project.id)return;
+    chatPolling=true;
+    const active=pendingChat;
+    try{
+      if(!active.id){
+        ui.status('Saving request to server…');
+        const run=await json('/api/runs',{...send('POST',{request_key:active.key,chat:active.chat,chat_view:true}),signal:AbortSignal.timeout(15000)});
+        if(pendingChat!==active)return;
+        if($('prompt').value.trim()===active.chat.content)$('prompt').value='';
+        active.id=run.id;delete active.chat;saveChat();
+      }
+      if(active.cancel){
+        await json(url('/api/runs/'+encodeURIComponent(active.id)+'/cancel',active.project),{method:'POST',signal:AbortSignal.timeout(15000)});
+        active.cancel=false;saveChat();
+      }
+      const run=await json(url('/api/runs/'+encodeURIComponent(active.id)+'?compact=true',active.project),{signal:AbortSignal.timeout(15000),cache:'no-store'});
+      if(pendingChat!==active || active.project!==project.id)return;
+      await ui.showDurableChat(run);
+      if(!['queued','running'].includes(run.state)){
+        clearChat();
+        if(run.state==='completed')try{await ui.history();}catch{}
+      }
+    }catch(e){
+      if(pendingChat!==active)return;
+      if(e.status>=400 && e.status<500 && e.status!==408 && e.status!==429){
+        if(!active.id && active.chat && !$('prompt').value)$('prompt').value=active.chat.content;
+        ui.status(e.message+' · Check Runs before resubmitting.');clearChat();
+      }else ui.status('Connection interrupted · reconnecting to saved request…');
+    }finally{chatPolling=false;}
+  }
+  async function submitChat(chat){
+    if(pendingChat)return;
+    pendingChat={project:project.id,key:crypto.randomUUID(),chat:{...chat,...settings()}};
+    saveChat();ui.setBusy(true);await pollChat();
+  }
+  function cancelChat(){
+    if(!pendingChat)return;
+    pendingChat.cancel=true;saveChat();ui.status('Cancellation requested…');pollChat();
+  }
+  async function recoverChat(){
+    if(pendingChat && pendingChat.project===project.id){ui.setBusy(true);await pollChat();return;}
+    // A new browser tab has no session pointer. Reattach to a running
+    // ordinary chat, never to a separate explicit background analysis.
+    const id=project.id,own=epoch;
+    try{
+      const runs=await json(url('/api/runs',id),{signal:AbortSignal.timeout(10000),cache:'no-store'});
+      if(own!==epoch || pendingChat || ui.cid() || $('prompt').value.trim())return;
+      const run=runs.find(r=>r.chat_view && ['queued','running'].includes(r.state));
+      if(run){pendingChat={project:id,key:run.id,id:run.id};saveChat();ui.setBusy(true);await pollChat();}
+    }catch{}
+  }
   async function submit(chat) {
     const own=epoch,draft=$('prompt').value,body=JSON.stringify({...chat,...settings()});
     if(body!==submittedBody || !submitKey){submitKey=crypto.randomUUID();submittedBody=body;}
@@ -252,11 +315,14 @@
   }
   function estimate(){const s=settings();if(s.generation_mode==='auto'){$('context-notice').textContent='Full capacity: the server uses up to 125,000 context tokens, subject to verified model support and operator limits, reserving up to 16,384 output tokens. Edit a token setting to switch to Manual.';return;}$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
   for(const id of ['context','output-tokens'])$(id).addEventListener('input',()=>{if($('generation-mode'))$('generation-mode').value='manual';estimate();});$('prompt').addEventListener('input',estimate);$('generation-mode')?.addEventListener('change',estimate);estimate();
-  globalThis.CrewWorkspace={url,settings,submit,applyModel,background:()=>$('background-run').checked,
+  globalThis.CrewWorkspace={url,settings,submit,submitChat,cancelChat,applyModel,background:()=>$('background-run').checked,
     get ready(){return ready;},get project(){return project;},
     setBusy(value){busy=value;controls();},setUploading(value){uploading=value;controls();},
     detach(){selectedRun=null;runVersion='';}};
   setInterval(()=>poll(),2000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
-  listProjects().then(()=>switchProject('personal')).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
+  setInterval(()=>pollChat(),750);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollChat();poll();}});
+  window.addEventListener('online',()=>{pollChat();poll();});
+  window.addEventListener('pageshow',()=>{pollChat();});
+  listProjects().then(()=>switchProject(projects.some(p=>p.id===pendingChat?.project)?pendingChat.project:'personal')).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
 })();
