@@ -107,3 +107,20 @@ print('analytics verified')
 """)
     assert result['stdout'].strip() == 'analytics verified'
     assert {a['name'] for a in result['artifacts']} == {'chart.png', 'chart.json'}
+
+
+def test_native_pdf_four_day_itinerary():
+    from native_pdf import code
+    payload={'title':'Colorado four-day itinerary','sections':[
+        {'heading':f'Day {i}: Colorado stop {i}','paragraphs':[
+            'Red Rocks & Evergreen Lake <trail>.',
+            'Scenic drive and afternoon exploration. '*25,
+        ]} for i in range(1,5)]}
+    result=execute(code(payload))
+    assert len(result['artifacts'])==1
+    raw=base64.b64decode(result['artifacts'][0]['data'],validate=True)
+    reader=PdfReader(io.BytesIO(raw),strict=True)
+    contents=' '.join(p.extract_text() or '' for p in reader.pages)
+    for i in range(1,5):assert f'Day {i}: Colorado stop {i}' in contents
+    assert 'Red Rocks & Evergreen Lake <trail>.' in contents
+    assert len(reader.pages)>1
