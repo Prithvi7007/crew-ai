@@ -12,7 +12,7 @@
   const send = (method,body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const error = (id,e) => { $(id).textContent=e.message; };
   function controls() {
-    for (const id of ['project-select','project-new','project-settings','plugins-open','runs-open','memory-open','background-run','output-tokens']) $(id).disabled=busy || uploading || mutating || !ready;
+    for (const id of ['project-select','project-new','project-settings','plugins-open','runs-open','memory-open','background-run','output-tokens','generation-mode']) $(id).disabled=busy || uploading || mutating || !ready;
     ui.connectionControls();
   }
   function mutation(value){
@@ -21,7 +21,7 @@
   }
   function settings() {
     return {project_id:project.id,context:Number($('context').value),output_tokens:Number($('output-tokens').value),
-      think:$('think').checked,context_mode:project.settings.context_mode || 'strict'};
+      think:$('think').checked,context_mode:project.settings.context_mode || 'strict',generation_mode:$('generation-mode')?.value || 'manual'};
   }
   function applyModel() {
     if (project.settings.model && [...$('model').options].some(o=>o.value===project.settings.model)) $('model').value=project.settings.model;
@@ -64,7 +64,7 @@
       let next=project;
       if (creating) next=await json('/api/projects',send('POST',{name:$('project-name').value.trim()}));
       const current=creating ? next.settings : {...project.settings,...settings(),model:$('model').value,file_ids:globalThis.CrewResearch.snapshot().file_ids};
-      delete current.project_id;
+      delete current.project_id;delete current.generation_mode;
       next=await json('/api/projects/'+encodeURIComponent(next.id),send('PATCH',{
         name:$('project-name').value.trim(),instructions:$('project-instructions').value,
         settings:{...current,context_mode:$('context-mode').value,memory_mode:$('project-memory-mode').value}}));
@@ -250,8 +250,8 @@
     } catch(e){if(own===epoch)ui.status(e.message+' · Your draft is kept. Retry uses the same request key.');}
     finally {ui.setBusy(false);}
   }
-  function estimate(){const s=settings();$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
-  for(const id of ['prompt','context','output-tokens'])$(id).addEventListener('input',estimate);estimate();
+  function estimate(){const s=settings();if(s.generation_mode==='auto'){$('context-notice').textContent='Auto: the server chooses context and output from task, history, tools and model limits. Edit a token setting to switch to Manual.';return;}$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
+  for(const id of ['context','output-tokens'])$(id).addEventListener('input',()=>{if($('generation-mode'))$('generation-mode').value='manual';estimate();});$('prompt').addEventListener('input',estimate);$('generation-mode')?.addEventListener('change',estimate);estimate();
   globalThis.CrewWorkspace={url,settings,submit,applyModel,background:()=>$('background-run').checked,
     get ready(){return ready;},get project(){return project;},
     setBusy(value){busy=value;controls();},setUploading(value){uploading=value;controls();},
