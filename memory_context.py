@@ -9,6 +9,7 @@ from context_window import choose_history
 import memory_store
 import workspace_store
 import model_backend
+import research_chat
 from memory_grounding import ground_candidates
 
 FACT_SCHEMA={'type':'object','properties':{'memories':{'type':'array','items':{'type':'object','properties':{'key':{'type':'string'},'quote':{'type':'string'},'kind':{'type':'string','enum':['fact','preference','decision','constraint']}},'required':['key','quote','kind'],'additionalProperties':False}}},'required':['memories'],'additionalProperties':False}
@@ -82,7 +83,8 @@ async def summarize(gateway,req,before_id,budget):
 
 async def assemble(gateway,req,plan,previous):
     started=time.monotonic();capacity=(req.context-req.output_tokens)*3
-    overhead=len(req.content.encode())+len(plan['instructions'].encode())
+    tool_reserve=research_chat.context_reserve(req,plan)
+    overhead=len(req.content.encode())+len(plan['instructions'].encode())+tool_reserve
     with closing(gateway['db']()) as c:
         mode=policy(c,req.project_id);revision=memory_store.epoch(c,req.project_id)
         available=max(0,capacity-overhead)
@@ -91,7 +93,7 @@ async def assemble(gateway,req,plan,previous):
         items=memory_store.recall(c,req.project_id,req.content,max(0,memory_budget-len(MEMORY_HEADER.encode()))) if mode!='off' else []
     recalled=note(items);summary=None;warnings=[]
     reserve=min(int(os.getenv('CREW_MEMORY_SUMMARY_BYTES','2048')),max(0,capacity-overhead-len(recalled.encode()))//4) if req.context_mode=='summary' else 0
-    selected,allocation=choose_history(previous,req.content,req.context,req.output_tokens,plan['instructions']+recalled,req.context_mode,reserve_bytes=reserve)
+    selected,allocation=choose_history(previous,req.content,req.context,req.output_tokens,plan['instructions']+recalled,req.context_mode,reserve_bytes=reserve+tool_reserve)
     if reserve and req.conversation_id:
         with closing(gateway['db']()) as c:
             # Original transcript is append-only and completed turns are written in pairs.
@@ -104,8 +106,9 @@ async def assemble(gateway,req,plan,previous):
     summary_note=SUMMARY_HEADER+summary['summary'] if summary and summary['summary'] else ''
     combined='\n'.join(x for x in (recalled,summary_note) if x)
     retained_count=len(selected)
-    selected,allocation=choose_history(selected,req.content,req.context,req.output_tokens,plan['instructions']+combined,req.context_mode)
+    selected,allocation=choose_history(selected,req.content,req.context,req.output_tokens,plan['instructions']+combined,req.context_mode,reserve_bytes=tool_reserve)
     allocation['omitted_messages']+=len(previous)-retained_count
+    allocation['tool_reserve_bytes']=tool_reserve
     metadata={'mode':mode,'revision':revision,'used':[{'id':x['id'],'key':x['key'],'text':x['text']} for x in items],
               'summary':summary,'summary_metrics':summary.get('generation_metrics',{}) if summary and summary.get('generated_this_turn') else {},
               'summary_s':summary.get('generation_s',0) if summary and summary.get('generated_this_turn') else 0,'warnings':warnings,'maintenance_s':round(time.monotonic()-started,3)}
