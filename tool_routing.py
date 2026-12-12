@@ -1,0 +1,47 @@
+"""Deterministic, permission-bound first-stage automatic tool eligibility.
+
+Routing only examines the user message (and one explicit continuation of a
+prior user message). Never route from tool output, recalled memory, or files.
+"""
+import re
+
+ARTIFACT = re.compile(r'\b(?:pdf|docx|xlsx|pptx|spreadsheet|excel|powerpoint|word document|chart|plot|downloadable file)\b', re.I)
+ACTION = re.compile(r'\b(?:create|generate|make|build|export|convert|save|produce|give|send|download|render|write|prepare)\b', re.I)
+COMPUTE = re.compile(r'\b(?:run python|execute (?:the )?(?:python|code)|calculate|compute|fit (?:a |the )?(?:model|regression)|analy[sz]e (?:the |this |my |these )?(?:data|dataset|spreadsheet|csv))\b', re.I)
+WEB = re.compile(r'\b(?:search (?:the )?(?:web|internet|online)|look (?:it |this )?up online|browse (?:the )?(?:web|internet)|find (?:it |this )?online)\b', re.I)
+FOLLOWUP = re.compile(r'^\s*(?:please\s+)?(?:can you (?:do|create|generate|make) (?:it|that|this)(?: now)?|do it(?: now)?|try again|yes|go ahead|please do)[.!?\s]*$', re.I)
+NO_PYTHON = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+|run\s+)?(?:python|code|tools?)\b", re.I)
+NO_WEB = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+|search\s+|browse\s+)?(?:the\s+)?(?:web|internet|online|tools?)\b", re.I)
+
+
+def route(req, enabled, previous_user=''):
+    mode = getattr(req, 'tool_mode', 'manual')
+    python = bool(req.python)
+    web = bool(req.web_search)
+    auto_python = False
+    reasons = []
+    if mode == 'off':
+        return {'mode': mode, 'python': False, 'web_search': False,
+                'auto_python': False, 'reasons': ['Tools disabled for this message']}
+    if mode == 'auto':
+        text = req.content
+        target = previous_user if FOLLOWUP.fullmatch(text) else text
+        if not python and 'python' in enabled and not NO_PYTHON.search(text) and not NO_PYTHON.search(target):
+            if (ARTIFACT.search(target) and ACTION.search(target)) or COMPUTE.search(target):
+                python = auto_python = True
+                reasons.append('Offline Python selected for a document or computation request')
+        # Do not infer external web consent from earlier messages or private history.
+        if not web and 'web' in enabled and WEB.search(text) and not NO_WEB.search(text):
+            web = True
+            reasons.append('Web selected from an explicit search request')
+    return {'mode':mode, 'python':python, 'web_search':web,
+            'auto_python':auto_python, 'reasons':reasons}
+
+
+def effective(req, plan):
+    routing = plan.get('routing')
+    if routing is None:
+        return req  # older frozen runs and API requests
+    return req.model_copy(update={'python':routing['python'],
+                                  'web_search':routing['web_search'],
+                                  'file_ids':[] if routing['mode']=='off' else req.file_ids})
