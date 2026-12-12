@@ -25,9 +25,6 @@ import workspace_store
 from web_research import SearchUnavailable
 
 VERSION=1
-SEARCH_TOOL={'type':'function','function':{'name':'search_web','description':'Refine an enabled web search. Results are search excerpts, not full pages.',
-    'parameters':{'type':'object','properties':{'query':{'type':'string'}},'required':['query'],'additionalProperties':False}}}
-
 class State(TypedDict,total=False):
     messages:list
     evidence:dict
@@ -57,13 +54,7 @@ def validate_files(gateway,req,plan):
 
 
 def tools(req,plan):
-    result=[]
-    if req.python:
-        if 'python' in plan['enabled']:result.append(python_tools.TOOL)
-        result+=plugin_registry.tools(plan['plugins'])
-    if req.web_search and 'web' in plan['enabled']:result.append(SEARCH_TOOL)
-    return result
-
+    return research_chat.tool_schemas(req,plan)
 
 def request_size(messages,schemas):
     return sum(len(m.get('content','').encode())+ (len(json.dumps(m['tool_calls'],ensure_ascii=False).encode()) if m.get('tool_calls') else 0) for m in messages)+len(json.dumps(schemas,ensure_ascii=False).encode())
