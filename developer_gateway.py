@@ -18,8 +18,8 @@ class TaskRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=120)
     model: str = Field(default='qwen4:latest', min_length=1, max_length=150)
     content: str = Field(min_length=1)
-    context: int = Field(default=65536, ge=2048, le=MAX_CONTEXT, strict=True)
-    output_tokens: int = Field(default=8192, ge=1, strict=True)
+    context: int = Field(default=MAX_CONTEXT, ge=2048, le=MAX_CONTEXT, strict=True)
+    output_tokens: int = Field(default=16384, ge=1, strict=True)
     think: bool = False
 
     @model_validator(mode='after')
@@ -259,7 +259,7 @@ def install(app, backend):
     @app.get('/api/dev/capabilities', dependencies=protected)
     async def capabilities():
         return {'api_version': 1, 'revision': backend['REVISION'], 'default_model': 'qwen4:latest',
-                'default_context': 65536, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 8192,
+                'default_context': MAX_CONTEXT, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 16384,
                 'persistent_jobs': True, 'serialized_inference': True, 'code_execution': False}
 
     @app.post('/api/dev/model-info', dependencies=protected)
