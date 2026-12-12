@@ -47,7 +47,7 @@ def test_graph_runs_python_once_records_receipt_and_saves_memory_evidence(client
     c,calls,ran,_,_=client;run=wait(c,submit(c,python=True))
     assert run['workflow']=='langgraph' and ran==['print(42)']
     assert run['evidence']['python'][0]['stdout']=='42' and 'plan' in run['evidence']
-    assert run['progress']=='Generating response' and run['metrics']['tokens']==10
+    assert run['progress']=='Saving response and memory' and run['metrics']['tokens']==10
     assert c.post('/api/runs/'+run['id']+'/resume').status_code==409
     with closing(a.db()) as db:assert db.execute('SELECT count(*) FROM tool_operations').fetchone()[0]==1
 
