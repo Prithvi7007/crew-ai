@@ -20,6 +20,7 @@ def choose_history(
     output_tokens: int,
     instructions: str = "",
     mode: str = "strict",
+    reserve_bytes: int = 0,
 ) -> tuple[list[dict], dict]:
     """Select a context-window-fitting subset of *messages*.
 
@@ -51,6 +52,8 @@ def choose_history(
     tuple[list[dict], dict]
         A new list of message copies and a metadata dict.
     """
+    if mode == "summary":
+        mode = "recent"
     # ── validate mode ──────────────────────────────────────────────
     if mode not in ("strict", "recent"):
         raise ValueError(f"Invalid mode {mode!r}; expected 'strict' or 'recent'")
@@ -80,7 +83,7 @@ def choose_history(
     # ── compute budgets ────────────────────────────────────────────
     budget_bytes = (context - output_tokens) * 3
     overhead = len(query.encode("utf-8")) + len(instructions.encode("utf-8"))
-    remaining = budget_bytes - overhead
+    remaining = budget_bytes - overhead - reserve_bytes
 
     if remaining < 0:
         raise ValueError('Message and instructions exceed input budget')

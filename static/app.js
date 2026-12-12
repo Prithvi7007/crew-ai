@@ -658,7 +658,7 @@ document.querySelectorAll('dialog').forEach(dialog => {
 });
 
 globalThis.CrewChatUI = {
-  history, status, turn, renderMarkdown, api, setBusy,
+  history, status, turn, renderMarkdown, api, setBusy, openChat,
   cid:()=>cid,
   reset() { ++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;updateToolbar(); },
   showRun(run) {
@@ -668,7 +668,7 @@ globalThis.CrewChatUI = {
     globalThis.CrewResearch?.render(output.element,run.evidence);
     const details=document.createElement('details');details.append(Object.assign(document.createElement('summary'),{textContent:'Run settings and versions'}));
     const pre=document.createElement('pre');pre.textContent=JSON.stringify({id:run.id,state:run.state,settings:run.request,plan:run.plan,metrics:run.metrics,submitted_revision:run.submitted_revision,application_revision:run.application_revision},null,2);details.append(pre);output.element.append(details);
-    status(`${run.state}${run.error ? ' · '+run.error : ''}${run.metrics?.done_reason==='length' ? ' · output limit reached' : ''}`);
+    status(`${run.state}${run.progress && ['queued','running'].includes(run.state) ? ' · '+run.progress : ''}${run.error ? ' · '+run.error : ''}${run.metrics?.done_reason==='length' ? ' · output limit reached' : ''}`);
   },
   connectionControls
 };

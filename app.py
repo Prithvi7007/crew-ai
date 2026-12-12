@@ -15,6 +15,10 @@ import research_store
 import workspace_store
 import workspace_api
 import plugin_registry
+import memory_store
+import memory_api
+import memory_context
+import agent_ledger
 from context_window import choose_history
 
 import httpx
@@ -63,6 +67,8 @@ def db():
     research_store.schema(c)
     workspace_store.schema(c)
     plugin_registry.schema(c)
+    memory_store.schema(c)
+    agent_ledger.schema(c)
     c.create_function('contains_ci', 2,
         lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,
         deterministic=True)
@@ -172,7 +178,7 @@ class Chat(BaseModel):
     content: str = Field(min_length=1, max_length=20000)
     context: int = Field(default=4096, ge=2048, le=125000, strict=True)
     output_tokens: int = Field(default=1024, ge=1, strict=True)
-    context_mode: Literal['strict','recent'] = 'strict'
+    context_mode: Literal['strict','recent','summary'] = 'strict'
     project_id: str | None = None
     _plan: dict | None = PrivateAttr(default=None)
     think: bool = False
@@ -250,9 +256,10 @@ async def chat_response(req, plan=None):
                     try:previous,omitted=workspace_store.history(c,cid,req,plan['instructions'])
                     except ValueError as error:raise HTTPException(413,str(error)) from None
             try:
-                previous, allocation = choose_history(previous,req.content,req.context,req.output_tokens,plan['instructions'],req.context_mode)
+                previous, memory_note, memory_metadata, allocation = await memory_context.assemble(globals(),req,plan,previous)
             except ValueError as error:
                 raise HTTPException(413,str(error)) from None
+            if memory_note:previous=[{'role':'system','content':memory_note}]+previous
             allocation['omitted_messages'] += omitted
             if req.project_id or {'output_tokens','context_mode'} & req.model_fields_set:
                 yield event('context', allocation=allocation)
@@ -260,6 +267,7 @@ async def chat_response(req, plan=None):
             yield event('starting', request_id=identifier)
             with closing(db()) as c:
                 evidence, inputs, messages = await research_chat.prepare(req, c, previous)
+            evidence['memory']=memory_metadata
             if evidence['sources'] or evidence['warnings']:
                 yield event('sources', evidence=evidence)
             async with aclosing(research_chat.generate(OLLAMA, req, messages, inputs, evidence)) as generation:
@@ -274,18 +282,24 @@ async def chat_response(req, plan=None):
                     elif kind == 'model_done':
                         if not chunks:
                             raise ValueError('No visible output returned')
+                        pending_memory=await memory_context.candidates(globals(),req,memory_metadata['revision'])
                         with closing(db()) as c, c:
                             c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated', (cid, req.content.strip()[:65], req.model, time.time()))
                             workspace_store.attach(c,'conversation',cid,req.project_id)
-                            c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', (cid,'user',req.content))
+                            user_mid=c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', (cid,'user',req.content)).lastrowid
                             mid = c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)', (cid,'assistant',''.join(chunks))).lastrowid
+                            saved_memory=memory_store.capture(c,req.project_id,cid,user_mid,pending_memory['items'],req.content,pending_memory['revision'])
+                            memory_metadata.update(saved=[{'id':m['id'],'key':m['key'],'text':m['text']} for m in saved_memory],capture_s=pending_memory['maintenance_s'],capture_metrics=pending_memory['metrics'])
+                            memory_metadata['warnings']+=pending_memory['warnings']
                             evidence['context'] = allocation
                             evidence['plan'] = {k:v for k,v in plan.items() if k!='history'}
-                            if req.file_ids or req.web_search or req.python or req.project_id:
+                            if req.file_ids or req.web_search or req.python or req.project_id or saved_memory or memory_metadata['used'] or memory_metadata['warnings'] or memory_metadata['summary']:
                                 c.execute('INSERT INTO research_evidence VALUES (?,?)', (mid, json.dumps(evidence, ensure_ascii=False)))
                         duration = item.get('eval_duration', 0)
                         entry['state'] = 'completed'
                         release_slot()
+                        if saved_memory or memory_metadata['used'] or memory_metadata['summary'] or memory_metadata['warnings']:
+                            yield event('memory',memory=memory_metadata)
                         yield event('done', conversation_id=cid, metrics={'ttft_s': round(first, 3), 'wall_s': round(time.monotonic()-started, 3), 'tokens': item.get('eval_count'), 'tps': round(item.get('eval_count',0)*1e9/duration,2) if duration else None, 'load_s': round(item.get('load_duration',0)/1e9,3), 'done_reason': item.get('done_reason')})
                     else:
                         entry['state'] = 'running_python' if kind == 'tool_start' else 'generating'
@@ -370,3 +384,5 @@ research_api.install(app, globals())
 workspace_api.install(app, globals())
 import analysis_runs
 analysis_runs.install(app, globals())
+
+memory_api.install(app, globals())

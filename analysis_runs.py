@@ -10,6 +10,13 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
 import workspace_store as store
+import agent_ledger
+import agent_workflow
+import memory_store
+import aiosqlite
+import httpx
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 TERMINAL = {'completed','failed','cancelled','interrupted'}
 
@@ -26,6 +33,7 @@ class Runs:
         self.current=None
         self.execution=None
         self.stopping=False
+        self.saver=None
 
     def row(self,c,identifier,project_id):
         row=c.execute('SELECT * FROM analysis_runs WHERE id=? AND project_id=?',(identifier,store.key(project_id))).fetchone()
@@ -39,14 +47,21 @@ class Runs:
         if full:
             result.update(request=req,plan=json.loads(row['plan_json']),response=row['response'],
                           evidence=json.loads(row['evidence_json'] or '{}'),metrics=json.loads(row['metrics_json'] or '{}'))
+        if full:
+            plan=result['plan']
+            result['resumable']=row['state']=='interrupted' and plan.get('workflow_version')==agent_workflow.VERSION
+            result['workflow']='langgraph' if plan.get('workflow_version') else 'legacy'
         return result
 
     def get(self,identifier,project_id,after=0):
         with closing(self.b['db']()) as c:
             row=self.row(c,identifier,project_id)
             result=self.public(row,True)
+            result['resumable']=result['resumable'] and not agent_ledger.unknown(c,identifier)
             result['events']=[{'seq':r['seq'],**json.loads(r['payload'])} for r in c.execute(
                 'SELECT seq,payload FROM analysis_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(identifier,after))]
+            progress=c.execute("SELECT json_extract(payload,'$.step') FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='workflow' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
+            result['progress']=progress[0] if progress else None
             result['last_seq']=c.execute('SELECT COALESCE(MAX(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
             return result
 
@@ -61,6 +76,8 @@ class Runs:
                 return self.public(self.row(c,prior['id'],req.project_id),True)
         plan=await self.b['validate_chat'](req)
         identifier,now=str(uuid4()),time.time()
+        plan['workflow_version']=agent_workflow.VERSION
+        plan['conversation_id']=req.conversation_id or str(uuid4())
         with closing(self.b['db']()) as c,c:
             # Recheck membership after the asynchronous model lookup; freeze can precede a concurrent delete.
             store.project(c,req.project_id)
@@ -72,6 +89,7 @@ class Runs:
             # Store only the bounded, actually selected history, with explicit omission counts.
             try:plan['history'],plan['history_omitted']=store.history(c,req.conversation_id,req,plan['instructions'])
             except ValueError as error:raise HTTPException(413,str(error)) from None
+            plan['history_through']=c.execute('SELECT COALESCE(max(id),0) FROM messages WHERE conversation_id=?',(req.conversation_id or '',)).fetchone()[0]
             c.execute('''INSERT OR IGNORE INTO analysis_runs
                 (id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated,submitted_revision,parent_run_id)
                 VALUES (?,?,?,?,?,?,'queued',?,?,?,?)''',
@@ -84,7 +102,7 @@ class Runs:
         if not events and not updates:return
         with closing(self.b['db']()) as c,c:
             c.executemany('INSERT INTO analysis_events VALUES (?,?,?)',[(identifier,n,json.dumps(item,ensure_ascii=False)) for n,item in events])
-            if updates:
+            if updates and not c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone():
                 assignments=','.join(k+'=?' for k in updates)
                 c.execute('UPDATE analysis_runs SET '+assignments+',updated=? WHERE id=?',(*updates.values(),time.time(),identifier))
         events.clear();updates.clear()
@@ -96,10 +114,17 @@ class Runs:
             c.execute("UPDATE analysis_runs SET state='running',application_revision=?,updated=? WHERE id=?",(self.b['REVISION'],time.time(),identifier))
         req=self.b['Chat'].model_validate_json(row['request_json'])
         plan=json.loads(row['plan_json'])
-        events=[];updates={};seq=0;last=time.monotonic();response='';evidence={};done=False
+        with closing(self.b['db']()) as c:seq=c.execute('SELECT COALESCE(max(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
+        events=[];updates={};last=time.monotonic();response='';evidence={};done=False
         try:
-            result=await self.b['chat_response'](req,plan)
-            async with aclosing(result.body_iterator) as stream:
+            if plan.get('workflow_version')==agent_workflow.VERSION:
+                if self.saver is None:raise RuntimeError('Workflow persistence is not initialized')
+                async def graph_stream():
+                    async for event in agent_workflow.events(self.b,req,plan,identifier,self.saver):yield json.dumps(event,ensure_ascii=False)
+                iterator=graph_stream()
+            else:
+                result=await self.b['chat_response'](req,plan);iterator=result.body_iterator
+            async with aclosing(iterator) as stream:
                 async for raw in stream:
                     item=json.loads(raw);seq+=1;events.append((seq,item))
                     kind=item['type']
@@ -107,11 +132,12 @@ class Runs:
                     elif kind=='sources':evidence.update(item['evidence'])
                     elif kind=='tool_result':evidence.setdefault('python',[]).append(item['result'])
                     elif kind=='context':evidence['context']=item['allocation']
+                    elif kind=='memory':evidence['memory']=item['memory']
                     elif kind=='done':
                         done=True;updates.update(state='completed',conversation_id=item['conversation_id'],metrics_json=json.dumps(item['metrics']))
                     elif kind=='error':updates.update(state='failed',error=str(item.get('message','Generation failed')))
                     elif kind=='cancelled':updates.update(state='cancelled',error=item.get('message'))
-                    if kind in {'sources','tool_result','context'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
+                    if kind in {'sources','tool_result','context','memory'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
                     if time.monotonic()-last>=.25 or kind in {'done','error','cancelled'}:
                         self.flush(identifier,events,updates);last=time.monotonic()
             if not done and 'state' not in updates:
@@ -120,9 +146,18 @@ class Runs:
                 if state not in TERMINAL:updates.update(state='failed',error='Generation ended without a final result')
         except asyncio.CancelledError:
             updates.update(state='interrupted' if self.stopping else 'cancelled',error='Execution stopped; partial output retained. Retry explicitly to start a new run.')
+        except httpx.HTTPError:
+            updates.update(state='interrupted',error='Model connection failed. Resume saved steps when the connection is ready.')
+        except agent_ledger.UnknownToolOutcome as error:
+            updates.update(state='interrupted',error=str(error))
+        except HTTPException as error:
+            updates.update(state='failed',error=str(error.detail))
         except Exception:
             updates.update(state='failed',error='Analysis failed; partial output retained. Inspect the run and retry explicitly.')
         finally:
+            with closing(self.b['db']()) as c:
+                committed=c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone()
+            if committed:updates.clear() # Final commit owns response/evidence/state atomically, even if checkpointing or a send failed.
             self.flush(identifier,events,updates)
 
     async def worker(self):
@@ -154,6 +189,29 @@ class Runs:
             with suppress(asyncio.CancelledError):await task
         return self.get(identifier,project_id)
 
+    async def resume(self,identifier,project_id):
+        with closing(self.b['db']()) as c:
+            row=self.row(c,identifier,project_id);plan=json.loads(row['plan_json'])
+            if row['state']!='interrupted' or plan.get('workflow_version')!=agent_workflow.VERSION:
+                raise HTTPException(409,'Only interrupted checkpointed runs can resume. Retry explicitly for other states.')
+            if row['application_revision']!=self.b['REVISION']:raise HTTPException(409,'Run began on another build. Retry with the current version.')
+            if agent_ledger.unknown(c,identifier):raise HTTPException(409,'A tool outcome is unknown. Inspect it before explicitly starting a new run; resume cannot repeat it.')
+            req=self.b['Chat'].model_validate_json(row['request_json'])
+        checkpoint=await self.saver.aget_tuple(agent_workflow.config(identifier))
+        values=checkpoint.checkpoint.get('channel_values',{}) if checkpoint else {}
+        if 'memory_revision' not in values:raise HTTPException(409,'No completed context checkpoint exists. Retry as a new run.')
+        agent_workflow.validate_files(self.b,req,plan)
+        with closing(self.b['db']()) as c,c:
+            current=self.row(c,identifier,project_id)
+            if current['state']!='interrupted':raise HTTPException(409,'Run state changed. Refresh it.')
+            if memory_store.epoch(c,project_id)!=values['memory_revision']:raise HTTPException(409,'Project memory changed. Retry with current memory.')
+            c.execute("UPDATE analysis_runs SET state='queued',response='',error=NULL,updated=? WHERE id=?",(time.time(),identifier))
+        return self.get(identifier,project_id)
+
+    async def purge(self,identifiers):
+        if self.saver:
+            for identifier in identifiers:await self.saver.adelete_thread(identifier)
+
 
 def install(app,gateway):
     manager=Runs(gateway);app.state.analysis_runs=manager
@@ -164,13 +222,21 @@ def install(app,gateway):
             manager.stopping=False
             with closing(gateway['db']()) as c,c:
                 c.execute("UPDATE analysis_runs SET state='interrupted',error='Server restarted during execution. Retry explicitly; Python was not replayed.',updated=? WHERE state='running'",(time.time(),))
-            worker=asyncio.create_task(manager.worker())
-            try:yield
-            finally:
-                manager.stopping=True
-                if manager.execution:manager.execution.cancel()
-                worker.cancel()
-                with suppress(asyncio.CancelledError):await worker
+            async with aiosqlite.connect(str(gateway['DB'].with_suffix('.graph.sqlite3'))) as conn:
+                manager.saver=AsyncSqliteSaver(conn,serde=JsonPlusSerializer(allowed_msgpack_modules=[]))
+                await manager.saver.setup()
+                cursor=await conn.execute('SELECT DISTINCT thread_id FROM checkpoints')
+                threads=[row[0] for row in await cursor.fetchall()]
+                with closing(gateway['db']()) as c:known={row[0] for row in c.execute('SELECT id FROM analysis_runs')}
+                await manager.purge([t for t in threads if t not in known])
+                worker=asyncio.create_task(manager.worker())
+                try:yield
+                finally:
+                    manager.stopping=True
+                    if manager.execution:manager.execution.cancel()
+                    worker.cancel()
+                    with suppress(asyncio.CancelledError):await worker
+                    manager.saver=None
     app.router.lifespan_context=lifespan
     protected=[Depends(gateway['auth'])]
 
@@ -184,7 +250,12 @@ def install(app,gateway):
     async def listing(project_id:str|None=None):
         with closing(gateway['db']()) as c:
             store.project(c,project_id)
-            return [manager.public(r) for r in c.execute('SELECT * FROM analysis_runs WHERE project_id=? ORDER BY created DESC,id',(store.key(project_id),))]
+            result=[]
+            for row in c.execute('SELECT * FROM analysis_runs WHERE project_id=? ORDER BY created DESC,id',(store.key(project_id),)):
+                item=manager.public(row);plan=json.loads(row['plan_json'])
+                item['resumable']=row['state']=='interrupted' and plan.get('workflow_version')==agent_workflow.VERSION and not agent_ledger.unknown(c,row['id'])
+                result.append(item)
+            return result
 
     @app.get('/api/runs/compare',dependencies=protected)
     async def compare(left:str,right:str,project_id:str|None=None):
@@ -196,6 +267,9 @@ def install(app,gateway):
     async def get(identifier:str,project_id:str|None=None,after:int=0):
         if after<0:raise HTTPException(422,'Event cursor must be nonnegative')
         return manager.get(identifier,project_id,after)
+
+    @app.post('/api/runs/{identifier}/resume',dependencies=protected)
+    async def resume(identifier:str,project_id:str|None=None):return await manager.resume(identifier,project_id)
 
     @app.post('/api/runs/{identifier}/cancel',dependencies=protected)
     async def cancel(identifier:str,project_id:str|None=None):return await manager.cancel(identifier,project_id)

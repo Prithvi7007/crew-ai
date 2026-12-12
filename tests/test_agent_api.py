@@ -1,0 +1,92 @@
+import asyncio,json,time
+from contextlib import closing
+import httpx,pytest
+from fastapi.testclient import TestClient
+import app as a
+import agent_workflow as w
+import python_tools
+import research_chat
+import memory_store
+
+@pytest.fixture
+def client(tmp_path,monkeypatch):
+    monkeypatch.setattr(a,'DB',tmp_path/'chat.db');monkeypatch.setattr(a,'PASSWORD','test-password-long-enough');a.lock=asyncio.Lock()
+    calls=[];python=[];search=[];control={'mode':'python'};real=httpx.AsyncClient
+    def provider(request):
+        if request.url.path=='/api/tags':return httpx.Response(200,json={'models':[{'name':'fixture'}]})
+        body=json.loads(request.content);calls.append(body);results=[m for m in body['messages'] if m['role']=='tool']
+        if control['mode']=='repair' and not results:call={'function':{'name':'run_python','arguments':{'code':''}}}
+        elif control['mode']=='search' and not results:call={'function':{'name':'search_web','arguments':{'query':'official weekly attendance definition'}}}
+        elif not results or (control['mode']=='repair' and len(results)==1):call={'function':{'name':'run_python','arguments':{'code':'print(42)'}}}
+        else:call=None
+        event={'message':{'tool_calls':[call]} if call else {'content':'The verified result is 42.'},'done':True,'eval_count':5}
+        return httpx.Response(200,text=json.dumps(event)+'\n')
+    monkeypatch.setattr(a.httpx,'AsyncClient',lambda *args,**kwargs:real(transport=httpx.MockTransport(provider)))
+    async def ready():return True
+    async def run(code,inputs):python.append(code);return {'code':code,'stdout':'42','stderr':'','exit_code':0,'timed_out':False,'truncated':False,'artifacts':[]}
+    async def find(endpoint,query):
+        search.append(query);return [{'kind':'web','name':'Synthetic official source','url':'https://example.org','locator':'search excerpt','text':'Weekly attendance counts visits.','retrieved':'2026-12-12'}]
+    monkeypatch.setattr(python_tools,'ready',ready);monkeypatch.setattr(python_tools,'run',run);monkeypatch.setattr(research_chat,'search',find)
+    with TestClient(a.app) as c:
+        c.auth=(a.USERNAME,a.PASSWORD);yield c,calls,python,search,control
+    assert not a.lock.locked() and not a.chat_requests
+
+def wait(c,r,state='completed'):
+    for _ in range(200):
+        item=c.get('/api/runs/'+r['id']).json()
+        if item['state']==state:return item
+        if item['state'] in {'failed','cancelled','interrupted'} and state=='completed':pytest.fail(str(item))
+        time.sleep(.01)
+    pytest.fail(str(item))
+
+def submit(c,**body):
+    r=c.post('/api/runs',json={'request_key':str(time.time_ns()),'chat':{'model':'fixture','content':'Calculate 6*7',**body}})
+    assert r.status_code==200,r.text;return r.json()
+
+def test_graph_runs_python_once_records_receipt_and_saves_memory_evidence(client):
+    c,calls,ran,_,_=client;run=wait(c,submit(c,python=True))
+    assert run['workflow']=='langgraph' and ran==['print(42)']
+    assert run['evidence']['python'][0]['stdout']=='42' and 'plan' in run['evidence']
+    assert run['progress']=='Generating response' and run['metrics']['tokens']==10
+    assert c.post('/api/runs/'+run['id']+'/resume').status_code==409
+    with closing(a.db()) as db:assert db.execute('SELECT count(*) FROM tool_operations').fetchone()[0]==1
+
+def test_bad_arguments_are_repaired_without_dispatching_invalid_code(client):
+    c,calls,ran,_,control=client;control['mode']='repair';run=wait(c,submit(c,python=True))
+    assert ran==['print(42)'] and len(calls)==3
+    assert 'rejected before execution' in run['evidence']['warnings'][0]
+
+def test_search_can_refine_query_and_retains_attributable_results(client):
+    c,calls,ran,queries,control=client;control['mode']='search';run=wait(c,submit(c,web_search=True))
+    assert queries==['Calculate 6*7','official weekly attendance definition'] and not ran
+    assert [s['label'] for s in run['evidence']['sources']]==['W1','W2']
+    assert all(t['function']['name']=='search_web' for t in calls[0]['tools'])
+
+def test_disabled_tool_never_dispatches(client):
+    c,_,ran,_,_=client;run=wait(c,submit(c),state='failed')
+    assert ran==[]
+    with closing(a.db()) as db:assert db.execute('SELECT count(*) FROM tool_operations').fetchone()[0]==0
+
+async def paused():
+    req=a.Chat(model='fixture',content='Compute 42',python=True);plan=await a.validate_chat(req)
+    plan.update(workflow_version=1,conversation_id='resume-conversation',history=[],history_omitted=0,history_through=0)
+    with closing(a.db()) as db,db:
+        db.execute('''INSERT INTO analysis_runs(id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated,application_revision)
+            VALUES('paused','paused','fixture','personal',?,?,'interrupted',0,0,?)''',(req.model_dump_json(),json.dumps(plan),a.REVISION))
+    graph=w.build(vars(a),req,plan,'paused',a.app.state.analysis_runs.saver)
+    async for _ in graph.astream({},w.config('paused'),stream_mode='custom',durability='sync',interrupt_after=['tools']):pass
+
+def test_explicit_resume_uses_saved_steps_and_same_run_after_project_ownership_check(client):
+    c,_,ran,_,_=client;c.portal.call(paused)
+    other=c.post('/api/projects',json={'name':'Other'}).json()['id']
+    assert c.post('/api/runs/paused/resume',params={'project_id':other}).status_code==404
+    assert c.get('/api/runs/paused').json()['resumable']
+    assert c.post('/api/runs/paused/resume').status_code==200
+    run=wait(c,{'id':'paused'});assert run['conversation_id']=='resume-conversation' and ran==['print(42)']
+    with closing(a.db()) as db:assert db.execute('SELECT count(*) FROM messages').fetchone()[0]==2
+
+def test_forgetting_memory_prevents_using_an_old_checkpoint(client):
+    c,_,ran,_,_=client;c.portal.call(paused)
+    c.post('/api/memory',json={'key':'fact','text':'New corrected fact'})
+    r=c.post('/api/runs/paused/resume');assert r.status_code==409 and 'memory changed' in r.text.lower()
+    assert ran==['print(42)']

@@ -114,13 +114,14 @@ def test_snapshot_idempotency_resume_and_comparison(client):
 
 def test_block_delete_and_cancel_waits_for_inner_cleanup(client,monkeypatch):
     c,calls=client;p=project(c);cleaned=[];started=[]
-    async def slow(*args):
+    async def slow(*args,**kwargs):
         try:
             started.append(True);yield {'type':'delta','content':'partial'}
             await asyncio.Event().wait()
         finally:
             await asyncio.sleep(.01);cleaned.append(True)
-    monkeypatch.setattr(research_chat,'generate',slow)
+    import model_backend
+    monkeypatch.setattr(model_backend,'stream_turn',slow)
     f=c.post('/api/files',params={'name':'data.csv','project_id':p},content=b'week,revenue\n1,42').json()['id']
     first=submit(c,p,file_ids=[f]);wait(c,first,p,'running')
     for _ in range(100):

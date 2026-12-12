@@ -1,5 +1,6 @@
 """Additive project ownership and preferences; preserve all v0.5 table shapes."""
 import json
+import os
 from copy import deepcopy
 import time
 from uuid import uuid4
@@ -7,7 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 DEFAULTS = {'model': '', 'context': 4096, 'output_tokens': 1024, 'think': False,
-            'context_mode': 'strict', 'file_ids': [], 'plugins': ['files', 'web', 'python']}
+            'context_mode': 'strict', 'memory_mode': 'auto', 'file_ids': [], 'plugins': ['files', 'web', 'python']}
 
 
 def key(identifier):
@@ -36,7 +37,7 @@ def schema(c):
     if not c.execute("SELECT 1 FROM projects WHERE id='personal'").fetchone():
         now = time.time()
         c.execute('INSERT OR IGNORE INTO projects VALUES (?,?,?,?,?,?)',
-                  ('personal','Personal','',json.dumps(DEFAULTS),now,now))
+                  ('personal','Personal','',json.dumps({**DEFAULTS,'memory_mode':os.getenv('CREW_MEMORY_DEFAULT_MODE','auto')}),now,now))
         c.commit()
 
 
@@ -44,7 +45,7 @@ def project(c, identifier=None):
     row = c.execute('SELECT * FROM projects WHERE id=?',(key(identifier),)).fetchone()
     if row is None:
         raise HTTPException(404,'Project not found')
-    return {**dict(row), 'settings': {**deepcopy(DEFAULTS), **json.loads(row['settings'])}}
+    return {**dict(row), 'settings': {**deepcopy(DEFAULTS), 'memory_mode':os.getenv('CREW_MEMORY_DEFAULT_MODE','auto'), **json.loads(row['settings'])}}
 
 
 def owns(c, kind, identifier, project_id=None):
@@ -81,13 +82,12 @@ def file_busy(c, identifier):
 def create(c, name):
     identifier,now = str(uuid4()),time.time()
     c.execute('INSERT INTO projects VALUES (?,?,?,?,?,?)',
-              (identifier,name,'',json.dumps(DEFAULTS),now,now))
+              (identifier,name,'',json.dumps({**DEFAULTS,'memory_mode':os.getenv('CREW_MEMORY_DEFAULT_MODE','auto')}),now,now))
     return project(c,identifier)
 
 
 def history(c, conversation_id, req, instructions):
     """Preflight content bytes, then load only the selected history, never an unbounded transcript."""
-    import os
     from context_window import choose_history
     cid=conversation_id or ''
     total,size=c.execute('SELECT count(*),COALESCE(sum(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?',(cid,)).fetchone()

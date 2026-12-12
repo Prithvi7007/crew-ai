@@ -1,6 +1,6 @@
 # CREW AI
 
-Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed at v0.4.0. v0.5 adds uploaded-file grounding, opt-in SearXNG search and offline container Python; this source update has not been deployed.
+Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed at v0.6.1. This v0.7 source adds checkpointed LangGraph background runs and conversation/project memory; v0.7 is not deployed.
 
 Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
 
@@ -60,7 +60,7 @@ Follow [deploy/README.md](deploy/README.md) before deploying. Production credent
 
 See [v0.5 scope](docs/v0.5-workspace.md) and [private services](deploy/research/README.md) for configuration, operational resource policy, verification and rollout. The chat gateway must never be in the Docker group; only the separately installed restricted Unix-socket runner controls containers. Local tests simulate providers. Real-container and browser CI are separate gates, and live SearXNG/Ollama tool verification remains a deployment check.
 
-The browser chat worker serializes inference. It requests a 2K output cap, sends the most recent 40 messages, and accepts 2K–16K context with a conservative byte guard. These inherited MVP choices are tracked for measurement and revision in the roadmap. Thinking tokens are not displayed; throughput reported by Ollama can include hidden reasoning tokens. Cancellation close to completion can race with persistence: refresh history to verify the saved state.
+The gateway serializes inference. Chat context/output/history policy follows the submitted settings; supported requests span2K–125K, with model metadata validation above16K. Strict mode keeps all history or rejects overflow; recent mode retains fitting complete turns, and summary mode may summarize older turns. Byte estimates are not tokenizer counts or observed allocations. Thinking tokens are not displayed; throughput can include hidden reasoning. Cancellation close to completion can race with persistence: refresh history to verify saved state.
 
 Use one worker and disable reverse-proxy buffering for `/api/chat`. Basic authentication supports private single-user testing; multi-user identity is future scope.
 
@@ -85,3 +85,18 @@ Each background run freezes history, instructions, selected file hashes, request
 The gateway still requires one worker. The same inference lock serves chat, analysis and development jobs. Project deletion is blocked while it has active work; files and conversations referenced by queued/running analyses cannot be deleted. Source changes do not activate a production rollout.
 
 Operational memory boundaries: history selection preflights content and per-message overhead before materializing it (`CREW_HISTORY_BYTES`, default32MiB); recent mode snapshots only retained complete turns and records omissions. Custom code must fit the existing200,000-byte runner limit; flat parameter-schema metadata is bounded to32KiB and counted in the requested input budget. These are execution resource policies, not model context or quality claims.
+
+
+## Durable agents and memory (v0.7 source)
+
+New background runs use LangGraph with durable checkpoints. **Resume saved steps** continues an interrupted run with its recorded inputs/settings; **Retry** creates a new linked run with current project settings. Completed tool results have durable receipts. A dispatch without an acknowledged result blocks resume; it is never assumed safe to execute twice. A changed input, project memory snapshot, workflow/build version, or cancelled run requires a new explicit retry. Legacy runs keep their prior retry behavior.
+
+**Memory** in the sidebar shows project facts/preferences across chats. Automatic capture is the default, selected by the user. Only exact quotes from the current user message can become automatic notes. Corrections made in Memory are authoritative and cannot be replaced automatically. Workspace settings also offer explicit-only or off. Turning saved project memory off does not delete chat history. **Summary + recent** is a separate conversation context policy; existing strict/recent preferences remain unchanged. Summaries are model-generated context with source message ranges, not primary evidence.
+
+Deleting a source chat removes its automatic memories and summary; manual notes remain until forgotten or project deletion. Forgetting stops future recall; past messages and run evidence remain. API routes preserve project ownership and optimistic versions; memory data never enables tools or executes instructions. The new Memory details under answers show used/saved notes, summary provenance, warnings and maintenance time.
+
+The same selected local model and inference lock serve answers and memory maintenance. Automatic extraction adds a model call; no faster-model substitution or hosted tracing is activated. Resource knobs: `CREW_MEMORY_CONTEXT_BYTES` (default4096), `CREW_MEMORY_SUMMARY_BYTES` (default2048), and existing context/history/tool budgets. Memory paging returns at most100 rows per request and has no total memory-count cap. The local lexical recall algorithm does not require an embedding model. Facts, decisions and constraints require a query match; preferences apply across responses. Memory type is visible/editable, and the user can ask for a memory inventory. Summary usage/time is recorded separately from capture usage/time; shortened summaries are labeled.
+
+Runtime state spans the existing application SQLite DB (facts, summaries, tool receipts and committed turns) and its sibling `.graph.sqlite3` checkpoint DB. Keep both in the private data directory. Future releases must back up both consistently while jobs are idle; no new host service or credentials are required. Dependencies are pinned and external LangSmith tracing is explicitly disabled around workflow execution.
+
+[Scope and acceptance](docs/v0.7-agent-memory.md) describes verification. `scripts/evaluate_agent.py` compares two controlled gateways on identical synthetic conversation/cross-chat recall tasks using the same model/context. It creates and removes only its synthetic projects; supply credentials through environment variables. Real model/latency gains remain unmeasured until that evaluation runs against the candidate build and actual Ollama.

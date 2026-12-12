@@ -4,6 +4,7 @@ import os
 
 import plugin_registry
 import workspace_store
+import model_backend
 
 import httpx
 from fastapi import HTTPException
@@ -86,40 +87,21 @@ async def generate(ollama, req, messages, inputs, evidence):
     calls = 0
     totals = {'eval_count': 0, 'eval_duration': 0, 'load_duration': 0}
     while True:
-        payload = {'model': req.model, 'messages': messages, 'stream': True, 'think': req.think,
-                   'keep_alive': '5m', 'options': {'num_ctx': req.context, 'num_predict': getattr(req,'output_tokens',2048)}}
-        if req.python:
-            payload['tools'] = enabled_tools
         estimate = sum(len(m.get('content','').encode()) for m in messages) + (len(json.dumps(enabled_tools,ensure_ascii=False).encode()) if req.python else 0)
         if estimate > (req.context - getattr(req,'output_tokens',0))*3:
             raise HTTPException(413,'Tool schemas and input exceed the selected input budget. Increase context or disable tools.')
-        answer, tool_calls, complete, visible = [], [], False, False
-        async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=8), trust_env=False) as client:
-            async with client.stream('POST', ollama + '/api/chat', json=payload) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line:
-                        continue
-                    data = json.loads(line)
-                    if data.get('error'):
-                        raise ValueError('Ollama returned an error')
-                    message = data.get('message') or {}
-                    delta = message.get('content', '')
-                    if delta:
-                        answer.append(delta); visible = True
-                        yield {'type': 'delta', 'content': delta}
-                    tool_calls.extend(message.get('tool_calls') or [])
-                    if data.get('done'):
-                        complete = True
-                        for key in totals:
-                            totals[key] += data.get(key, 0) or 0
-                        break
-        if not complete:
-            raise ValueError('Stream ended without completion')
+        answer=[];tool_calls=[];visible=False;final=None
+        async for item in model_backend.stream_turn(ollama,req,messages,tools=enabled_tools if req.python else None):
+            if item['type']=='delta':
+                answer.append(item['content']);visible=True;yield item
+            else:
+                final=item;tool_calls=item['tool_calls']
+                for key in totals:totals[key]+=item['metrics'].get(key,0)
+        if final is None:raise ValueError('Stream ended without completion')
         if not tool_calls:
             if not visible:
                 raise ValueError('No visible output returned')
-            yield {'type': 'model_done', **totals, 'done_reason': data.get('done_reason')}
+            yield {'type': 'model_done', **totals, 'done_reason': final.get('done_reason')}
             return
         if not req.python:
             raise ValueError('Model requested a tool that was not enabled')
