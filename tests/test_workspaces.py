@@ -333,3 +333,25 @@ def test_runner_client_records_artifact_digest(monkeypatch):
     monkeypatch.setattr(python_tools.httpx,'AsyncClient',lambda *args,**kw:base(transport=httpx.MockTransport(handler)))
     result=asyncio.run(python_tools.run('print(42)',[]))
     assert result['artifacts'][0]['sha256']==hashlib.sha256(raw).hexdigest()
+
+
+def test_chat_view_idempotency_and_compact_polling_are_project_scoped(client):
+    c,calls=client;p=project(c)
+    body={'request_key':'normal-chat','chat_view':True,'chat':chat(p)}
+    first=c.post('/api/runs',json=body).json()
+    assert first['chat_view'] is True
+    assert c.post('/api/runs',json=body).json()['id']==first['id']
+    assert c.post('/api/runs',json={**body,'chat_view':False}).status_code==409
+    saved=wait(c,first,p)
+    compact=c.get('/api/runs/'+first['id'],params={'project_id':p,'compact':True}).json()
+    assert compact['state']=='completed' and compact['chat_view']
+    assert compact['response']==saved['response'] and compact['evidence']==saved['evidence']
+    assert 'events' not in compact and 'plan' not in compact
+    assert c.get('/api/runs/'+first['id'],params={'compact':True}).status_code==404
+    assert c.get('/api/runs',params={'project_id':p}).json()[0]['chat_view']
+    second=c.post('/api/runs',json={'request_key':'follow-up','chat_view':True,
+        'chat':chat(p,conversation_id=saved['conversation_id'],content='Follow up')}).json()
+    follow=wait(c,second,p)
+    assert follow['conversation_id']==saved['conversation_id']
+    messages=c.get('/api/conversations/'+saved['conversation_id'],params={'project_id':p}).json()['messages']
+    assert len(messages)==4 and messages[-2]['content']=='Follow up'
