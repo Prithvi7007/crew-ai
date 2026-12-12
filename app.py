@@ -109,11 +109,12 @@ async def asset(name: str):
 
 
 async def models():
+    import model_policy
     try:
         async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
             r = await client.get(OLLAMA + '/api/tags')
             r.raise_for_status()
-            return [{'name': m['name'], 'size': m.get('size')} for m in r.json()['models']]
+            return model_policy.visible([{'name': m['name'], 'size': m.get('size')} for m in r.json()['models']])
     except (httpx.HTTPError, KeyError, ValueError, TypeError):
         raise HTTPException(503, 'Ollama is unreachable or returned an invalid model list.')
 
