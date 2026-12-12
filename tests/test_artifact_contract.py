@@ -95,7 +95,7 @@ def test_repair_generates_verified_pdf_and_persists(research_client,monkeypatch)
     async def run(code,files):
         attempts.append(code)
         return result(code,[] if len(attempts)==1 else [artifact('itinerary.pdf',pdf())])
-    async def stream(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None):
+    async def stream(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None,on_progress=None):
         if format_schema:
             yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],
                    'metrics':{},'done_reason':'stop'}
@@ -124,7 +124,7 @@ def test_repeated_no_artifact_respects_call_budget(research_client,monkeypatch):
     async def run(code,files):
         attempts.append(code)
         return result(code)
-    async def stream(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None):
+    async def stream(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None,on_progress=None):
         yield {'type':'model_result','text':'{"memories":[]}' if format_schema else '',
                'tool_calls':[] if format_schema else [{'function':{'name':'run_python','arguments':{'code':'pass'}}}],
                'metrics':{},'done_reason':'stop'}
