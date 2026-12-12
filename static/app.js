@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-let cid = null, busy = false, controller = null, connected = false;
+let cid = null, busy = false, connected = false;
 let searchSeq = 0, currentQuery = '', renamePending = false, deletePending = false;
 let selectedTitle = '';
 let chatViewSeq = 0, durableView = null;
@@ -239,8 +239,8 @@ async function history() {
   updateToolbar();
 }
 async function openChat(id) {
-  durableView=null;
   if (busy) return;
+  durableView=null;
   const seq = ++chatViewSeq;
   globalThis.CrewWorkspace?.detach();
   try {
@@ -610,7 +610,7 @@ globalThis.CrewChatUI = {
       output.element.append(label);
       status('Saved to history');
     } else if(run.state==='queued')status('Waiting for inference slot…');
-    else if(run.state==='running')status(run.progress==='Generating response'?'Generating…':(run.progress || 'Preparing request…'));
+    else if(run.state==='running')status(run.progress==='Generating response'?'Generating…':(run.progress || 'Waiting for inference slot…'));
     else status(`${run.state} · ${run.error || 'Partial response retained in Runs.'}`);
     scroll();
   },
