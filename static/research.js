@@ -191,7 +191,7 @@
     snapshot() {
       if (pending) throw Error('Wait for file upload or extraction to finish.');
       const tool_mode = byId('tool-mode')?.value || 'manual';
-      return {tool_mode, file_ids: tool_mode !== 'off' && enabled('files') ? [...selected] : [], web_search: tool_mode !== 'off' && byId('web-search').checked && !!capabilities.search && enabled('web'),
+      return {tool_mode, execution_engine:'graph', file_ids: tool_mode !== 'off' && enabled('files') ? [...selected] : [], web_search: tool_mode !== 'off' && byId('web-search').checked && !!capabilities.search && enabled('web'),
         python: tool_mode !== 'off' && byId('allow-python').checked && !byId('allow-python').disabled && !!capabilities.python};
     },
     refresh,
