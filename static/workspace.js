@@ -39,7 +39,7 @@
     const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;globalThis.CrewShell?.projectChanged(project);
     ready=false;controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
     $('context').value=String(project.settings.context);$('output-tokens').value=String(project.settings.output_tokens);
-    $('think').checked=project.settings.think;$('background-run').checked=id!=='personal';applyModel();estimate();
+    $('think').checked=project.settings.think;$('background-run').checked=false;applyModel();estimate();
     globalThis.CrewResearch.reset();
     try {
       await Promise.all([ui.history(),globalThis.CrewResearch.refresh(project.settings.file_ids)]);
