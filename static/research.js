@@ -28,6 +28,8 @@
     if (mode) mode.disabled = busy || pending;
     byId('file-picker').disabled = pending || busy || !enabled('files');
     byId('web-search').disabled = off || busy || !capabilities.search || !enabled('web');
+    byId('github-read').disabled = off || busy || pending || !capabilities.github || !enabled('github');
+    if(byId('github-read').disabled)byId('github-read').checked=false;
     byId('allow-python').disabled = off || busy || !capabilities.python || !(enabled('python') || globalThis.CrewWorkspace?.project.settings.plugins.some(p=>p.includes('@')));
     byId('file-tools').setAttribute('aria-busy', String(pending));
     for (const el of byId('file-list').querySelectorAll('input,button')) el.disabled = pending || busy;
@@ -92,7 +94,7 @@
     pending = true; controls();
     try {
       const [caps,items] = await Promise.all([
-        request('/api/capabilities').then(r=>r.json()), request(scoped('/api/files')).then(r=>r.json())]);
+        request(scoped('/api/capabilities')).then(r=>r.json()), request(scoped('/api/files')).then(r=>r.json())]);
       if(own!==refreshSeq)return;
       capabilities=caps;files=items;
       if(restore)selected=new Set(restore);
@@ -193,11 +195,12 @@
       if (pending) throw Error('Wait for file upload or extraction to finish.');
       const tool_mode = byId('tool-mode')?.value || 'manual';
       return {tool_mode, execution_engine:'graph', file_ids: tool_mode !== 'off' && enabled('files') ? [...selected] : [], web_search: tool_mode !== 'off' && byId('web-search').checked && !!capabilities.search && enabled('web'),
-        python: tool_mode !== 'off' && byId('allow-python').checked && !byId('allow-python').disabled && !!capabilities.python};
+        python: tool_mode !== 'off' && byId('allow-python').checked && !byId('allow-python').disabled && !!capabilities.python,
+        github: tool_mode !== 'off' && byId('github-read').checked && !byId('github-read').disabled && !!capabilities.github};
     },
     refresh,
     setBusy(value) { busy = value; controls(); },
-    reset() { ++refreshSeq; pending=false;selected.clear();byId('web-search').checked=false;byId('allow-python').checked=false;renderFiles(); },
+    reset() { ++refreshSeq; pending=false;selected.clear();byId('web-search').checked=false;byId('allow-python').checked=false;byId('github-read').checked=false;renderFiles(); },
     render(parent, evidence) {
       if(evidence.context)renderContext(parent,evidence.context);
       renderMemory(parent,evidence.memory);
