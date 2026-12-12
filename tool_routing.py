@@ -11,6 +11,8 @@ COMPUTE = re.compile(r'\b(?:run python|execute (?:the )?(?:python|code)|calculat
 WEB = re.compile(r'\b(?:search (?:the )?(?:web|internet|online)|look (?:it |this )?up online|browse (?:the )?(?:web|internet)|find (?:it |this )?online)\b', re.I)
 FOLLOWUP = re.compile(r'^\s*(?:please\s+)?(?:can you (?:do|create|generate|make) (?:it|that|this)(?: now)?|do it(?: now)?|try again|yes|go ahead|please do)[.!?\s]*$', re.I)
 NO_PYTHON = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+|run\s+)?(?:python|code|tools?)\b", re.I)
+INSTRUCTIONAL = re.compile(r'^\s*(?:how (?:to|do i|can i|should i)|explain how|what (?:is|are))\b', re.I)
+NO_ARTIFACT = re.compile(r"\b(?:do not|don't|never)\s+(?:create|generate|make|build|export|convert|save|produce|send|render|write|prepare)\b", re.I)
 NO_WEB = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+|search\s+|browse\s+)?(?:the\s+)?(?:web|internet|online|tools?)\b", re.I)
 
 
@@ -27,7 +29,7 @@ def route(req, enabled, previous_user=''):
         text = req.content
         target = previous_user if FOLLOWUP.fullmatch(text) else text
         if not python and 'python' in enabled and not NO_PYTHON.search(text) and not NO_PYTHON.search(target):
-            if (ARTIFACT.search(target) and ACTION.search(target)) or COMPUTE.search(target):
+            if not INSTRUCTIONAL.search(target) and not NO_ARTIFACT.search(target) and ((ARTIFACT.search(target) and ACTION.search(target)) or COMPUTE.search(target)):
                 python = auto_python = True
                 reasons.append('Offline Python selected for a document or computation request')
         # Do not infer external web consent from earlier messages or private history.
