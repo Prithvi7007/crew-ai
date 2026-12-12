@@ -1,4 +1,4 @@
-"""Checkpointed background research workflow; model calls still share the gateway slot."""
+"""Shared LangGraph chat and research workflow with optional durable run receipts."""
 import asyncio
 import copy
 import hashlib
@@ -61,7 +61,8 @@ def request_size(messages,schemas):
     return sum(len(m.get('content','').encode())+ (len(json.dumps(m['tool_calls'],ensure_ascii=False).encode()) if m.get('tool_calls') else 0) for m in messages)+len(json.dumps(schemas,ensure_ascii=False).encode())
 
 
-def build(gateway,req,plan,run_id,saver):
+def build(gateway,req,plan,run_id,saver,*,persistent=True):
+    if persistent and saver is None:raise RuntimeError('Persistent workflow requires a checkpointer')
     req=tool_routing.effective(req,plan)
     req._plan=plan;schemas=tools(req,plan);custom={plugin_registry.tool_name(p):p for p in plan['plugins']} if req.python else {}
     capacity=(req.context-req.output_tokens)*3
@@ -70,7 +71,8 @@ def build(gateway,req,plan,run_id,saver):
         writer=get_stream_writer();writer({'type':'workflow','step':'Preparing context and memory'})
         validate_files(gateway,req,plan)
         if req.python and not await python_tools.ready():raise HTTPException(503,'Python runner is unavailable. Retry or turn Python off.')
-        previous,extra,metadata,allocation=await memory_context.assemble(gateway,req,plan,plan['history'])
+        try:previous,extra,metadata,allocation=await memory_context.assemble(gateway,req,plan,plan['history'])
+        except ValueError as error:raise HTTPException(413,str(error)) from None
         allocation['omitted_messages']+=plan.get('history_omitted',0)
         if extra:previous=[{'role':'system','content':extra}]+previous
         with closing(gateway['db']()) as c:evidence,_,messages=await research_chat.prepare(req,c,previous)
@@ -134,7 +136,9 @@ def build(gateway,req,plan,run_id,saver):
                 continue
             operation=f"{state['generation']}:{index}"
             payload={'name':name,'arguments':args,'files':plan['files'],'plugins':[{'key':p['key'],'digest':p['digest']} for p in plan['plugins']]}
-            with closing(gateway['db']()) as c,c:receipt=agent_ledger.claim(c,run_id,operation,payload)
+            receipt=None
+            if persistent:
+                with closing(gateway['db']()) as c,c:receipt=agent_ledger.claim(c,run_id,operation,payload)
             if receipt is None:
                 if name=='search_web':
                     writer({'type':'workflow','step':'Searching the web'})
@@ -146,11 +150,12 @@ def build(gateway,req,plan,run_id,saver):
                     writer({'type':'tool_start','code':code,'plugin':provenance})
                     try:result=await python_tools.run(code,inputs)
                     except (httpx.HTTPError,ValueError,KeyError,TypeError):
-                        # A lost response is ambiguous. Leave the durable intent unresolved; do not replay it.
-                        raise agent_ledger.UnknownToolOutcome('Python dispatch result was not acknowledged. Resume will not repeat it; inspect before retrying.') from None
+                        # A lost response is ambiguous. Never replay it; durable runs retain the unresolved intent.
+                        raise agent_ledger.UnknownToolOutcome('Python dispatch result was not acknowledged. It will not be retried automatically; inspect before retrying.') from None
                     if provenance:result['plugin']=provenance
                     receipt={'kind':'python','result':result}
-                with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
+                if persistent:
+                    with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
             if receipt['kind']=='python':
                 result=receipt['result'];evidence['python'].append(result);writer({'type':'tool_result','result':result})
                 summary={**result,'artifacts':[{k:v for k,v in x.items() if k!='data'} for x in result['artifacts']]}
@@ -167,10 +172,11 @@ def build(gateway,req,plan,run_id,saver):
     async def finalize(state):
         writer=get_stream_writer();answer=state['answer']
         if not answer.strip():raise ValueError('No visible answer')
-        with closing(gateway['db']()) as c:
-            committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(run_id,)).fetchone()
-        if committed:
-            writer({'type':'done','conversation_id':committed['conversation_id'],'metrics':json.loads(committed['metrics_json'])});return {}
+        if persistent:
+            with closing(gateway['db']()) as c:
+                committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(run_id,)).fetchone()
+            if committed:
+                writer({'type':'done','conversation_id':committed['conversation_id'],'metrics':json.loads(committed['metrics_json'])});return {}
         pending=await memory_context.candidates(gateway,req,state['memory_revision'])
         evidence=copy.deepcopy(state['evidence']);totals=state['totals'];duration=totals['eval_duration']
         metrics={'ttft_s':round(state['first'] or 0,3),'wall_s':round(time.time()-state['started'],3),
@@ -178,9 +184,10 @@ def build(gateway,req,plan,run_id,saver):
                  'load_s':round(totals['load_duration']/1e9,3),'done_reason':state['done_reason'],'workflow':'langgraph-v1'}
         cid=plan['conversation_id']
         with closing(gateway['db']()) as c,c:
-            committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(run_id,)).fetchone()
-            if committed:
-                writer({'type':'done','conversation_id':committed['conversation_id'],'metrics':json.loads(committed['metrics_json'])});return {}
+            if persistent:
+                committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(run_id,)).fetchone()
+                if committed:
+                    writer({'type':'done','conversation_id':committed['conversation_id'],'metrics':json.loads(committed['metrics_json'])});return {}
             workspace_store.project(c,req.project_id)
             if req.conversation_id:workspace_store.owns(c,'conversation',cid,req.project_id)
             c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated',
@@ -193,9 +200,10 @@ def build(gateway,req,plan,run_id,saver):
             evidence['memory']['warnings']+=pending['warnings']
             evidence['plan']={k:v for k,v in plan.items() if k!='history'}
             c.execute('INSERT INTO research_evidence VALUES (?,?)',(mid,json.dumps(evidence,ensure_ascii=False)))
-            c.execute('INSERT INTO run_commits VALUES (?,?,?,?)',(run_id,cid,mid,json.dumps(metrics)))
-            c.execute("UPDATE analysis_runs SET state='completed',response=?,conversation_id=?,evidence_json=?,metrics_json=?,error=NULL,updated=? WHERE id=?",
-                      (answer,cid,json.dumps(evidence,ensure_ascii=False),json.dumps(metrics),time.time(),run_id))
+            if persistent:
+                c.execute('INSERT INTO run_commits VALUES (?,?,?,?)',(run_id,cid,mid,json.dumps(metrics)))
+                c.execute("UPDATE analysis_runs SET state='completed',response=?,conversation_id=?,evidence_json=?,metrics_json=?,error=NULL,updated=? WHERE id=?",
+                          (answer,cid,json.dumps(evidence,ensure_ascii=False),json.dumps(metrics),time.time(),run_id))
         writer({'type':'memory','memory':evidence['memory']})
         writer({'type':'done','conversation_id':cid,'metrics':metrics})
         return {'evidence':evidence}
@@ -204,7 +212,7 @@ def build(gateway,req,plan,run_id,saver):
     graph.add_edge(START,'prepare');graph.add_edge('prepare','model')
     graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'finalize')
     graph.add_edge('tools','model');graph.add_edge('finalize',END)
-    return graph.compile(checkpointer=saver,name='crew-analysis-v1')
+    return graph.compile(checkpointer=saver if persistent else None,name='crew-analysis-v1' if persistent else 'crew-chat-v1')
 
 
 async def events(gateway,req,plan,run_id,saver):
@@ -231,3 +239,17 @@ async def events(gateway,req,plan,run_id,saver):
                     entry['state']='running_python' if item['type']=='tool_start' else 'generating'
                     yield item
     finally:gateway['chat_requests'].pop(identifier,None)
+
+
+async def foreground_events(gateway,req,plan,run_id):
+    """The caller owns the inference lock and cancellation lifecycle.
+
+    Foreground graphs are intentionally non-resumable: no durable run row,
+    checkpoint or automatic replay. The shared finalize node saves the chat
+    and evidence atomically after successful generation.
+    """
+    from contextlib import aclosing
+    graph=build(gateway,req,plan,run_id,None,persistent=False)
+    with tracing_context(enabled=False):
+        async with aclosing(graph.astream({},config(run_id),stream_mode='custom')) as stream:
+            async for item in stream:yield item
