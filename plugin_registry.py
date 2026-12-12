@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 BUILTINS = [
     {'id':'files','name':'Files','version':'builtin','description':'Retrieve excerpts from explicitly selected files.','access':'Selected file text'},
     {'id':'web','name':'Web search','version':'builtin','description':'Send the opted-in message to private SearXNG.','access':'Message sent to search engines'},
-    {'id':'python','name':'Python','version':'builtin','description':'Let the model run Python in the offline container.','access':'Selected file copies and generated code'}]
+    {'id':'python','name':'Python','version':'builtin','description':'Let the model run Python in the offline container.','access':'Selected file copies and generated code'},
+    {'id':'github','name':'GitHub','version':'builtin','description':'Read allowlisted GitHub repositories when enabled for this project and message.','access':'Read-only GitHub API; repository excerpts may be retained in conversation evidence'}]
 
 
 class Manifest(BaseModel):
