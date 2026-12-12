@@ -23,9 +23,10 @@ def test_tool_call_without_visible_text_is_valid(monkeypatch):
     out,_=collect(monkeypatch,[{'message':{'tool_calls':[tool]},'done':True}],tools=[{'type':'function'}])
     assert out[-1]['tool_calls']==[tool]
 
-@pytest.mark.parametrize('events',[[{'message':{'content':'unfinished'}}],[{'message':{},'done':True}],[{'error':'offline'}]])
-def test_incomplete_empty_and_error_outputs_fail(monkeypatch,events):
-    with pytest.raises(ValueError):collect(monkeypatch,events)
+@pytest.mark.parametrize('events,kind', [([{'message':{'content':'unfinished'}}], 'IncompleteModelStream'), ([{'message':{},'done':True}], 'NoVisibleOutput'), ([{'error':'offline'}], 'OllamaStreamError')])
+def test_incomplete_empty_and_error_outputs_fail(monkeypatch,events,kind):
+    with pytest.raises(m.ModelFailure) as error:collect(monkeypatch,events)
+    assert error.value.kind==kind
 
 
 def test_non_object_structured_memory_output_is_rejected(monkeypatch):
