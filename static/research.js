@@ -185,6 +185,7 @@
       for(const item of items)list.append(node('li',item.key+': '+item.text));details.append(list);
     }
     if(memory.summary)details.append(node('p','Earlier conversation summary (model-generated'+(memory.summary.truncated?', shortened':'')+'): '+memory.summary.summary),node('small',`Source messages ${memory.summary.from_message_id}–${memory.summary.through_message_id}`));
+    if(memory.retrieval)details.append(node('small',memory.retrieval.method==='hybrid'?'Recall: local semantic + keyword retrieval ('+memory.retrieval.candidates+' candidate notes)':'Recall: keyword retrieval'+(memory.retrieval.reason?' · '+memory.retrieval.reason:'')));
     for(const warning of memory.warnings||[])details.append(node('p',warning,'tool-warning'));
     if(Object.keys(memory.summary_metrics||{}).length || Object.keys(memory.capture_metrics||{}).length)details.append(node('small',`Memory tokens: summary ${memory.summary_metrics?.prompt_eval_count||0} in / ${memory.summary_metrics?.eval_count||0} out · capture ${memory.capture_metrics?.prompt_eval_count||0} in / ${memory.capture_metrics?.eval_count||0} out`));
     if(memory.capture_s || memory.maintenance_s)details.append(node('small',`Memory maintenance: ${((memory.capture_s||0)+(memory.maintenance_s||0)).toFixed(2)}s`));

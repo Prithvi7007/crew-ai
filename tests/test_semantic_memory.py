@@ -1,0 +1,71 @@
+"""Local semantic memory retrieval must be bounded, project scoped and optional."""
+import asyncio
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+import memory_semantic as semantic
+import memory_store
+
+
+def test_hybrid_finds_paraphrase_and_preserves_preference():
+    rows=[
+        {'id':1,'key':'budget','text':'The cap is 500 dollars.','kind':'fact','updated':1},
+        {'id':2,'key':'transport','text':'Use the train.','kind':'preference','updated':2},
+        {'id':3,'key':'color','text':'Blue.','kind':'fact','updated':3},
+    ]
+    selected=semantic.choose([1,0],rows,[[1,0],[0,1],[0,1]],[],4096)
+    assert [x['id'] for x in selected]==[1,2]
+    assert semantic.choose([1,0],rows,[[1,0],[0,1],[0,1]],[],2)==[]
+
+
+@pytest.mark.parametrize('value',[[],[0,0],[float('nan')],[float('inf')],[True],[1e30],['1']])
+def test_bad_embeddings_rejected(value):
+    with pytest.raises(ValueError):semantic.unit(value)
+
+
+def test_candidates_never_cross_projects():
+    c=sqlite3.connect(':memory:')
+    c.row_factory=sqlite3.Row
+    c.execute('CREATE TABLE projects(id TEXT PRIMARY KEY)')
+    c.executemany('INSERT INTO projects VALUES (?)',[('personal',),('other',)])
+    c.execute('CREATE TABLE project_memories(id INTEGER,project_id TEXT,updated REAL)')
+    c.executemany('INSERT INTO project_memories VALUES (?,?,?)',[(i,'personal' if i<30 else 'other',i) for i in range(60)])
+    result=semantic.candidates(c,'personal',[])
+    assert len(result)==semantic.MAX_CANDIDATES
+    assert all(r['project_id']=='personal' for r in result)
+    c.close()
+
+
+def test_disabled_model_returns_lexical_without_network(monkeypatch):
+    monkeypatch.delenv('CREW_MEMORY_EMBED_MODEL',raising=False)
+    lexical=[{'id':1}]
+    result,meta=asyncio.run(semantic.recall({},SimpleNamespace(),100,lexical,0,'auto'))
+    assert result==lexical
+    assert meta['method']=='lexical'
+
+
+def test_local_model_unavailable_falls_back(monkeypatch):
+    monkeypatch.setenv('CREW_MEMORY_EMBED_MODEL','fixture-embed')
+    class Conn:
+        def close(self):pass
+    monkeypatch.setattr(semantic,'candidates',lambda *a:[{'key':'budget','text':'note'}])
+    async def fail(*args):raise ValueError('bad embedding response')
+    monkeypatch.setattr(semantic,'embeddings',fail)
+    lexical=[{'id':1}]
+    result,meta=asyncio.run(semantic.recall({'db':Conn,'OLLAMA':'http://localhost:11434'},SimpleNamespace(project_id='personal',content='query'),100,lexical,0,'auto'))
+    assert result==lexical
+    assert meta['method']=='lexical'
+
+
+def test_revision_change_discards_semantic_snapshot(monkeypatch):
+    monkeypatch.setenv('CREW_MEMORY_EMBED_MODEL','fixture-embed')
+    class Conn:
+        def close(self):pass
+    monkeypatch.setattr(semantic,'candidates',lambda *a:[{'key':'budget','text':'note'}])
+    monkeypatch.setattr(memory_store,'epoch',lambda *a:2)
+    async def vectors(*args):return [[1,0],[1,0]]
+    monkeypatch.setattr(semantic,'embeddings',vectors)
+    result,meta=asyncio.run(semantic.recall({'db':Conn,'OLLAMA':'http://localhost:11434'},SimpleNamespace(project_id='personal',content='query'),100,[{'id':1}],1,'auto'))
+    assert result==[]
+    assert meta['method']=='lexical'
