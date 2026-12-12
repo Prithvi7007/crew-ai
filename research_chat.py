@@ -3,6 +3,7 @@ import json
 import os
 
 import plugin_registry
+import github_tools
 import workspace_store
 import model_backend
 
@@ -34,6 +35,7 @@ def tool_schemas(req, plan):
         result += plugin_registry.tools(plan['plugins'])
     if getattr(req, 'web_search', False) and 'web' in plan['enabled']:
         result.append(SEARCH_TOOL)
+    if plan.get('github_repos'):result.append(github_tools.TOOL)
     return result
 
 
@@ -43,7 +45,7 @@ def tool_schema_bytes(req, plan):
 
 
 def context_reserve(req, plan):
-    if not (getattr(req, 'file_ids', None) or getattr(req, 'web_search', False) or getattr(req, 'python', False)):
+    if not (getattr(req, 'file_ids', None) or getattr(req, 'web_search', False) or getattr(req, 'python', False) or plan.get('github_repos')):
         return 0
     return RESEARCH_HEADER_RESERVE + MIN_RESEARCH_BUDGET + tool_schema_bytes(req, plan)
 

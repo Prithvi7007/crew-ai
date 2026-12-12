@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 import plugin_registry
+import github_tools
 import tool_routing
 import workspace_store as store
 
@@ -55,6 +56,11 @@ def freeze(c, req):
         raise HTTPException(403,'Files are disabled in this project')
     if req.python and 'python' not in enabled and not custom:
         raise HTTPException(403,'No Python tool is enabled in this project')
+    github_repos=[]
+    if getattr(req,'github',False) and routing['mode']!='off':
+        if 'github' not in enabled:raise HTTPException(403,'GitHub is disabled in this project')
+        if not github_tools.configured(project['id']):raise HTTPException(503,'GitHub is not configured for this project')
+        github_repos=github_tools.allowed(project['id'])
     import research_store
     # Validate aggregate input/extracted memory policy before freezing or materializing file bytes.
     metadata=[];extracted=0;input_bytes=0
@@ -73,7 +79,7 @@ def freeze(c, req):
         files.append({'id':identifier,'name':row['name'],'size':row['size'],
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing}
+            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'github_repos':github_repos}
 
 
 def install(app,gateway):

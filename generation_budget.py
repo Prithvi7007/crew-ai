@@ -19,7 +19,7 @@ def allocate(req, plan, *, history_bytes, model_limit=None, configured_cap=None)
     ceiling = min(ceiling, model_limit if verified else 4096)
     if ceiling < 2048:
         raise ValueError('The reported model context is below the supported minimum')
-    is_tool_task = bool(req.python or req.web_search or req.file_ids)
+    is_tool_task = bool(req.python or req.web_search or req.file_ids or plan.get('github_repos'))
     query = req.content
     target = 8192 if LONG.search(query) else 4096 if is_tool_task else 1024 if SHORT.search(query) or len(query.encode()) < 120 else 2048
     if req.think:

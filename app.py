@@ -189,6 +189,7 @@ class Chat(BaseModel):
     file_ids: list[str] = Field(default_factory=list)
     web_search: bool = False
     python: bool = False
+    github: bool = False
     tool_mode: Literal['auto','manual','off'] = 'manual'
     generation_mode: Literal['auto','manual'] = 'manual'
     execution_engine: Literal['graph','legacy'] = 'legacy'
@@ -241,7 +242,7 @@ async def validate_chat(req):
 async def chat_response(req, plan=None):
     if plan is None:
         plan = await validate_chat(req)
-        if req.execution_engine == 'graph' or req.tool_mode == 'auto' or req.generation_mode == 'auto':
+        if req.execution_engine == 'graph' or req.tool_mode == 'auto' or req.generation_mode == 'auto' or plan.get('github_repos'):
             return graph_chat_response(req,plan)
     req = tool_routing.effective(req, plan)
     req._plan = plan
