@@ -15,6 +15,8 @@ def client(tmp_path,monkeypatch):
     def provider(request):
         if request.url.path=='/api/tags':return httpx.Response(200,json={'models':[{'name':'fixture'}]})
         body=json.loads(request.content);calls.append(body);results=[m for m in body['messages'] if m['role']=='tool']
+        if control['mode']=='timeout':raise httpx.ReadTimeout('PRIVATE transport detail')
+        if control['mode']=='reject':return httpx.Response(400,json={'error':'PRIVATE server response'})
         if control['mode']=='repair' and not results:call={'function':{'name':'run_python','arguments':{'code':''}}}
         elif control['mode']=='search' and not results:call={'function':{'name':'search_web','arguments':{'query':'official weekly attendance definition'}}}
         elif not results or (control['mode']=='repair' and len(results)==1):call={'function':{'name':'run_python','arguments':{'code':'print(42)'}}}
@@ -90,3 +92,20 @@ def test_forgetting_memory_prevents_using_an_old_checkpoint(client):
     c.post('/api/memory',json={'key':'fact','text':'New corrected fact'})
     r=c.post('/api/runs/paused/resume');assert r.status_code==409 and 'memory changed' in r.text.lower()
     assert ran==['print(42)']
+
+
+def test_model_timeout_persists_specific_failure_without_dispatching_tools(client):
+    c,calls,ran,_,control=client;control['mode']='timeout'
+    run=wait(c,submit(c,python=True),state='interrupted')
+    assert 'ReadTimeout' in run['error'] and 'PRIVATE' not in run['error']
+    failures=[e for e in run['events'] if e['type']=='model_failure']
+    assert len(failures)==1 and failures[0]['kind']=='ReadTimeout'
+    assert failures[0]['recoverable'] and len(calls)==1 and not ran
+    assert any(e['type']=='model_progress' for e in run['events'])
+
+
+def test_nonretryable_http_status_is_not_disguised_as_connection_failure(client):
+    c,calls,ran,_,control=client;control['mode']='reject'
+    run=wait(c,submit(c,python=True),state='failed')
+    assert 'HTTP 400' in run['error'] and 'PRIVATE' not in run['error']
+    assert not run['resumable'] and len(calls)==1 and not ran
