@@ -14,6 +14,7 @@ from langsmith.run_helpers import tracing_context
 import httpx
 
 import agent_ledger
+import artifact_contract
 import memory_context
 import memory_store
 import model_backend
@@ -39,6 +40,7 @@ class State(TypedDict,total=False):
     first:float|None
     memory_revision:int
     done_reason:str|None
+    artifact_repairs:int
 
 
 def config(run_id):return {'configurable':{'thread_id':run_id},'recursion_limit':1000}
@@ -66,6 +68,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     req=tool_routing.effective(req,plan)
     req._plan=plan;schemas=tools(req,plan);custom={plugin_registry.tool_name(p):p for p in plan['plugins']} if req.python else {}
     capacity=(req.context-req.output_tokens)*3
+    expected=plan.get('routing',{}).get('expected_artifacts',[])
+    if not req.python or 'python' not in plan['enabled']:expected=[]
 
     async def prepare(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Preparing context and memory'})
@@ -77,20 +81,25 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if extra:previous=[{'role':'system','content':extra}]+previous
         with closing(gateway['db']()) as c:evidence,_,messages=await research_chat.prepare(req,c,previous)
         evidence['memory']=metadata;evidence['context']=allocation
+        if expected:
+            messages[-1]['content']+='\n\n[Execution requirement: use the authorized run_python tool to create '+', '.join(expected)+' in /work/output. A real verified download is required, not instructions.]'
+            evidence['document_request']={'expected':expected}
         writer({'type':'context','allocation':allocation})
         if evidence['sources'] or evidence['warnings']:writer({'type':'sources','evidence':copy.deepcopy(evidence)})
         return {'messages':messages,'evidence':evidence,'allocation':allocation,'generation':0,'answer':'','calls':0,
                 'totals':{'eval_count':0,'eval_duration':0,'load_duration':0,'prompt_eval_count':0},
-                'started':time.time(),'first':None,'memory_revision':metadata['revision']}
+                'started':time.time(),'first':None,'memory_revision':metadata['revision'],'artifact_repairs':0}
 
     async def model(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Generating response'})
-        if request_size(state['messages'],schemas)>capacity:raise HTTPException(413,'Input, memory and tool results exceed context. Increase context or select less input.')
+        if request_size(state['messages'],schemas)>capacity:
+            if expected:return {'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
+            raise HTTPException(413,'Input, memory and tool results exceed context. Increase context or select less input.')
         final=None;first=state['first']
         async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=schemas):
             if item['type']=='delta':
                 if first is None:first=time.time()-state['started']
-                writer(item)
+                if not expected:writer(item)
             else:final=item
         if final is None:raise ValueError('No model completion')
         messages=copy.deepcopy(state['messages'])
@@ -98,7 +107,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if final['tool_calls']:message['tool_calls']=final['tool_calls']
         messages.append(message)
         return {'messages':messages,'pending':final['tool_calls'],'generation':state['generation']+1,
-                'answer':state['answer']+final['text'],'first':first,'done_reason':final['done_reason'],
+                'answer':state['answer']+final['text'] if not expected else '','first':first,'done_reason':final['done_reason'],
                 'totals':{k:state['totals'][k]+final['metrics'].get(k,0) for k in state['totals']}}
 
     async def execute_tools(state):
@@ -107,7 +116,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         answer=state['answer']+('\n\n' if state['answer'] else '')
         for index,call in enumerate(state['pending']):
             count+=1
-            if count>research_chat.MAX_CALLS:raise HTTPException(422,'Configured tool-call budget reached. Continue in another turn.')
+            if count>research_chat.MAX_CALLS:
+                if expected:break
+                raise HTTPException(422,'Configured tool-call budget reached. Continue in another turn.')
             function=call.get('function') or {};name=function.get('name');args=function.get('arguments') or {}
             if isinstance(args,str):args=json.loads(args)
             if not isinstance(args,dict):raise ValueError('Invalid tool arguments')
@@ -157,7 +168,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 if persistent:
                     with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
             if receipt['kind']=='python':
-                result=receipt['result'];evidence['python'].append(result);writer({'type':'tool_result','result':result})
+                result=receipt['result']
+                if expected:result=await artifact_contract.inspect_result(result,expected)
+                evidence['python'].append(result);writer({'type':'tool_result','result':result})
                 summary={**result,'artifacts':[{k:v for k,v in x.items() if k!='data'} for x in result['artifacts']]}
             else:
                 last=max([int(s['label'][1:]) for s in evidence['sources'] if s['label'].startswith('W')]+[0])
@@ -166,12 +179,32 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 evidence['sources']+=added;evidence['warnings']+=receipt['warnings'];summary={'sources':added,'warnings':receipt['warnings']}
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})
             messages.append({'role':'tool','tool_name':name,'content':json.dumps(summary,ensure_ascii=False)})
-            if request_size(messages,schemas)>capacity:raise HTTPException(413,'Tool results exceed context. Increase context or select less input.')
+            if request_size(messages,schemas)>capacity:
+                if expected:break
+                raise HTTPException(413,'Tool results exceed context. Increase context or select less input.')
         return {'messages':messages,'evidence':evidence,'calls':count,'answer':answer,'pending':[]}
+
+    async def artifact_gate(state):
+        writer=get_stream_writer();evidence=state['evidence'];messages=copy.deepcopy(state['messages'])
+        absent=artifact_contract.missing(expected,evidence)
+        repairs=state.get('artifact_repairs',0)
+        if not absent or repairs>=artifact_contract.MAX_REPAIRS or state['calls']>=research_chat.MAX_CALLS:
+            return {'answer':artifact_contract.final_text(expected,evidence),'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
+        # Complete outstanding tool-call protocol before another model call. If the
+        # previous batch was interrupted by resource bounds, finish truthfully instead.
+        if request_size(messages,schemas)>capacity or (messages and messages[-1].get('tool_calls')):
+            return {'answer':artifact_contract.final_text(expected,evidence),'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
+        correction={'role':'user','content':'[Execution controller: no verified output for '+', '.join(absent)+'. Retry using run_python; write actual files to /work/output. Check prior errors and use installed document libraries. Do not merely describe instructions.]'}
+        messages.append(correction)
+        if request_size(messages,schemas)>capacity:
+            return {'answer':artifact_contract.final_text(expected,evidence),'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
+        writer({'type':'workflow','step':'Repairing missing or invalid document output'})
+        return {'messages':messages,'artifact_repairs':repairs+1,'answer':'','pending':[]}
 
     async def finalize(state):
         writer=get_stream_writer();answer=state['answer']
         if not answer.strip():raise ValueError('No visible answer')
+        if expected:writer({'type':'delta','content':answer})
         if persistent:
             with closing(gateway['db']()) as c:
                 committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(run_id,)).fetchone()
@@ -210,8 +243,11 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
 
     graph=StateGraph(State);graph.add_node('prepare',prepare);graph.add_node('model',model);graph.add_node('tools',execute_tools);graph.add_node('finalize',finalize)
     graph.add_edge(START,'prepare');graph.add_edge('prepare','model')
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'finalize')
-    graph.add_edge('tools','model');graph.add_edge('finalize',END)
+    graph.add_node('artifact_gate',artifact_gate)
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'finalize')
+    graph.add_conditional_edges('tools',lambda s:'artifact_gate' if expected else 'model')
+    graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
+    graph.add_edge('finalize',END)
     return graph.compile(checkpointer=saver if persistent else None,name='crew-analysis-v1' if persistent else 'crew-chat-v1')
 
 
