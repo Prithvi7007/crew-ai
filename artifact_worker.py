@@ -11,7 +11,9 @@ from xml.etree import ElementTree
 
 resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
 resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
-MAX_BYTES = 1024 * 1024
+MAX_BYTES = int(sys.argv[2]) if len(sys.argv)>2 else 1048576
+if not 1048576 <= MAX_BYTES <= 8388608:
+    raise ValueError('Invalid artifact validation policy')
 MAX_EXPANDED = 16 * 1024 * 1024
 ROOTS = {
     'docx': ('word/document.xml', '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document'),

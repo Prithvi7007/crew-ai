@@ -60,9 +60,9 @@
   });
   function countBadge(id, count) { $(id).textContent = String(count); $(id).hidden = count === 0; }
   function refreshTools() {
-    countBadge('active-tools-count', ['web-search', 'allow-python', 'background-run'].filter(id => $(id).checked).length);
+    countBadge('active-tools-count', ['web-search', 'allow-python', 'github-read', 'background-run'].filter(id => $(id).checked).length);
   }
-  for (const id of ['web-search', 'allow-python', 'background-run']) $(id).addEventListener('change', refreshTools);
+  for (const id of ['web-search', 'allow-python', 'github-read', 'background-run']) $(id).addEventListener('change', refreshTools);
   function connection(connected, description = '') {
     $('health-panel').classList.toggle('is-connected', connected);
     $('health-label').textContent = /No models/i.test(description) ? 'No models' : /Connecting/i.test(description) ? 'Connecting…' : connected ? 'Connected' : 'Offline';

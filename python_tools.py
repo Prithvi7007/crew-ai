@@ -1,5 +1,6 @@
 """Gateway client for the restricted local runner; no local execution fallback."""
 import base64
+from artifact_policy import artifact_limit
 import hashlib
 import os
 import httpx
@@ -7,7 +8,7 @@ import httpx
 SOCKET = os.getenv('CREW_PYTHON_SOCKET', '')
 TOOL = {'type': 'function', 'function': {'name': 'run_python',
         'description': 'Run Python offline. Selected files are in /work/input under the provided names. '
-                       'Use pandas/numpy/matplotlib. Save downloadable results in /work/output (create it first). '
+                       'The v0.8 image supports numpy, pandas, matplotlib, reportlab, pypdf, python-docx, openpyxl, XlsxWriter, python-pptx, Pillow, scipy, scikit-learn, statsmodels, plotly and seaborn. Save downloadable results in /work/output (create it first). '
                        'Print numerical results. Network and package installation are unavailable.',
         'parameters': {'type': 'object', 'properties': {'code': {'type': 'string'}}, 'required': ['code']}}}
 
@@ -42,10 +43,14 @@ async def run(code, files):
         # Treat returned output as data; only normalized fields reach UI/persistence.
         if not isinstance(data.get('stdout'), str) or not isinstance(data.get('stderr'), str) or not isinstance(data.get('artifacts'), list):
             raise ValueError('Invalid Python result')
-        artifacts = []
+        artifacts = []; used=0; limit=artifact_limit()
+        if len(data['artifacts'])>12:raise ValueError('Too many Python artifacts')
         for item in data['artifacts']:
+            if not isinstance(item.get('data'),str) or len(item['data'])>((limit+2)//3)*4:
+                raise ValueError('Python artifact exceeds policy')
             raw = base64.b64decode(item['data'], validate=True)
-            if len(raw) != item['size'] or len(raw) > 1024 * 1024:
+            used += len(raw)
+            if len(raw) != item['size'] or used > limit:
                 raise ValueError('Invalid Python artifact')
             artifacts.append({'name': str(item['name'])[:200], 'size': len(raw), 'data': item['data'], 'sha256':hashlib.sha256(raw).hexdigest()})
         return {'code': code, 'stdout': data['stdout'][:65536], 'stderr': data['stderr'][:65536],

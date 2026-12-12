@@ -1,5 +1,6 @@
 """Separate narrow Unix-socket service. Never grant the chat gateway Docker access."""
 import asyncio
+from artifact_policy import artifact_limit
 import base64
 import json
 import os
@@ -12,7 +13,9 @@ from fastapi import FastAPI, HTTPException, Request
 IMAGE = os.getenv('CREW_PYTHON_IMAGE', 'crew-ai-python:0.5.0')
 TIMEOUT = int(os.getenv('CREW_PYTHON_SECONDS', 60))
 MAX_INPUT = int(os.getenv('CREW_PYTHON_INPUT_BYTES', 32 * 1024 * 1024))
-MAX_RESPONSE = 2 * 1024 * 1024
+MAX_ARTIFACT = artifact_limit()
+# Base64, bounded stdout/stderr JSON escaping, metadata.
+MAX_RESPONSE = ((MAX_ARTIFACT + 2) // 3) * 4 + 1024 * 1024
 slot = asyncio.Lock()
 cleanup_failed = False
 
@@ -60,6 +63,7 @@ def docker_command(name):
             '--ulimit', 'nofile=256:256', '--log-driver', 'none', '--init',
             '--tmpfs', '/work:rw,nosuid,nodev,size=67108864,mode=1777',
             '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16777216,mode=1777',
+            '--env', 'CREW_ARTIFACT_MAX_BYTES='+str(MAX_ARTIFACT),
             '-i', IMAGE]
 
 
@@ -172,7 +176,7 @@ async def health():
         ready = False
     return {'ready': ready, 'seconds': TIMEOUT, 'network': False, 'memory_bytes': 512 * 1024 * 1024,
             'cpus': 1, 'processes': 64, 'work_bytes': 64 * 1024 * 1024,
-            'stdout_bytes': 65536, 'stderr_bytes': 65536, 'artifact_bytes': 1024 * 1024,
+            'stdout_bytes': 65536, 'stderr_bytes': 65536, 'artifact_bytes': MAX_ARTIFACT,
             'input_bytes': MAX_INPUT}
 
 

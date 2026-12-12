@@ -1,5 +1,6 @@
 """Bounded output verification for explicit document-generation requests."""
 import asyncio
+from artifact_policy import artifact_limit
 import base64
 import binascii
 import hashlib
@@ -13,7 +14,7 @@ FORMATS = {
     'xlsx': re.compile(r'\b(?:xlsx|excel|spreadsheet)\b', re.I),
     'pptx': re.compile(r'\b(?:pptx|powerpoint)\b', re.I),
 }
-MAX_BYTES = 1024 * 1024  # Same as the existing runner policy.
+MAX_BYTES = artifact_limit()
 MAX_REPAIRS = 2
 
 
@@ -24,7 +25,7 @@ def formats(text):
 async def validate_bytes(kind, raw):
     """Parse in a separate bounded fixed-code process, never execute document content."""
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, '-I', str(Path(__file__).with_name('artifact_worker.py')), kind,
+        sys.executable, '-I', str(Path(__file__).with_name('artifact_worker.py')), kind, str(MAX_BYTES),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL)
     try:

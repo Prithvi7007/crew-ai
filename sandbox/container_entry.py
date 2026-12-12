@@ -8,6 +8,10 @@ import stat
 import subprocess
 import sys
 
+ARTIFACT_MAX = int(os.getenv('CREW_ARTIFACT_MAX_BYTES','1048576'))
+if not 1048576 <= ARTIFACT_MAX <= 8388608:
+    raise ValueError('Invalid artifact policy')
+
 root = Path('/work')
 request = json.load(sys.stdin)
 inputs = root / 'input'
@@ -20,7 +24,7 @@ os.environ.update({'MPLBACKEND': 'Agg', 'MPLCONFIGDIR': '/work/.mpl', 'HOME': '/
 
 
 def limits():
-    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (ARTIFACT_MAX, ARTIFACT_MAX))
 
 
 with (root / '.stdout').open('wb') as out, (root / '.stderr').open('wb') as err:
@@ -44,10 +48,10 @@ if output.is_dir() and not output.is_symlink():
                 info = os.fstat(f.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     continue
-                if used + info.st_size > 1024 * 1024:
+                if used + info.st_size > ARTIFACT_MAX:
                     result['truncated'] = True
                     continue
-                data = f.read(1024 * 1024 + 1)
+                data = f.read(ARTIFACT_MAX + 1)
             if len(data) != info.st_size:
                 continue
             used += len(data)
