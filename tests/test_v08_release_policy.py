@@ -22,7 +22,7 @@ def test_capped_generation_continues_only_in_auto(research_client,monkeypatch,mo
     calls=[]
     async def metadata(model):return {'model_context_limit':8192}
     monkeypatch.setattr(a.app.state.developer_tasks,'model_info',metadata)
-    async def stream(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None):
+    async def stream(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None,on_progress=None):
         if format_schema:
             yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
             return

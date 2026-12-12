@@ -65,7 +65,7 @@ def test_no_grant_no_tools_and_graph_receipt(research_client,configured,monkeypa
     received=[]
     async def request(endpoint,params,token):
         return {'type':'file','encoding':'base64','sha':'b'*40,'content':base64.b64encode(b'fixture repository read').decode()}
-    async def model(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None):
+    async def model(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None,on_progress=None):
         if format_schema:
             yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
         elif any(m['role']=='tool' for m in messages):
