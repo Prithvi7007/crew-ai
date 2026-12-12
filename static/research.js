@@ -170,7 +170,7 @@
   }
   function renderContext(parent,allocation){
     parent.querySelector('.context-result')?.remove();
-    const details=node('details',undefined,'metrics context-result');details.append(node('summary',`Context usage${allocation.omitted_messages ? ' · '+allocation.omitted_messages+' messages omitted' : ''}`),node('p',`Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`));parent.append(details);
+    const details=node('details',undefined,'metrics context-result');details.append(node('summary',`Context usage${allocation.omitted_messages ? ' · '+allocation.omitted_messages+' messages omitted' : ''}`),node('p',`Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`));if(allocation.generation){const g=allocation.generation;details.append(node('p',`Auto allocation: ${g.context.toLocaleString()} context tokens · up to ${g.output_tokens.toLocaleString()} output tokens per model call · summary history`));if(!g.metadata_verified)details.append(node('p','Model metadata unavailable; conservative context fallback used.','tool-warning'));}parent.append(details);
   }
   function renderMemory(parent,memory) {
     parent.querySelector('.memory-result')?.remove();
