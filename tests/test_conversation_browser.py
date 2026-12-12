@@ -21,6 +21,7 @@ def ready(page, base):
     from playwright.sync_api import expect
     page.goto(base)
     expect(page.locator('#send')).to_be_enabled()
+    if page.viewport_size['width'] <= 800:page.locator('#sidebar-toggle').click()
 
 
 def title_input(dialog):
@@ -185,7 +186,7 @@ def test_mobile_dialog_keyboard_and_generation_guard(browser_page, width):
     page.locator('#send').click()
     expect(action(page, 'Rename')).to_be_disabled()
     expect(action(page, 'Delete')).to_be_disabled()
-    page.get_by_role('button', name='Stop', exact=True).click()
+    page.get_by_role('button', name='Stop generation', exact=True).click()
     expect(action(page, 'Rename')).to_be_enabled()
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
 
@@ -311,6 +312,7 @@ def test_committed_mutation_reports_refresh_failure_and_can_retry(browser_page, 
     if not retry.count():
         retry = page.get_by_role('button', name='Retry connection', exact=True)
     with page.expect_response(lambda response: urlparse(response.url).path == '/api/conversations' and response.status == 200):
+        if not retry.is_visible():page.locator('#health-toggle').click()
         retry.click()
     expect(page.locator('#history button')).to_have_count(1 if mutation == 'rename' else 0)
     expect(page.locator('#prompt')).to_have_value('Keep this draft after recovery')

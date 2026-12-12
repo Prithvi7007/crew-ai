@@ -93,7 +93,7 @@ async def home():
 
 @app.get('/assets/{name}', dependencies=[Depends(auth)])
 async def asset(name: str):
-    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js'}:
+    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js', 'ui-shell.js', 'disclosure.js', 'icons.svg'}:
         raise HTTPException(404)
     return FileResponse(ROOT / 'static' / name)
 

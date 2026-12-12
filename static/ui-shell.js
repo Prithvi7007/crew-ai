@@ -1,0 +1,82 @@
+/* Presentation-only shell: native mobile navigation, disclosures and small status badges. */
+(() => {
+  const $ = id => document.getElementById(id);
+  const layout = document.querySelector('.layout');
+  const sidebar = $('sidebar'), dialog = $('navigation-dialog'), toggle = $('sidebar-toggle');
+  const mobile = matchMedia('(max-width: 800px)');
+  let collapsed = false;
+  try { collapsed = localStorage.getItem('crew.sidebarCollapsed') === 'true'; } catch {}
+  function closeNavigation() { if (dialog.open) dialog.close(); }
+  function reconcile() {
+    if (mobile.matches) {
+      $('navigation-slot').append(sidebar);
+      layout.classList.remove('nav-collapsed');
+      toggle.setAttribute('aria-controls', 'navigation-dialog');
+      toggle.setAttribute('aria-expanded', String(dialog.open));
+    } else {
+      closeNavigation();
+      layout.prepend(sidebar);
+      layout.classList.toggle('nav-collapsed', collapsed);
+      toggle.setAttribute('aria-controls', 'sidebar');
+      toggle.setAttribute('aria-expanded', String(!collapsed));
+    }
+  }
+  toggle.onclick = () => {
+    if (mobile.matches) {
+      if (dialog.open) closeNavigation();
+      else { dialog.showModal(); toggle.setAttribute('aria-expanded', 'true'); }
+    } else {
+      collapsed = !collapsed;
+      try { localStorage.setItem('crew.sidebarCollapsed', String(collapsed)); } catch {}
+      reconcile();
+    }
+  };
+  $('sidebar-close').onclick = closeNavigation;
+  dialog.addEventListener('close', () => { if (mobile.matches) toggle.setAttribute('aria-expanded', 'false'); });
+  dialog.addEventListener('keydown', event => {
+    if(event.key!=='Tab' || !dialog.open)return;
+    const items=[...dialog.querySelectorAll('button,input,select,a[href],[tabindex]')]
+      .filter(el=>!el.disabled && el.tabIndex>=0 && el.getClientRects().length);
+    const first=items[0],last=items.at(-1);
+    if(!first)return;
+    if(event.shiftKey && document.activeElement===first){event.preventDefault();last.focus();}
+    else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first.focus();}
+  });
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeNavigation();
+  });
+  sidebar.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (mobile.matches && button && !button.disabled && (button.closest('#history') ||
+        ['new', 'project-new', 'project-settings', 'plugins-open', 'runs-open'].includes(button.id))) closeNavigation();
+  }, true);
+  $('project-select').addEventListener('change', () => { if (mobile.matches) closeNavigation(); });
+  mobile.addEventListener('change', reconcile);
+  $('files-open').onclick = () => $('files-dialog').showModal();
+  for(const id of ['project-dialog','plugin-dialog','runs-dialog','compare-dialog'])$(id).addEventListener('close',()=>{
+    if(mobile.matches && !dialog.open && document.activeElement===document.body)toggle.focus();
+  });
+  function countBadge(id, count) { $(id).textContent = String(count); $(id).hidden = count === 0; }
+  function refreshTools() {
+    countBadge('active-tools-count', ['web-search', 'allow-python', 'background-run'].filter(id => $(id).checked).length);
+  }
+  for (const id of ['web-search', 'allow-python', 'background-run']) $(id).addEventListener('change', refreshTools);
+  function connection(connected, description = '') {
+    $('health-panel').classList.toggle('is-connected', connected);
+    $('health-label').textContent = /No models/i.test(description) ? 'No models' : /Connecting/i.test(description) ? 'Connecting…' : connected ? 'Connected' : 'Offline';
+    $('health-toggle').setAttribute('aria-label','Connection details: '+$('health-label').textContent);
+  }
+  globalThis.CrewShell = {
+    closeNavigation, refreshTools, connection,
+    projectChanged(project) { $('workspace-name').textContent = project.name; refreshTools(); },
+    filesChanged(count, busy) { countBadge('selected-files-count', count); $('files-open').disabled = busy; }
+  };
+  globalThis.bindDisclosureMenus(document);
+  reconcile(); refreshTools();
+  try { countBadge('selected-files-count',globalThis.CrewResearch?.snapshot().file_ids.length || 0); } catch {}
+  connection($('dot').classList.contains('online'),$('connection').textContent);
+  const project = globalThis.CrewWorkspace?.project;
+  if (project?.name) globalThis.CrewShell.projectChanged(project);
+})();

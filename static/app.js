@@ -293,6 +293,7 @@ function populateModels(models) {
 }
 function connectionControls() {
   $('send').disabled = !connected || busy || globalThis.CrewWorkspace?.ready === false;
+  globalThis.CrewShell?.connection(connected,$('connection').textContent);
   $('retry').disabled = busy;
   if (connected) $('dot').classList.add('online');
   else $('dot').classList.remove('online');
@@ -495,10 +496,12 @@ $('form').onsubmit = async event => {
           if (!selectedTitle) selectedTitle = Array.from(content).slice(0, 65).join('');
           updateToolbar();
           const m = item.metrics;
-          const label = document.createElement('div');
+          const label = document.createElement('details');
           label.className = 'metrics';
-          label.textContent = `${m.tps ?? '—'} tokens/s · first token ${m.ttft_s}s · total ${m.wall_s}s · load ${m.load_s}s${m.done_reason === 'length' ? ' · output limit reached' : ''}`;
-          output.element.append(label);
+          const summary = document.createElement('summary');summary.textContent='Response details';label.append(summary);
+          const info=document.createElement('p');
+          info.textContent = `${m.tps ?? '—'} tokens/s · first token ${m.ttft_s}s · total ${m.wall_s}s · load ${m.load_s}s${m.done_reason === 'length' ? ' · output limit reached' : ''}`;
+          label.append(info);output.element.append(label);
           status('Saved to history');
         }
       }

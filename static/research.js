@@ -29,6 +29,9 @@
     byId('file-tools').setAttribute('aria-busy', String(pending));
     for (const el of byId('file-list').querySelectorAll('input,button')) el.disabled = pending || busy;
     byId('file-summary').textContent = `Files · ${selected.size} selected`;
+    if(!capabilities.search || !enabled('web'))byId('web-search').checked=false;
+    if(!capabilities.python || !(enabled('python') || globalThis.CrewWorkspace?.project.settings.plugins.some(p=>p.includes('@'))))byId('allow-python').checked=false;
+    globalThis.CrewShell?.filesChanged(selected.size,busy);globalThis.CrewShell?.refreshTools();
   }
   function renderFiles() {
     byId('file-list').replaceChildren();
@@ -78,6 +81,7 @@
     event.target.value = ''; pending = false; updateUpload(false); controls();
   };
   byId('files-refresh').onclick = () => refresh();
+  byId('tools-retry').onclick = () => refresh();
   async function refresh(restore) {
     if (busy) return;
     const own=++refreshSeq;
@@ -91,8 +95,14 @@
       byId('research-notice').textContent = `PDF, text, Markdown, CSV and code · ${Math.floor(capabilities.upload_bytes / 1048576)} MB per file. ` +
         (capabilities.search ? 'Web sends your message to search engines. ' : 'Web search is not connected. ') +
         (capabilities.python ? `Python runs offline in a disposable container (${capabilities.runner?.seconds ?? 'server-defined'} seconds/run, ${capabilities.python_calls} calls/turn).` : 'Python runner is not ready.');
+      byId('tools-error').hidden=true;
       renderFiles(); feedback('');
-    } catch (error) { if(own===refreshSeq)feedback(error.message + ' Use Refresh tools to retry.'); }
+    } catch (error) { if(own===refreshSeq){
+      const message=error.message + ' Refresh tools to retry.';
+      feedback(message);byId('research-notice').textContent=message;
+      byId('tools-error-message').textContent='Could not refresh files and tools: '+error.message;
+      byId('tools-error').hidden=false;
+    } }
     finally { if(own===refreshSeq){pending = false; controls();} }
   }
   function safeWeb(value) {
@@ -132,7 +142,8 @@
       result.exit_code === 0 ? 'Completed' : result.exit_code === null ? 'Unavailable' : `Exit ${result.exit_code}`;
     details.append(node('summary', (result.plugin?.key || 'Python') + ' · ' + state));
     if(result.plugin)details.append(node('p', 'Plugin SHA-256: '+result.plugin.digest));
-    const code = node('pre'); code.append(node('code', result.code)); details.append(code);
+    const inspection=node('details',undefined,'execution-code');inspection.append(node('summary','View Python code'));
+    const code = node('pre'); code.append(node('code', result.code)); inspection.append(code);details.append(inspection);
     if (!running) {
       details.append(node('b', 'Standard output'), node('pre', result.stdout || '(empty)'));
       if (result.stderr) details.append(node('b', 'Standard error'), node('pre', result.stderr));
@@ -155,7 +166,7 @@
   }
   function renderContext(parent,allocation){
     parent.querySelector('.context-result')?.remove();
-    parent.append(node('p', `Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`, 'metrics context-result'));
+    const details=node('details',undefined,'metrics context-result');details.append(node('summary',`Context usage${allocation.omitted_messages ? ' · '+allocation.omitted_messages+' messages omitted' : ''}`),node('p',`Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`));parent.append(details);
   }
   globalThis.CrewResearch = {
     snapshot() {

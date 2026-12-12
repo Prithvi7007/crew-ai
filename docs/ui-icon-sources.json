@@ -1,0 +1,42 @@
+{
+  "panel-left": {
+    "sha": "60642c396f98cf4ed79689d86b1dc0377e190aa5",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/panel-left.svg"
+  },
+  "plus": {
+    "sha": "41f92bb93eb6626368d71c9884127bbcf7d3ccdf",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/plus.svg"
+  },
+  "paperclip": {
+    "sha": "74bf51832569c9605e29107d50f192986770a367",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/paperclip.svg"
+  },
+  "sliders-horizontal": {
+    "sha": "819f80c1f0cc7fade2088fb776030e348657a486",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/sliders-horizontal.svg"
+  },
+  "puzzle": {
+    "sha": "bc7ea8e9e5002655bb2c8a2684e9c30c8cd26bc5",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/puzzle.svg"
+  },
+  "list": {
+    "sha": "0d88fb189cde6db143ee290aa12c255d7344f13c",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/list.svg"
+  },
+  "arrow-up": {
+    "sha": "50a81cb370d77bccdab4e91c1aeff36b763cdfbf",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/arrow-up.svg"
+  },
+  "x": {
+    "sha": "e31794349d3eecea1b3ae8e974b68bb8f4becda7",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/x.svg"
+  },
+  "square": {
+    "sha": "7862733557b3a069a22721196e0bd6c5c92b9339",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/square.svg"
+  },
+  "settings-2": {
+    "sha": "0a9d29d77781e7d2f7f6db6a8fe4371ae6ff4f84",
+    "url": "https://github.com/lucide-icons/lucide/blob/main/icons/settings-2.svg"
+  }
+}
