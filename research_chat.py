@@ -4,6 +4,7 @@ import os
 
 import plugin_registry
 import github_tools
+import native_pdf
 import workspace_store
 import model_backend
 
@@ -32,6 +33,7 @@ def tool_schemas(req, plan):
     if getattr(req, 'python', False):
         if 'python' in plan['enabled']:
             result.append(python_tools.TOOL)
+            if native_pdf.enabled(req,plan):result.append(native_pdf.TOOL)
         result += plugin_registry.tools(plan['plugins'])
     if getattr(req, 'web_search', False) and 'web' in plan['enabled']:
         result.append(SEARCH_TOOL)
