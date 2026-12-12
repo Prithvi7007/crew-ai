@@ -42,6 +42,8 @@ class State(TypedDict,total=False):
     memory_revision:int
     done_reason:str|None
     artifact_repairs:int
+    continuations:int
+    continue_generation:bool
 
 
 def config(run_id):return {'configurable':{'thread_id':run_id},'recursion_limit':1000}
@@ -91,7 +93,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if evidence['sources'] or evidence['warnings']:writer({'type':'sources','evidence':copy.deepcopy(evidence)})
         return {'messages':messages,'evidence':evidence,'allocation':allocation,'generation':0,'answer':'','calls':0,
                 'totals':{'eval_count':0,'eval_duration':0,'load_duration':0,'prompt_eval_count':0},
-                'started':time.time(),'first':None,'memory_revision':metadata['revision'],'artifact_repairs':0}
+                'started':time.time(),'first':None,'memory_revision':metadata['revision'],'artifact_repairs':0,'continuations':0}
 
     async def model(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Generating response'})
@@ -234,6 +236,17 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         writer({'type':'workflow','step':'Repairing missing or invalid document output'})
         return {'messages':messages,'artifact_repairs':repairs+1,'answer':'','pending':[]}
 
+    async def continuation_gate(state):
+        if state.get('done_reason')!='length':return {'continue_generation':False}
+        writer=get_stream_writer();messages=copy.deepcopy(state['messages']);count=state.get('continuations',0)
+        prompt={'role':'user','content':'Continue exactly where your previous answer ended. Do not repeat prior text. Complete the remaining response.'}
+        if plan.get('generation',{}).get('mode')=='auto' and count<2 and request_size(messages+[prompt],schemas)<=capacity:
+            writer({'type':'workflow','step':'Continuing response after output limit'})
+            return {'messages':messages+[prompt],'continuations':count+1,'continue_generation':True}
+        notice='\n\n[Response reached the available output or context limit.]'
+        writer({'type':'delta','content':notice})
+        return {'answer':state['answer']+notice,'continue_generation':False}
+
     async def finalize(state):
         writer=get_stream_writer();answer=state['answer']
         if not answer.strip():raise ValueError('No visible answer')
@@ -276,7 +289,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     graph=StateGraph(State);graph.add_node('prepare',prepare);graph.add_node('model',model);graph.add_node('tools',execute_tools);graph.add_node('finalize',finalize)
     graph.add_edge(START,'prepare');graph.add_edge('prepare','model')
     graph.add_node('artifact_gate',artifact_gate)
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'finalize')
+    graph.add_node('continuation_gate',continuation_gate)
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'continuation_gate')
+    graph.add_conditional_edges('continuation_gate',lambda s:'model' if s.get('continue_generation') else 'finalize')
     graph.add_conditional_edges('tools',lambda s:'artifact_gate' if expected else 'model')
     graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
     graph.add_edge('finalize',END)
