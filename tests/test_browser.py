@@ -145,7 +145,7 @@ def test_chat_streams_persists_and_shows_build(browser_page):
     from playwright.sync_api import expect
     page, base = browser_page
     page.goto(base)
-    expect(page.locator('#build')).to_have_text('v0.7.0 · browser-test')
+    expect(page.locator('#build')).to_have_text('v0.8.0 · browser-test')
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#model')).to_have_value('small-test-model')
     page.get_by_role('textbox', name='Message', exact=True).fill('Browser connection test')
