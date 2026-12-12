@@ -98,8 +98,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         final=None;first=state['first']
         async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=schemas):
             if item['type']=='delta':
-                if first is None:first=time.time()-state['started']
-                if not expected:writer(item)
+                if not expected:
+                    if first is None:first=time.time()-state['started']
+                    writer(item)
             else:final=item
         if final is None:raise ValueError('No model completion')
         messages=copy.deepcopy(state['messages'])
@@ -188,23 +189,26 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         writer=get_stream_writer();evidence=state['evidence'];messages=copy.deepcopy(state['messages'])
         absent=artifact_contract.missing(expected,evidence)
         repairs=state.get('artifact_repairs',0)
+        def finish():
+            answer=artifact_contract.final_text(expected,evidence)
+            writer({'type':'delta','content':answer})
+            return {'answer':answer,'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS,'first':time.time()-state['started']}
         if not absent or repairs>=artifact_contract.MAX_REPAIRS or state['calls']>=research_chat.MAX_CALLS:
-            return {'answer':artifact_contract.final_text(expected,evidence),'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
+            return finish()
         # Complete outstanding tool-call protocol before another model call. If the
         # previous batch was interrupted by resource bounds, finish truthfully instead.
         if request_size(messages,schemas)>capacity or (messages and messages[-1].get('tool_calls')):
-            return {'answer':artifact_contract.final_text(expected,evidence),'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
+            return finish()
         correction={'role':'user','content':'[Execution controller: no verified output for '+', '.join(absent)+'. Retry using run_python; write actual files to /work/output. Check prior errors and use installed document libraries. Do not merely describe instructions.]'}
         messages.append(correction)
         if request_size(messages,schemas)>capacity:
-            return {'answer':artifact_contract.final_text(expected,evidence),'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
+            return finish()
         writer({'type':'workflow','step':'Repairing missing or invalid document output'})
         return {'messages':messages,'artifact_repairs':repairs+1,'answer':'','pending':[]}
 
     async def finalize(state):
         writer=get_stream_writer();answer=state['answer']
         if not answer.strip():raise ValueError('No visible answer')
-        if expected:writer({'type':'delta','content':answer})
         if persistent:
             with closing(gateway['db']()) as c:
                 committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(run_id,)).fetchone()
