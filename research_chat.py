@@ -17,6 +17,37 @@ from web_research import SearchUnavailable, search
 SEARCH_URL = os.getenv('CREW_SEARCH_URL', '')
 MAX_CALLS = int(os.getenv('CREW_PYTHON_CALLS', 3))
 
+# Shared schema accounting for foreground research and the background agent.
+# Search refinement is exposed by the graph, so reserve its schema conservatively
+# in both paths. Explicit tool permissions remain unchanged.
+SEARCH_TOOL = {'type':'function','function':{'name':'search_web','description':'Refine an enabled web search. Results are search excerpts, not full pages.',
+    'parameters':{'type':'object','properties':{'query':{'type':'string'}},'required':['query'],'additionalProperties':False}}}
+RESEARCH_HEADER_RESERVE = 1600
+MIN_RESEARCH_BUDGET = 200
+
+
+def tool_schemas(req, plan):
+    result = []
+    if getattr(req, 'python', False):
+        if 'python' in plan['enabled']:
+            result.append(python_tools.TOOL)
+        result += plugin_registry.tools(plan['plugins'])
+    if getattr(req, 'web_search', False) and 'web' in plan['enabled']:
+        result.append(SEARCH_TOOL)
+    return result
+
+
+def tool_schema_bytes(req, plan):
+    schemas = tool_schemas(req, plan)
+    return len(json.dumps(schemas, ensure_ascii=False).encode()) if schemas else 0
+
+
+def context_reserve(req, plan):
+    if not (getattr(req, 'file_ids', None) or getattr(req, 'web_search', False) or getattr(req, 'python', False)):
+        return 0
+    return RESEARCH_HEADER_RESERVE + MIN_RESEARCH_BUDGET + tool_schema_bytes(req, plan)
+
+
 
 def context_message(sources, warnings, inputs, python):
     return {'role': 'system', 'content':
@@ -35,12 +66,11 @@ async def prepare(req, connection, previous):
     for fid in req.file_ids: workspace_store.owns(connection,'file',fid,getattr(req,'project_id',None))
     chunks, inputs = research_store.selected(connection, req.file_ids, include_data=req.python)
     instructions = plan['instructions']
-    tool_schemas=([python_tools.TOOL] if req.python and 'python' in plan['enabled'] else []) + (plugin_registry.tools(plan['plugins']) if req.python else [])
-    capacity = (req.context - getattr(req,'output_tokens',0)) * 3 - (len(json.dumps(tool_schemas,ensure_ascii=False).encode()) if req.python else 0)
+    capacity = (req.context - getattr(req,'output_tokens',0)) * 3 - tool_schema_bytes(req, plan)
     sources, warnings = [], []
     overhead = sum(len(m['content'].encode()) for m in previous) + len(req.content.encode()) + len(instructions.encode())
-    budget = capacity - overhead - 1600
-    if budget < 200 and (req.file_ids or req.web_search or req.python):
+    budget = capacity - overhead - RESEARCH_HEADER_RESERVE
+    if budget < MIN_RESEARCH_BUDGET and (req.file_ids or req.web_search or req.python):
         raise HTTPException(413, 'Not enough context for research tools. Increase context or start a new chat.')
     web = []
     if req.web_search:
