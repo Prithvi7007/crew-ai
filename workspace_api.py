@@ -18,7 +18,8 @@ class Settings(BaseModel):
     context: int = Field(default=4096,ge=2048,le=125000,strict=True)
     output_tokens: int = Field(default=1024,ge=1,strict=True)
     think: bool = False
-    context_mode: Literal['strict','recent'] = 'strict'
+    context_mode: Literal['strict','recent','summary'] = 'strict'
+    memory_mode: Literal['auto','explicit','off'] = 'auto'
     file_ids: list[str] = Field(default_factory=list)
     plugins: list[str] = Field(default_factory=lambda:['files','web','python'])
 
@@ -64,7 +65,7 @@ def freeze(c, req):
         files.append({'id':identifier,'name':row['name'],'size':row['size'],
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'files':files}
+            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode']}
 
 
 def install(app,gateway):
@@ -95,6 +96,9 @@ def install(app,gateway):
                     plugin_registry.resolve(c,settings['plugins'])
                 except ValueError as error:raise HTTPException(422,str(error)) from None
                 for fid in settings['file_ids']:store.owns(c,'file',fid,identifier)
+            if settings.get('memory_mode')!=current['settings'].get('memory_mode'):
+                c.execute('INSERT OR IGNORE INTO memory_versions(project_id) VALUES (?)',(identifier,))
+                c.execute('UPDATE memory_versions SET revision=revision+1 WHERE project_id=?',(identifier,))
             c.execute('UPDATE projects SET name=?,instructions=?,settings=?,updated=? WHERE id=?',
                       (name,current['instructions'] if req.instructions is None else req.instructions,json.dumps(settings),time.time(),identifier))
             return store.project(c,identifier)
@@ -107,9 +111,11 @@ def install(app,gateway):
             active=c.execute("SELECT 1 FROM analysis_runs WHERE project_id=? AND state IN ('queued','running')",(identifier,)).fetchone()
             foreground=any(store.key(x.get('project_id'))==identifier for x in gateway['chat_requests'].values())
             if active or foreground:raise HTTPException(409,'Cancel this project’s queued/running work before deleting it')
+            run_ids=[r[0] for r in c.execute('SELECT id FROM analysis_runs WHERE project_id=?',(identifier,))]
             c.execute('DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM project_conversations WHERE project_id=?)',(identifier,))
             c.execute('DELETE FROM research_files WHERE id IN (SELECT file_id FROM project_files WHERE project_id=?)',(identifier,))
             c.execute('DELETE FROM projects WHERE id=?',(identifier,))
+        await gateway['app'].state.analysis_runs.purge(run_ids)
         from fastapi.responses import Response
         return Response(status_code=204)
 

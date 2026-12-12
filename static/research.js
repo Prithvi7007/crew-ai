@@ -168,6 +168,21 @@
     parent.querySelector('.context-result')?.remove();
     const details=node('details',undefined,'metrics context-result');details.append(node('summary',`Context usage${allocation.omitted_messages ? ' · '+allocation.omitted_messages+' messages omitted' : ''}`),node('p',`Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`));parent.append(details);
   }
+  function renderMemory(parent,memory) {
+    parent.querySelector('.memory-result')?.remove();
+    if(!memory || (!(memory.used||[]).length && !(memory.saved||[]).length && !memory.summary && !(memory.warnings||[]).length && !Object.keys(memory.capture_metrics||{}).length && !Object.keys(memory.summary_metrics||{}).length))return;
+    const details=node('details',undefined,'memory-result');
+    details.append(node('summary',`Memory · ${(memory.used||[]).length} used · ${(memory.saved||[]).length} saved`));
+    for(const [label,items] of [['Recalled project facts',memory.used||[]],['Saved from your message',memory.saved||[]]]) {
+      if(!items.length)continue;details.append(node('b',label));const list=node('ul');
+      for(const item of items)list.append(node('li',item.key+': '+item.text));details.append(list);
+    }
+    if(memory.summary)details.append(node('p','Earlier conversation summary (model-generated'+(memory.summary.truncated?', shortened':'')+'): '+memory.summary.summary),node('small',`Source messages ${memory.summary.from_message_id}–${memory.summary.through_message_id}`));
+    for(const warning of memory.warnings||[])details.append(node('p',warning,'tool-warning'));
+    if(Object.keys(memory.summary_metrics||{}).length || Object.keys(memory.capture_metrics||{}).length)details.append(node('small',`Memory tokens: summary ${memory.summary_metrics?.prompt_eval_count||0} in / ${memory.summary_metrics?.eval_count||0} out · capture ${memory.capture_metrics?.prompt_eval_count||0} in / ${memory.capture_metrics?.eval_count||0} out`));
+    if(memory.capture_s || memory.maintenance_s)details.append(node('small',`Memory maintenance: ${((memory.capture_s||0)+(memory.maintenance_s||0)).toFixed(2)}s`));
+    parent.append(details);
+  }
   globalThis.CrewResearch = {
     snapshot() {
       if (pending) throw Error('Wait for file upload or extraction to finish.');
@@ -179,10 +194,12 @@
     reset() { ++refreshSeq; pending=false;selected.clear();byId('web-search').checked=false;byId('allow-python').checked=false;renderFiles(); },
     render(parent, evidence) {
       if(evidence.context)renderContext(parent,evidence.context);
+      renderMemory(parent,evidence.memory);
       renderSources(parent, evidence);
       for (const result of evidence.python || []) renderPython(parent, result);
     },
     event(parent, item) {
+      if (item.type === 'memory')renderMemory(parent,item.memory);
       if (item.type === 'context')renderContext(parent,item.allocation);
       if (item.type === 'sources') renderSources(parent, item.evidence);
       if (item.type === 'tool_start') renderPython(parent, {code: item.code,plugin:item.plugin}, true);

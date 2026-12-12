@@ -52,6 +52,11 @@ def running_app(tmp_path, ollama_control):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if body.get('format'):
+                schema=body['format'];properties=schema.get('properties',{})
+                result={'summary':'Earlier synthetic conversation summary.'} if 'summary' in properties else {'memories':ollama_control.get('memory_candidates',[])}
+                data=(json.dumps({'message':{'content':json.dumps(result)},'done':True,'eval_count':3})+'\n').encode()
+                self.send_response(200);self.send_header('Content-Type','application/x-ndjson');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data);return
             ollama_control['calls'].append(body)
             hold = ollama_control['hold']
             chunks = ollama_control.get('chunks', ['Hello from ', 'the simulated local model 👋'])
@@ -83,10 +88,11 @@ def running_app(tmp_path, ollama_control):
     env = {**os.environ, 'CREW_AI_PASSWORD': 'browser-test-password-only',
            'CREW_AI_USER': 'crew', 'CREW_AI_DB': str(tmp_path / 'chat.db'),
            'CREW_AI_REVISION': 'browser-test', 'CREW_AI_ORIGIN': '',
-           'OLLAMA_URL': f'http://127.0.0.1:{upstream.server_port}'}
+           'OLLAMA_URL': f'http://127.0.0.1:{upstream.server_port}', 'CREW_MEMORY_DEFAULT_MODE':'explicit'}
     log = (tmp_path / 'server.log').open('w+')
     process = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', str(port)], cwd=ROOT, env=env, stdout=log, stderr=log)
     base = f'http://127.0.0.1:{port}'
+    ollama_control['gateway']={'process':process,'env':env,'port':port,'log':log}
     try:
         for _ in range(100):
             if process.poll() is not None:
@@ -105,6 +111,7 @@ def running_app(tmp_path, ollama_control):
         yield base
     finally:
         ollama_control['release'].set()
+        process=ollama_control['gateway']['process']
         process.terminate()
         try:
             process.wait(timeout=5)
@@ -138,7 +145,7 @@ def test_chat_streams_persists_and_shows_build(browser_page):
     from playwright.sync_api import expect
     page, base = browser_page
     page.goto(base)
-    expect(page.locator('#build')).to_have_text('v0.6.1 · browser-test')
+    expect(page.locator('#build')).to_have_text('v0.7.0 · browser-test')
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#model')).to_have_value('small-test-model')
     page.get_by_role('textbox', name='Message', exact=True).fill('Browser connection test')

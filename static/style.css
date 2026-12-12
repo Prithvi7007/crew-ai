@@ -286,3 +286,5 @@ input[type=file]::file-selector-button {font:inherit;border:1px solid #46554c;bo
 @media(max-width:720px){.markdown h1{font-size:23px}.markdown h2{font-size:20px}.markdown td,.markdown th{padding:7px 9px}.md-code-toolbar button{min-height:44px}}
 
 #tools-error{color:var(--muted);font-size:13px;margin-bottom:10px;overflow-wrap:anywhere}#tools-error button{margin-left:6px;padding:5px 9px}
+
+.memory-card{padding:16px 0;border-bottom:1px solid var(--border)}.memory-card h3{font-size:14px;margin:0 0 10px}.memory-card textarea{width:100%;min-height:90px}.memory-card small{display:block;overflow-wrap:anywhere;margin:8px 0}.memory-card button{margin:6px 8px 0 0}#memory-form{border-top:1px solid var(--border);margin-top:20px;padding-top:14px}#memory-form h3{font-size:15px}.memory-result{margin-top:14px;font-size:12px;color:var(--muted)}.memory-result summary{color:var(--accent);cursor:pointer;min-height:28px}.memory-result p,.memory-result li{overflow-wrap:anywhere}.memory-result small{display:block}

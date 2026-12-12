@@ -12,7 +12,7 @@
   const send = (method,body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const error = (id,e) => { $(id).textContent=e.message; };
   function controls() {
-    for (const id of ['project-select','project-new','project-settings','plugins-open','runs-open','background-run','output-tokens']) $(id).disabled=busy || uploading || mutating || !ready;
+    for (const id of ['project-select','project-new','project-settings','plugins-open','runs-open','memory-open','background-run','output-tokens']) $(id).disabled=busy || uploading || mutating || !ready;
     ui.connectionControls();
   }
   function mutation(value){
@@ -52,7 +52,8 @@
   function editProject(create) {
     creating=create;$('project-heading').textContent=create?'Create project':'Project settings';
     $('project-name').value=create?'':project.name;$('project-instructions').value=create?'':project.instructions;
-    $('context-mode').value=create?'strict':project.settings.context_mode;$('project-error').textContent='';
+    $('context-mode').value=create?'strict':project.settings.context_mode;
+    $('project-memory-mode').value=create?'auto':(project.settings.memory_mode||'auto');$('project-error').textContent='';
     $('project-remove').hidden=create || project.id==='personal';$('project-dialog').showModal();$('project-name').focus();
   }
   $('project-new').onclick=()=>editProject(true);$('project-settings').onclick=()=>editProject(false);
@@ -66,7 +67,7 @@
       delete current.project_id;
       next=await json('/api/projects/'+encodeURIComponent(next.id),send('PATCH',{
         name:$('project-name').value.trim(),instructions:$('project-instructions').value,
-        settings:{...current,context_mode:$('context-mode').value}}));
+        settings:{...current,context_mode:$('context-mode').value,memory_mode:$('project-memory-mode').value}}));
       await listProjects();$('project-dialog').close();
       if (creating) await switchProject(next.id);else {project=next;renderProjects();globalThis.CrewShell?.projectChanged(project);ui.status('Project settings saved for future runs');}
     } catch(e) { error('project-error',e); }
@@ -77,7 +78,7 @@
     try { await ui.api('/api/projects/'+encodeURIComponent(project.id),{method:'DELETE'});$('project-dialog').close();await listProjects();await switchProject('personal'); }
     catch(e) {error('project-error',e);}
   };
-  document.querySelectorAll('[data-close]').forEach(b=>{b.onclick=()=>{if(mutating || $('project-form').dataset.pending==='true')return;$(b.dataset.close).close();};});
+  document.querySelectorAll('[data-close]').forEach(b=>{b.onclick=()=>{if(mutating || $('project-form').dataset.pending==='true' || memoryBusy)return;$(b.dataset.close).close();};});
   $('plugin-dialog').addEventListener('cancel',e=>{if(mutating)e.preventDefault();});
   $('project-dialog').addEventListener('cancel',e=>{if($('project-form').dataset.pending==='true')e.preventDefault();});
   async function renderPlugins() {
@@ -125,6 +126,46 @@
     try {const manifest=JSON.parse(await file.text());await json('/api/plugins',send('POST',manifest));await renderPlugins();$('plugin-error').textContent='Installed. Inspect the code and enable this version for your project.';}
     catch(e2){error('plugin-error',e2);}finally{e.target.value='';mutation(false);}
   };
+  let memoryBusy=false,memorySeq=0,memoryNext=null;
+  async function loadMemory(append=false) {
+    const own=++memorySeq,pid=project.id;
+    $('memory-error').textContent='Loading memories…';$('memory-more').disabled=true;
+    const query='/api/memory?q='+encodeURIComponent($('memory-search').value.trim())+(append && memoryNext ? '&after='+memoryNext : '');
+    try {
+      const result=await json(url(query,pid));
+      if(own!==memorySeq || pid!==project.id || !$('memory-dialog').open)return;
+      if(!append)$('memory-list').replaceChildren();
+      for(const item of result.items) {
+        const card=node('section');card.className='memory-card';card.append(node('h3',item.key));
+        const text=node('textarea');text.value=item.text;text.rows=3;text.maxLength=4000;text.setAttribute('aria-label','Memory '+item.key);
+        const kind=node('select');kind.setAttribute('aria-label','Memory type '+item.key);
+        for(const value of ['fact','preference','decision','constraint']){const option=node('option',value==='preference'?'Preference · apply across responses':value+' · recall when relevant');option.value=value;kind.append(option);}kind.value=item.kind||'fact';
+        const provenance=node('small',item.origin==='automatic' ? `From chat ${item.source_conversation_id} · message ${item.source_message_id}` : 'Saved or corrected by you');
+        const save=node('button','Save correction');save.type='button';save.onclick=()=>changeMemory(()=>json(url('/api/memory/'+item.id,pid),send('PATCH',{version:item.version,text:text.value,kind:kind.value})),pid);
+        const forget=node('button','Forget');forget.type='button';forget.setAttribute('aria-label','Forget '+item.key);
+        forget.onclick=()=>{if(confirm('Forget this saved memory for future responses? Past chats and run evidence remain.'))changeMemory(()=>ui.api(url('/api/memory/'+item.id+'?version='+item.version,pid),{method:'DELETE'}),pid);};
+        card.append(kind,text,provenance);
+        if(item.origin==='automatic' && item.source_conversation_id){const source=node('button','Open source chat');source.type='button';source.onclick=()=>{if(memoryBusy || pid!==project.id)return;$('memory-dialog').close();ui.openChat(item.source_conversation_id);};card.append(source);}
+        card.append(save,forget);$('memory-list').append(card);
+      }
+      memoryNext=result.next;$('memory-more').hidden=memoryNext===null;
+      $('memory-error').textContent=(!$('memory-list').children.length?'No saved memories in this workspace.':'');
+    } catch(e){if(own===memorySeq && pid===project.id)$('memory-error').textContent=e.message;}
+    finally{if(own===memorySeq)$('memory-more').disabled=false;}
+  }
+  async function changeMemory(action,pid=project.id) {
+    if(memoryBusy)return;memoryBusy=true;
+    $('memory-dialog').querySelectorAll('button,input,textarea,select').forEach(el=>{el.disabled=true;});
+    try{await action();if(pid===project.id){$('memory-key').value='';$('memory-text').value='';await loadMemory();}}
+    catch(e){if(pid===project.id)$('memory-error').textContent=e.message;}
+    finally{memoryBusy=false;$('memory-dialog').querySelectorAll('button,input,textarea,select').forEach(el=>{el.disabled=false;});}
+  }
+  $('memory-open').onclick=()=>{$('memory-search').value='';$('memory-dialog').showModal();loadMemory();};
+  $('memory-search').oninput=()=>loadMemory();$('memory-more').onclick=()=>loadMemory(true);
+  $('memory-dialog').addEventListener('cancel',event=>{if(memoryBusy)event.preventDefault();});
+  $('memory-dialog').addEventListener('close',()=>{++memorySeq;});
+  $('memory-form').onsubmit=e=>{e.preventDefault();const pid=project.id;changeMemory(()=>json(url('/api/memory',pid),send('POST',{key:$('memory-key').value,text:$('memory-text').value,kind:$('memory-kind').value})),pid);};
+  $('memory-clear').onclick=()=>{const pid=project.id;if(confirm('Forget all saved memories in this workspace? Past chats and run evidence remain.'))changeMemory(()=>ui.api(url('/api/memory',pid),{method:'DELETE'}),pid);};
   async function openRun(id) {
     const own=epoch;selectedRun=id;runVersion='';$('runs-dialog').close();
     try {const run=await json(url('/api/runs/'+encodeURIComponent(id)));if(own!==epoch || selectedRun!==id)return;ui.showRun(run);runVersion=String(run.updated);}
@@ -144,6 +185,7 @@
           cancel.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/cancel'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);cancel.disabled=false;}
         };row.append(cancel);
       } else {
+        if(run.resumable){const resume=node('button','Resume saved steps');resume.type='button';resume.onclick=async()=>{resume.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/resume'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);resume.disabled=false;}};row.append(resume);}
         const retry=node('button','Retry with current instructions and plugins');retry.type='button';retry.onclick=async()=>{
           retry.disabled=true;const own=epoch,targetProject=project.id;
           try {
