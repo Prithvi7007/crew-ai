@@ -101,7 +101,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if expected:return {'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS}
             raise HTTPException(413,'Input, memory and tool results exceed context. Increase context or select less input.')
         final=None;first=state['first']
-        async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=schemas):
+        def progress(info):writer({'type':'model_progress',**info})
+        async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=schemas,on_progress=progress):
             if item['type']=='delta':
                 if not expected:
                     if first is None:first=time.time()-state['started']
