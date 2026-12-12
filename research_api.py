@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import Response
 
 import python_tools
+import github_tools
 import research_chat
 import research_store
 import workspace_store
@@ -16,15 +17,17 @@ def install(app, gateway):
     dependencies = [Depends(gateway['auth'])]
 
     @app.get('/api/capabilities', dependencies=dependencies)
-    async def capabilities():
+    async def capabilities(project_id: str | None = None):
         import os
+        with closing(gateway['db']()) as c:project=workspace_store.project(c,project_id)
+        github_ready='github' in project['settings']['plugins'] and github_tools.configured(project['id'])
         runner = await python_tools.policy()
         return {'files': True, 'upload_bytes': research_store.MAX_UPLOAD,
                 'extract_bytes': research_store.MAX_TEXT,
                 'retrieval_bytes': research_store.MAX_RETRIEVAL,
                 'python_input_bytes': int(os.getenv('CREW_PYTHON_INPUT_BYTES', 32 * 1024 * 1024)),
                 'search': bool(research_chat.SEARCH_URL), 'python': runner.get('ready') is True,
-                'python_calls': research_chat.MAX_CALLS, 'runner': runner}
+                'python_calls': research_chat.MAX_CALLS, 'runner': runner, 'github':github_ready}
 
     @app.get('/api/files', dependencies=dependencies)
     async def files(project_id: str | None = None):
