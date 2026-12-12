@@ -109,6 +109,8 @@ async def assemble(gateway,req,plan,previous):
     selected,allocation=choose_history(selected,req.content,req.context,req.output_tokens,plan['instructions']+combined,req.context_mode,reserve_bytes=tool_reserve)
     allocation['omitted_messages']+=len(previous)-retained_count
     allocation['tool_reserve_bytes']=tool_reserve
+    if plan.get('generation'):
+        allocation['generation']=plan['generation']
     metadata={'mode':mode,'revision':revision,'used':[{'id':x['id'],'key':x['key'],'text':x['text']} for x in items],
               'summary':summary,'summary_metrics':summary.get('generation_metrics',{}) if summary and summary.get('generated_this_turn') else {},
               'summary_s':summary.get('generation_s',0) if summary and summary.get('generated_this_turn') else 0,'warnings':warnings,'maintenance_s':round(time.monotonic()-started,3)}
