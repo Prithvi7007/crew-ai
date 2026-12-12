@@ -20,20 +20,20 @@ def allocate(r, history=0, limit=65536, cap=16384):
                            configured_cap=cap)
 
 
-def test_short_chat_stays_small():
+def test_short_chat_uses_full_cap():
     g=allocate(req())
-    assert g['context']<=4096
-    assert g['output_tokens']==1024
+    assert g['context']==16384
+    assert g['output_tokens']==8192
     assert g['context_mode']=='summary'
 
 
 def test_tool_tasks_get_larger_budget():
     g=allocate(req('Create a PDF',python=True),history=6000)
-    assert g['context']>=8192
-    assert g['output_tokens']==4096
+    assert g['context']==16384
+    assert g['output_tokens']==8192
 
 
-def test_long_report_gets_automatic_output_budget():
+def test_long_report_gets_full_output_budget():
     g=allocate(req('Write a comprehensive research report'))
     assert g['output_tokens']==8192
     assert g['context']>g['output_tokens']
@@ -42,7 +42,7 @@ def test_long_report_gets_automatic_output_budget():
 def test_history_growth_and_verified_limits():
     small=allocate(req(),history=1000)
     big=allocate(req(),history=60000,limit=12288)
-    assert big['context']>=small['context']
+    assert small['context']==16384
     assert big['context']==12288
     assert big['output_tokens']<big['context']
     assert allocate(req(),history=60000,cap=8192)['context']==8192
@@ -60,6 +60,15 @@ def test_invalid_or_small_context_limit():
         allocate(req(),limit=1024)
     with pytest.raises(ValueError):
         allocate(req('x'*20000),limit=4096)
+
+
+@pytest.mark.parametrize('limit',[262144,1048576])
+def test_both_retained_models_use_maximum_context(limit):
+    for query in ('Hi','Create a PDF','Write a comprehensive report'):
+        g=allocate(req(query),limit=limit,cap=125000)
+        assert g['context']==125000
+        assert g['output_tokens']==16384
+        assert g['policy']=='full-capacity'
 
 
 class Chat(BaseModel):
