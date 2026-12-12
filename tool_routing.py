@@ -4,6 +4,7 @@ Routing only examines the user message (and one explicit continuation of a
 prior user message). Never route from tool output, recalled memory, or files.
 """
 import re
+from artifact_contract import formats
 
 ARTIFACT = re.compile(r'\b(?:pdf|docx|xlsx|pptx|spreadsheet|excel|powerpoint|word document|chart|plot|downloadable file)\b', re.I)
 ACTION = re.compile(r'\b(?:create|generate|make|build|export|convert|save|produce|give|send|download|render|write|prepare)\b', re.I)
@@ -21,13 +22,14 @@ def route(req, enabled, previous_user=''):
     python = bool(req.python)
     web = bool(req.web_search)
     auto_python = False
+    expected = []
     reasons = []
     if mode == 'off':
         return {'mode': mode, 'python': False, 'web_search': False,
                 'auto_python': False, 'reasons': ['Tools disabled for this message']}
+    text = req.content
+    target = previous_user if mode == 'auto' and FOLLOWUP.fullmatch(text) else text
     if mode == 'auto':
-        text = req.content
-        target = previous_user if FOLLOWUP.fullmatch(text) else text
         if not python and 'python' in enabled and not NO_PYTHON.search(text) and not NO_PYTHON.search(target):
             if not INSTRUCTIONAL.search(target) and not NO_ARTIFACT.search(target) and ((ARTIFACT.search(target) and ACTION.search(target)) or COMPUTE.search(target)):
                 python = auto_python = True
@@ -36,8 +38,10 @@ def route(req, enabled, previous_user=''):
         if not web and 'web' in enabled and WEB.search(text) and not NO_WEB.search(text):
             web = True
             reasons.append('Web selected from an explicit search request')
+    if python and 'python' in enabled and ACTION.search(target) and not INSTRUCTIONAL.search(target) and not NO_ARTIFACT.search(target) and not NO_PYTHON.search(text) and not NO_PYTHON.search(target):
+        expected = formats(target)
     return {'mode':mode, 'python':python, 'web_search':web,
-            'auto_python':auto_python, 'reasons':reasons}
+            'auto_python':auto_python, 'reasons':reasons, 'expected_artifacts':expected}
 
 
 def effective(req, plan):

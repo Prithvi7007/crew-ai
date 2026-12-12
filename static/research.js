@@ -143,7 +143,7 @@
     const details = node('details', undefined, 'python-result' + (running ? ' python-running' : ''));
     details.open = true;
     const state = running ? 'Running…' : result.timed_out ? 'Timed out' :
-      result.exit_code === 0 ? 'Completed' : result.exit_code === null ? 'Unavailable' : `Exit ${result.exit_code}`;
+      result.exit_code === 0 ? (result.document_validation ? (result.document_validation.accepted.length ? 'Document verified' : 'No verified document') : 'Completed') : result.exit_code === null ? 'Unavailable' : `Exit ${result.exit_code}`;
     details.append(node('summary', (result.plugin?.key || 'Python') + ' · ' + state));
     if(result.plugin)details.append(node('p', 'Plugin SHA-256: '+result.plugin.digest));
     const inspection=node('details',undefined,'execution-code');inspection.append(node('summary','View Python code'));
@@ -152,6 +152,7 @@
       details.append(node('b', 'Standard output'), node('pre', result.stdout || '(empty)'));
       if (result.stderr) details.append(node('b', 'Standard error'), node('pre', result.stderr));
       if (result.truncated) details.append(node('p', 'Output reached the runner resource limit.', 'tool-warning'));
+      if(result.document_validation){const v=result.document_validation;details.append(node('p',v.accepted.length?'Structurally verified: '+v.accepted.map(x=>x.toUpperCase()).join(', ')+'. Content accuracy and visual quality are not guaranteed.':'No requested document passed verification.',v.accepted.length?'source-note':'tool-warning'));if(v.rejected.length)details.append(node('p','Rejected files: '+v.rejected.join(', '),'tool-warning'));}
       for (const artifact of result.artifacts || []) {
         const button = node('button', `Download ${artifact.name} (${artifact.size} bytes)`); button.type = 'button';
         button.onclick = () => {
