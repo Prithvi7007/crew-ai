@@ -14,6 +14,7 @@ import research_chat
 import research_store
 import workspace_store
 import workspace_api
+import tool_routing
 import plugin_registry
 import memory_store
 import memory_api
@@ -185,6 +186,7 @@ class Chat(BaseModel):
     file_ids: list[str] = Field(default_factory=list)
     web_search: bool = False
     python: bool = False
+    tool_mode: Literal['auto','manual','off'] = 'manual'
 
 
 class ChatStream(StreamingResponse):
@@ -222,6 +224,7 @@ async def validate_chat(req):
 async def chat_response(req, plan=None):
     if plan is None:
         plan = await validate_chat(req)
+    req = tool_routing.effective(req, plan)
     req._plan = plan
     cid = req.conversation_id or str(uuid4())
 
