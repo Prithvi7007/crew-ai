@@ -16,6 +16,8 @@ import workspace_store
 import workspace_api
 import tool_routing
 import generation_budget
+import agent_workflow
+import agent_ledger
 import plugin_registry
 import memory_store
 import memory_api
@@ -189,6 +191,7 @@ class Chat(BaseModel):
     python: bool = False
     tool_mode: Literal['auto','manual','off'] = 'manual'
     generation_mode: Literal['auto','manual'] = 'manual'
+    execution_engine: Literal['graph','legacy'] = 'legacy'
 
 
 class ChatStream(StreamingResponse):
@@ -238,6 +241,8 @@ async def validate_chat(req):
 async def chat_response(req, plan=None):
     if plan is None:
         plan = await validate_chat(req)
+        if req.execution_engine == 'graph' or req.tool_mode == 'auto' or req.generation_mode == 'auto':
+            return graph_chat_response(req,plan)
     req = tool_routing.effective(req, plan)
     req._plan = plan
     cid = req.conversation_id or str(uuid4())
@@ -335,6 +340,67 @@ async def chat_response(req, plan=None):
         finally:
             release_slot()
     return ChatStream(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering':'no'})
+
+
+def graph_chat_response(req,plan):
+    """Browser-bound streaming graph; cancellation never creates a background run."""
+    req=tool_routing.effective(req,plan)
+    plan=dict(plan)
+    cid=req.conversation_id or str(uuid4())
+    plan['conversation_id']=cid
+    req._plan=plan
+
+    async def stream():
+        identifier=str(uuid4())
+        entry={'id':identifier,'kind':'chat','model':req.model,'state':'queued',
+               'created':time.time(),'task':asyncio.current_task(),'cancelled':False,
+               'owns_slot':False,'project_id':workspace_store.key(req.project_id)}
+        chat_requests[identifier]=entry
+        def event(kind,**payload):
+            return json.dumps({'type':kind,**payload},ensure_ascii=False)+'\n'
+        def release():
+            chat_requests.pop(identifier,None)
+            if entry['owns_slot']:
+                entry['owns_slot']=False
+                lock.release()
+        try:
+            yield event('queued',request_id=identifier)
+            await lock.acquire()
+            entry['owns_slot']=True;entry['state']='starting'
+            with closing(db()) as c:
+                workspace_store.project(c,req.project_id)
+                if req.conversation_id:workspace_store.owns(c,'conversation',cid,req.project_id)
+                try:plan['history'],plan['history_omitted']=workspace_store.history(c,cid,req,plan['instructions'])
+                except ValueError as error:raise HTTPException(413,str(error)) from None
+                plan['history_through']=c.execute('SELECT COALESCE(max(id),0) FROM messages WHERE conversation_id=?',(cid,)).fetchone()[0]
+            yield event('starting',request_id=identifier)
+            done=None
+            async with aclosing(agent_workflow.foreground_events(globals(),req,plan,identifier)) as generation:
+                async for item in generation:
+                    kind=item['type']
+                    if kind=='done':
+                        done=item
+                        continue
+                    entry['state']='running_python' if kind=='tool_start' else 'generating'
+                    yield json.dumps(item,ensure_ascii=False)+'\n'
+            if done is None:raise ValueError('Graph ended without a final result')
+            entry['state']='completed';release()
+            yield json.dumps(done,ensure_ascii=False)+'\n'
+        except asyncio.CancelledError:
+            if not entry['cancelled']:raise
+            release()
+            yield event('cancelled',message='Request cancelled. Check history if it completed at the same time.')
+        except HTTPException as error:
+            release()
+            yield event('error',message=error.detail)
+        except agent_ledger.UnknownToolOutcome as error:
+            release()
+            yield event('error',message=str(error))
+        except (httpx.HTTPError,ValueError,sqlite3.Error,KeyError,TypeError,RuntimeError):
+            release()
+            yield event('error',message='Generation failed or connection ended. Check history before retrying.')
+        finally:release()
+    return ChatStream(stream(),media_type='application/x-ndjson',headers={'X-Accel-Buffering':'no'})
 
 
 @app.post('/api/chat/{request_id}/cancel', dependencies=[Depends(auth)])
