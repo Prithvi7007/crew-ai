@@ -610,8 +610,22 @@ globalThis.CrewChatUI = {
       output.element.append(label);
       status('Saved to history');
     } else if(run.state==='queued')status('Waiting for inference slot…');
-    else if(run.state==='running')status(run.progress==='Generating response'?'Generating…':(run.progress || 'Waiting for inference slot…'));
-    else status(`${run.state} · ${run.error || 'Partial response retained in Runs.'}`);
+    else if(run.state==='running'){
+      const phase=run.progress==='Generating response'?'Generating…':(run.progress || 'Waiting for inference slot…');
+      const p=run.model_progress;
+      if(p && (p.elapsed_s>=15 || p.state==='retrying connection')){
+        const observed=p.chunks ? (p.silent_s>=15 ? 'no new output for '+p.silent_s+'s' : 'model output received') : 'no model output yet';
+        status(phase+' · '+p.state+' · '+p.elapsed_s+'s · '+observed);
+      } else status(phase);
+    }
+    else {
+      status(`${run.state} · ${run.error || 'Partial response retained in Runs.'}`);
+      if(run.state==='interrupted' && run.resumable){
+        const resume=document.createElement('button');resume.type='button';resume.textContent='Resume saved steps';
+        resume.onclick=()=>globalThis.CrewWorkspace?.resumeChat(run.id,resume);
+        output.element.append(resume);
+      }
+    }
     scroll();
   },
   showRun(run) {
