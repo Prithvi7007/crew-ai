@@ -106,3 +106,13 @@ def test_cached_summary_fits_a_smaller_current_budget_without_changing_stored_ca
     memory=next(x for x in out if x['type']=='memory')['memory']
     assert memory['summary']['truncated'] and memory['summary_metrics']=={}
     with closing(a.db()) as db:assert len(db.execute("SELECT summary FROM conversation_summaries WHERE conversation_id='cached'").fetchone()[0])>1000
+
+
+def test_noop_automatic_capture_still_reports_and_persists_its_usage(client):
+    c,_,mode=client;mode['quote']='A fact never stated by this user'
+    c.patch('/api/projects/personal',json={'settings':{'memory_mode':'auto'}})
+    out=events(c,content='What is a forecast?')
+    memory=next(x for x in out if x['type']=='memory')['memory']
+    assert memory['saved']==[] and memory['capture_metrics']['eval_count']==4
+    saved=c.get('/api/conversations/'+out[-1]['conversation_id']).json()['messages'][-1]
+    assert saved['evidence']['memory']['capture_metrics']['eval_count']==4

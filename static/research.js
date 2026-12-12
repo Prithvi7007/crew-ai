@@ -170,7 +170,7 @@
   }
   function renderMemory(parent,memory) {
     parent.querySelector('.memory-result')?.remove();
-    if(!memory || (!(memory.used||[]).length && !(memory.saved||[]).length && !memory.summary && !(memory.warnings||[]).length))return;
+    if(!memory || (!(memory.used||[]).length && !(memory.saved||[]).length && !memory.summary && !(memory.warnings||[]).length && !Object.keys(memory.capture_metrics||{}).length && !Object.keys(memory.summary_metrics||{}).length))return;
     const details=node('details',undefined,'memory-result');
     details.append(node('summary',`Memory · ${(memory.used||[]).length} used · ${(memory.saved||[]).length} saved`));
     for(const [label,items] of [['Recalled project facts',memory.used||[]],['Saved from your message',memory.saved||[]]]) {
@@ -179,7 +179,7 @@
     }
     if(memory.summary)details.append(node('p','Earlier conversation summary (model-generated'+(memory.summary.truncated?', shortened':'')+'): '+memory.summary.summary),node('small',`Source messages ${memory.summary.from_message_id}–${memory.summary.through_message_id}`));
     for(const warning of memory.warnings||[])details.append(node('p',warning,'tool-warning'));
-    if(memory.summary_metrics?.eval_count || memory.capture_metrics?.eval_count)details.append(node('small',`Memory tokens: summary ${memory.summary_metrics?.eval_count||0} · capture ${memory.capture_metrics?.eval_count||0}`));
+    if(Object.keys(memory.summary_metrics||{}).length || Object.keys(memory.capture_metrics||{}).length)details.append(node('small',`Memory tokens: summary ${memory.summary_metrics?.prompt_eval_count||0} in / ${memory.summary_metrics?.eval_count||0} out · capture ${memory.capture_metrics?.prompt_eval_count||0} in / ${memory.capture_metrics?.eval_count||0} out`));
     if(memory.capture_s || memory.maintenance_s)details.append(node('small',`Memory maintenance: ${((memory.capture_s||0)+(memory.maintenance_s||0)).toFixed(2)}s`));
     parent.append(details);
   }
