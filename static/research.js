@@ -23,9 +23,12 @@
     return r;
   }
   function controls() {
+    const mode = byId('tool-mode');
+    const off = mode?.value === 'off';
+    if (mode) mode.disabled = busy || pending;
     byId('file-picker').disabled = pending || busy || !enabled('files');
-    byId('web-search').disabled = busy || !capabilities.search || !enabled('web');
-    byId('allow-python').disabled = busy || !capabilities.python || !(enabled('python') || globalThis.CrewWorkspace?.project.settings.plugins.some(p=>p.includes('@')));
+    byId('web-search').disabled = off || busy || !capabilities.search || !enabled('web');
+    byId('allow-python').disabled = off || busy || !capabilities.python || !(enabled('python') || globalThis.CrewWorkspace?.project.settings.plugins.some(p=>p.includes('@')));
     byId('file-tools').setAttribute('aria-busy', String(pending));
     for (const el of byId('file-list').querySelectorAll('input,button')) el.disabled = pending || busy;
     byId('file-summary').textContent = `Files · ${selected.size} selected`;
@@ -33,6 +36,7 @@
     if(!capabilities.python || !(enabled('python') || globalThis.CrewWorkspace?.project.settings.plugins.some(p=>p.includes('@'))))byId('allow-python').checked=false;
     globalThis.CrewShell?.filesChanged(selected.size,busy);globalThis.CrewShell?.refreshTools();
   }
+  byId('tool-mode')?.addEventListener('change', controls);
   function renderFiles() {
     byId('file-list').replaceChildren();
     selected = new Set([...selected].filter(id => files.some(f => f.id === id)));
@@ -186,8 +190,9 @@
   globalThis.CrewResearch = {
     snapshot() {
       if (pending) throw Error('Wait for file upload or extraction to finish.');
-      return {file_ids: enabled('files') ? [...selected] : [], web_search: byId('web-search').checked && !!capabilities.search && enabled('web'),
-        python: byId('allow-python').checked && !byId('allow-python').disabled && !!capabilities.python};
+      const tool_mode = byId('tool-mode')?.value || 'manual';
+      return {tool_mode, file_ids: tool_mode !== 'off' && enabled('files') ? [...selected] : [], web_search: tool_mode !== 'off' && byId('web-search').checked && !!capabilities.search && enabled('web'),
+        python: tool_mode !== 'off' && byId('allow-python').checked && !byId('allow-python').disabled && !!capabilities.python};
     },
     refresh,
     setBusy(value) { busy = value; controls(); },

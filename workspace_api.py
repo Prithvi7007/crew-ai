@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 import plugin_registry
+import tool_routing
 import workspace_store as store
 
 
@@ -41,6 +42,13 @@ def freeze(c, req):
         store.owns(c,'conversation',req.conversation_id,req.project_id)
     enabled = project['settings']['plugins']
     custom = plugin_registry.resolve(c,enabled)
+    previous = ''
+    if req.conversation_id and getattr(req,'tool_mode','manual') == 'auto':
+        row = c.execute("SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 1",(req.conversation_id,)).fetchone()
+        previous = row[0] if row else ''
+    routing = tool_routing.route(req, enabled, previous)
+    req = tool_routing.effective(req, {'routing':routing})
+    if routing['auto_python'] or routing['mode']=='off':custom=[]
     if req.web_search and 'web' not in enabled:
         raise HTTPException(403,'Web search is disabled in this project')
     if req.file_ids and 'files' not in enabled:
@@ -65,7 +73,7 @@ def freeze(c, req):
         files.append({'id':identifier,'name':row['name'],'size':row['size'],
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode']}
+            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing}
 
 
 def install(app,gateway):

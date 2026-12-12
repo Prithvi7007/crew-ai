@@ -20,6 +20,7 @@ import model_backend
 import plugin_registry
 import python_tools
 import research_chat
+import tool_routing
 import research_store
 import workspace_store
 from web_research import SearchUnavailable
@@ -61,6 +62,7 @@ def request_size(messages,schemas):
 
 
 def build(gateway,req,plan,run_id,saver):
+    req=tool_routing.effective(req,plan)
     req._plan=plan;schemas=tools(req,plan);custom={plugin_registry.tool_name(p):p for p in plan['plugins']} if req.python else {}
     capacity=(req.context-req.output_tokens)*3
 

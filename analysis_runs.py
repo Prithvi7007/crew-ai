@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 import workspace_store as store
 import agent_ledger
 import agent_workflow
+import tool_routing
 import memory_store
 import aiosqlite
 import httpx
@@ -75,6 +76,7 @@ class Runs:
                 if prior['fingerprint']!=fingerprint:raise HTTPException(409,'This request key belongs to different run settings')
                 return self.public(self.row(c,prior['id'],req.project_id),True)
         plan=await self.b['validate_chat'](req)
+        req=tool_routing.effective(req,plan)
         identifier,now=str(uuid4()),time.time()
         plan['workflow_version']=agent_workflow.VERSION
         plan['conversation_id']=req.conversation_id or str(uuid4())
