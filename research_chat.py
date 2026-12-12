@@ -58,7 +58,7 @@ def context_message(sources, warnings, inputs, python):
         'Selected Python file paths: ' + json.dumps(['/work/input/' + x['name'] for x in inputs]) +
         '\nSource excerpts: ' + json.dumps(sources, ensure_ascii=False) +
         '\nTool notices: ' + json.dumps(warnings) +
-        ('\nUse run_python for calculations requested by the user; save files to /work/output.' if python else '')}
+        ('\nUse run_python for requested calculations and downloadable file creation when authorized. Save generated files to /work/output. Check the actual tool result and artifact list before claiming a file was created. An exit code of zero alone does not prove the requested file exists.' if python else '')}
 
 
 async def prepare(req, connection, previous):
