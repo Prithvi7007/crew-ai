@@ -287,6 +287,15 @@
     pendingChat={project:project.id,key:crypto.randomUUID(),chat:{...chat,...settings()}};
     saveChat();ui.setBusy(true);await pollChat();
   }
+  async function resumeChat(id,button){
+    if(pendingChat || busy)return;
+    const pid=project.id,own=epoch;button.disabled=true;ui.setBusy(true);
+    try{
+      await json(url('/api/runs/'+encodeURIComponent(id)+'/resume',pid),{method:'POST',signal:AbortSignal.timeout(15000)});
+      if(own!==epoch)return;
+      pendingChat={project:pid,key:id,id};saveChat();await pollChat();
+    }catch(e){if(own===epoch){ui.status(e.message+' · Check Runs before retrying.');ui.setBusy(false);button.disabled=false;}}
+  }
   function cancelChat(){
     if(!pendingChat)return;
     pendingChat.cancel=true;saveChat();ui.status('Cancellation requested…');pollChat();
@@ -316,7 +325,7 @@
   }
   function estimate(){const s=settings();if(s.generation_mode==='auto'){$('context-notice').textContent='Full capacity: the server uses up to 125,000 context tokens, subject to verified model support and operator limits, reserving up to 16,384 output tokens. Edit a token setting to switch to Manual.';return;}$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
   for(const id of ['context','output-tokens'])$(id).addEventListener('input',()=>{if($('generation-mode'))$('generation-mode').value='manual';estimate();});$('prompt').addEventListener('input',estimate);$('generation-mode')?.addEventListener('change',estimate);estimate();
-  globalThis.CrewWorkspace={url,settings,submit,submitChat,cancelChat,applyModel,background:()=>$('background-run').checked,
+  globalThis.CrewWorkspace={url,settings,submit,submitChat,cancelChat,resumeChat,applyModel,background:()=>$('background-run').checked,
     get ready(){return ready;},get project(){return project;},
     setBusy(value){busy=value;controls();},setUploading(value){uploading=value;controls();},
     detach(){selectedRun=null;runVersion='';}};
