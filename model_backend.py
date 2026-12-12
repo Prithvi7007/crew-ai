@@ -1,29 +1,119 @@
-"""Native asynchronous Ollama adapter. No hosted tracing or model substitution."""
+"""Native asynchronous Ollama adapter with bounded, observable inference."""
+import asyncio
+from contextlib import suppress
 import json
+import logging
+import os
+import time
+
 import httpx
 import model_policy
 
+LOG=logging.getLogger(__name__)
 
-async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None):
+
+def limits():
+    # No HTTP read cutoff. The application watchdog measures meaningful
+    # model events, not TCP keepalives or blank lines.
+    idle=int(os.getenv('CREW_MODEL_IDLE_SECONDS','1200'))
+    total=int(os.getenv('CREW_MODEL_TOTAL_SECONDS','3600'))
+    if not 30<=idle<=7200 or not idle<=total<=14400:
+        raise ValueError('Invalid model watchdog configuration')
+    return idle,total
+
+
+class ModelFailure(httpx.HTTPError):
+    def __init__(self,kind,stage,elapsed,*,status=None,recoverable=True):
+        self.kind=kind
+        self.stage=stage
+        self.elapsed=round(elapsed,1)
+        self.status=status
+        self.recoverable=recoverable
+        detail=f'{kind} during {stage} after {self.elapsed}s'
+        if status is not None:detail+=f' (HTTP {status})'
+        super().__init__(detail+'.')
+
+
+async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None,on_progress=None):
     payload={'model':req.model,'messages':messages,'stream':True,'think':req.think if think is None else think,
              'keep_alive':model_policy.keep_alive('5m'),'options':{'num_ctx':req.context,'num_predict':output_tokens or req.output_tokens}}
     if tools:payload['tools']=tools
     if format_schema is not None:payload['format']=format_schema
+    idle,total=limits()
+    started=time.monotonic()
+    stage='connecting';last=started;chunks=0;visible_chars=0;thinking_chars=0;tool_events=0
     text=[];calls=[];complete=False;data={}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(600,connect=8),trust_env=False) as client:
-        async with client.stream('POST',ollama+'/api/chat',json=payload) as response:
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                if not line:continue
-                data=json.loads(line)
-                if not isinstance(data,dict) or data.get('error'):raise ValueError('Ollama returned an error')
-                message=data.get('message') or {};delta=message.get('content','')
-                if not isinstance(delta,str) or not isinstance(message.get('tool_calls',[]),list):raise ValueError('Invalid model output')
-                if delta:text.append(delta);yield {'type':'delta','content':delta}
-                calls.extend(message.get('tool_calls') or [])
-                if data.get('done'):complete=True;break
-    if not complete:raise ValueError('Stream ended without completion')
-    if not text and not calls:raise ValueError('No visible output returned')
+    def notify(state):
+        if on_progress:
+            on_progress({'state':state,'elapsed_s':round(time.monotonic()-started),
+                         'silent_s':round(time.monotonic()-last),'chunks':chunks,
+                         'visible_chars':visible_chars,'thinking_chars':thinking_chars,
+                         'tool_events':tool_events,'idle_limit_s':idle})
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(15)
+            notify(stage)
+    monitor=asyncio.create_task(heartbeat()) if on_progress else None
+    try:
+        # Retry only a connect failure before an HTTP connection was established.
+        # Never replay a request after headers or any model output. Tool execution
+        # happens outside this adapter and remains protected by the durable ledger.
+        for attempt in range(2):
+            stage='connecting'
+            notify(stage)
+            try:
+                async with asyncio.timeout(max(0,total-(time.monotonic()-started))):
+                    async with asyncio.timeout(idle) as watchdog:
+                        async with httpx.AsyncClient(timeout=httpx.Timeout(None,connect=8,write=30,pool=8),trust_env=False) as client:
+                            async with client.stream('POST',ollama+'/api/chat',json=payload) as response:
+                                stage='response headers';response.raise_for_status()
+                                stage='awaiting model output'
+                                async for line in response.aiter_lines():
+                                    if not line:continue
+                                    try:data=json.loads(line)
+                                    except ValueError:raise ModelFailure('InvalidJSON',stage,time.monotonic()-started,recoverable=False) from None
+                                    if not isinstance(data,dict):raise ModelFailure('InvalidModelEvent',stage,time.monotonic()-started,recoverable=False)
+                                    if data.get('error'):raise ModelFailure('OllamaStreamError',stage,time.monotonic()-started,recoverable=False)
+                                    message=data.get('message') or {}
+                                    if not isinstance(message,dict):raise ModelFailure('InvalidModelMessage',stage,time.monotonic()-started,recoverable=False)
+                                    delta=message.get('content','');thinking=message.get('thinking','');new_calls=message.get('tool_calls') or []
+                                    if not isinstance(delta,str) or not isinstance(thinking,str) or not isinstance(new_calls,list):
+                                        raise ModelFailure('InvalidModelOutput',stage,time.monotonic()-started,recoverable=False)
+                                    if delta or thinking or new_calls or data.get('done'):
+                                        last=time.monotonic();watchdog.reschedule(asyncio.get_running_loop().time()+idle)
+                                        chunks+=1;visible_chars+=len(delta);thinking_chars+=len(thinking);tool_events+=len(new_calls)
+                                        if delta or new_calls:stage='receiving model output'
+                                        elif thinking:stage='model reasoning'
+                                        if chunks==1:notify(stage)
+                                    if delta:text.append(delta);yield {'type':'delta','content':delta}
+                                    calls.extend(new_calls)
+                                    if data.get('done'):complete=True;break
+                break
+            except (httpx.ConnectError,httpx.ConnectTimeout) as error:
+                if stage=='connecting' and attempt==0:
+                    notify('retrying connection')
+                    await asyncio.sleep(2)
+                    continue
+                raise ModelFailure(type(error).__name__,stage,time.monotonic()-started) from None
+            except TimeoutError:
+                kind='TotalDeadlineExceeded' if time.monotonic()-started>=total-.1 else 'ModelInactivityTimeout'
+                raise ModelFailure(kind,stage,time.monotonic()-started) from None
+            except httpx.HTTPStatusError as error:
+                code=error.response.status_code
+                raise ModelFailure(type(error).__name__,stage,time.monotonic()-started,status=code,recoverable=code>=500 or code==429) from None
+            except ModelFailure:
+                raise
+            except httpx.HTTPError as error:
+                raise ModelFailure(type(error).__name__,stage,time.monotonic()-started) from None
+        if not complete:raise ModelFailure('IncompleteModelStream',stage,time.monotonic()-started)
+        if not text and not calls:raise ModelFailure('NoVisibleOutput',stage,time.monotonic()-started,recoverable=False)
+    except ModelFailure as error:
+        LOG.warning('Model inference failure: %s; chunks=%d visible_chars=%d reasoning_chars=%d tool_events=%d',error,chunks,visible_chars,thinking_chars,tool_events)
+        raise
+    finally:
+        if monitor:
+            monitor.cancel()
+            with suppress(asyncio.CancelledError):await monitor
     yield {'type':'model_result','text':''.join(text),'tool_calls':calls,
            'metrics':{k:data.get(k,0) or 0 for k in ('eval_count','eval_duration','load_duration','prompt_eval_count')},
            'done_reason':data.get('done_reason')}
