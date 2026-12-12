@@ -88,7 +88,7 @@ def test_large_context_job_returns_before_generation_and_reports_allocated_windo
     assert result['metrics']['prompt_tokens'] == 17
     request = next(r for r in state['requests'] if r.url.path == '/api/chat')
     payload = json.loads(request.content)
-    assert payload['options'] == {'num_ctx': context, 'num_predict': 8192}
+    assert payload['options'] == {'num_ctx': context, 'num_predict': 16384}
     assert payload['think'] is False
 
 
