@@ -109,3 +109,26 @@ def test_nonretryable_http_status_is_not_disguised_as_connection_failure(client)
     run=wait(c,submit(c,python=True),state='failed')
     assert 'HTTP 400' in run['error'] and 'PRIVATE' not in run['error']
     assert not run['resumable'] and len(calls)==1 and not ran
+
+
+def test_tool_budget_exhaustion_preserves_failed_python_and_partial_turn(client,monkeypatch):
+    c,_,ran,_,_=client
+    import model_backend
+    monkeypatch.setattr(research_chat,'MAX_CALLS',1)
+    async def stream(*args,**kwargs):
+        if kwargs.get('format_schema'):
+            yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
+        else:
+            yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'run_python','arguments':{'code':'save_chart()'}}}],'metrics':{},'done_reason':'tool_calls'}
+    async def fail(code,inputs):
+        ran.append(code)
+        return {'code':code,'stdout':'','stderr':'FileNotFoundError: chart.png','exit_code':1,'timed_out':False,'truncated':False,'artifacts':[]}
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    monkeypatch.setattr(python_tools,'run',fail)
+    run=wait(c,submit(c,python=True))
+    assert ran==['save_chart()']
+    assert 'budget reached' in run['response'] and '1 failed' in run['response']
+    assert run['evidence']['python'][0]['exit_code']==1
+    assert run['metrics']['done_reason']=='tool_budget'
+    saved=c.get('/api/conversations/'+run['conversation_id']).json()['messages'][-1]
+    assert saved['content']==run['response'] and saved['evidence']['python'][0]['stderr'].startswith('FileNotFoundError')

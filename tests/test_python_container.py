@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 data=pd.read_csv('/work/input/data.csv')
 print(int(data.amount.sum()))
-Path('output').mkdir()
+assert Path('output').is_dir()
 data.plot.bar(); plt.savefig('output/chart.png')
 data.to_csv('output/result.csv',index=False)
 ''', [{'name': 'data.csv', 'data': base64.b64encode(b'amount\n20\n22\n').decode()}])
@@ -74,7 +74,7 @@ def test_real_cancel_cleanup():
 
 def test_output_truncation_and_symlink_artifact_not_exported():
     out = run('''from pathlib import Path
-Path('output').mkdir()
+Path('output').mkdir(exist_ok=True)
 Path('output/leak').symlink_to('/etc/passwd')
 print('x'*100000)
 ''')

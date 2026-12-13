@@ -16,6 +16,11 @@ root = Path('/work')
 request = json.load(sys.stdin)
 inputs = root / 'input'
 inputs.mkdir()
+# Ordinary model-generated scripts can write directly to the output folder.
+# Registered plugins receive the reserved argument file and retain their original
+# directory-creation contract for backwards compatibility.
+if not any(item['name'] == 'plugin-arguments.json' for item in request['files']):
+    (root / 'output').mkdir()
 for item in request['files']:
     (inputs / item['name']).write_bytes(base64.b64decode(item['data'], validate=True))
 (root / 'main.py').write_text(request['code'])

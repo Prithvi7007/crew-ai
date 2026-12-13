@@ -8,7 +8,7 @@ import httpx
 SOCKET = os.getenv('CREW_PYTHON_SOCKET', '')
 TOOL = {'type': 'function', 'function': {'name': 'run_python',
         'description': 'Run Python offline. Selected files are in /work/input under the provided names. '
-                       'The v0.8 image supports numpy, pandas, matplotlib, reportlab, pypdf, python-docx, openpyxl, XlsxWriter, python-pptx, Pillow, scipy, scikit-learn, statsmodels, plotly and seaborn. Save downloadable results in /work/output (create it first). '
+                       'The v0.8 image supports numpy, pandas, matplotlib, reportlab, pypdf, python-docx, openpyxl, XlsxWriter, python-pptx, Pillow, scipy, scikit-learn, statsmodels, plotly and seaborn. Save downloadable results in /work/output. The runner prepares it for ordinary Python scripts; if creating it yourself, use pathlib.Path("/work/output").mkdir(parents=True, exist_ok=True). '
                        'Print numerical results. Network and package installation are unavailable.',
         'parameters': {'type': 'object', 'properties': {'code': {'type': 'string'}}, 'required': ['code']}}}
 
