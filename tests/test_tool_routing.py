@@ -71,3 +71,40 @@ def test_chart_generation_requires_png_without_overriding_document_types():
     assert tool_routing.route(request('Create a weather forecast chart'),['python'])['expected_artifacts']==['png']
     assert tool_routing.route(request('Create an Excel chart'),['python'])['expected_artifacts']==['xlsx']
     assert not tool_routing.route(request('How to create a chart?'),['python'])['expected_artifacts']
+
+
+@pytest.mark.parametrize('text',[
+    'Look into crew ai', 'Read owner/crew-ai', 'Inspect CREW_AI',
+    'Review career intelligence', 'Show Beer flip club',
+])
+def test_named_repository_reads_use_authorized_slug_aliases(text):
+    repos=['owner/crew-ai','owner/Career-intelligence','owner/Beer_flip_club']
+    decision=tool_routing.route(request(text),['github'],repositories=repos)
+    assert decision['github'] and not decision['web_search'] and not decision['python']
+
+
+@pytest.mark.parametrize('text',[
+    'Look into crew ai2', 'Read other/crew-ai', 'Look into unknown project',
+    'Hello crew ai', 'How to use crew ai?', "Don't inspect crew ai",
+    'Look into crew ai without tools',
+])
+def test_repo_name_routing_requires_current_read_intent_and_exact_scope(text):
+    assert not tool_routing.route(request(text),['github'],repositories=['owner/crew-ai'])['github']
+
+
+@pytest.mark.parametrize('text',['Show its README','Read the backend','List its files','Try again'])
+def test_followup_uses_only_previous_server_github_context(text):
+    assert tool_routing.route(request(text),['github'],github_context=True)['github']
+    assert not tool_routing.route(request(text),['github'])['github']
+
+
+@pytest.mark.parametrize('text',['Show this chart','Hello','Read my resume',"Don't read its README"])
+def test_unrelated_or_declined_followup_does_not_reuse_github(text):
+    assert not tool_routing.route(request(text),['github'],github_context=True)['github']
+
+
+def test_repository_context_cannot_override_modes_or_project_grants():
+    for mode,enabled in [('off',['github']),('manual',['github']),('auto',[])]:
+        decision=tool_routing.route(request('Read crew ai',mode),enabled,
+                                   repositories=['owner/crew-ai'],github_context=True)
+        assert not decision['github']

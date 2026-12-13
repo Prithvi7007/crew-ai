@@ -1,7 +1,8 @@
 """Deterministic, permission-bound first-stage automatic tool eligibility.
 
-Routing only examines the user message (and one explicit continuation of a
-prior user message). Never route from tool output, recalled memory, or files.
+Routing examines user intent, authorized repository names and the immediately
+preceding turn's server-recorded tool grant. Never route from assistant prose,
+tool output, recalled memory, or files.
 """
 import re
 from artifact_contract import formats
@@ -19,9 +20,27 @@ GITHUB_INTENT = re.compile(r'\b(?:read|list|show|find|inspect|review|check|acces
 GITHUB_FOLLOWUP = re.compile(r'^\s*(?:and now|now|try again|do it(?: now)?|go ahead|please do)[.!?\s]*$', re.I)
 NO_GITHUB = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+|access\s+|read\s+)?(?:github|repos?|repositories|tools?)\b", re.I)
 NO_WEB = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+|search\s+|browse\s+)?(?:the\s+)?(?:web|internet|online|tools?)\b", re.I)
+GITHUB_READ = re.compile(r'\b(?:read|list|show|find|inspect|review|check|summarize|compare|fetch|search|open|access|explore|examine|look\s+(?:at|into)|tell me about)\b', re.I)
+GITHUB_REFERENCE = re.compile(r'\b(?:it|its|(?:that|this|the)\s+(?:repo(?:sitory)?|project)|readme|code|files?|folders?|directories|tests?|backend|frontend|architecture)\b', re.I)
+NO_GITHUB_ACTION = re.compile(r"\b(?:do not|don't|never)\s+(?:look\s+(?:at|into)|inspect|review|check|read|list|show|open|access|explore|examine)\b", re.I)
 
 
-def route(req, enabled, previous_user=''):
+def names_repository(text, repositories):
+    """Match current user text to granted names, including spaced slug aliases."""
+    for full_name in repositories:
+        if not isinstance(full_name, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', full_name):
+            continue
+        name = full_name.split('/', 1)[1]
+        words = re.findall(r'[a-z0-9]+', name.lower())
+        aliases = [re.escape(full_name), re.escape(name)]
+        if words:
+            aliases.append(r'[\s_.-]+'.join(map(re.escape, words)))
+        if re.search(r'(?<![\w./-])(?:'+'|'.join(aliases)+r')(?![\w./-])', text, re.I):
+            return True
+    return False
+
+
+def route(req, enabled, previous_user='', *, repositories=(), github_context=False):
     mode = getattr(req, 'tool_mode', 'manual')
     python = bool(req.python)
     web = bool(req.web_search)
@@ -36,7 +55,11 @@ def route(req, enabled, previous_user=''):
     target = previous_user if mode == 'auto' and FOLLOWUP.fullmatch(text) else text
     if mode == 'auto':
         git_target = previous_user if GITHUB_FOLLOWUP.fullmatch(text) else text
-        if not github and 'github' in enabled and GITHUB.search(git_target) and GITHUB_INTENT.search(git_target) and not INSTRUCTIONAL.search(git_target) and not NO_GITHUB.search(git_target) and not NO_GITHUB.search(text):
+        explicit_git = GITHUB.search(git_target) and GITHUB_INTENT.search(git_target)
+        named_git = GITHUB_READ.search(text) and names_repository(text, repositories)
+        continued_git = github_context and (GITHUB_FOLLOWUP.fullmatch(text) or
+                          (GITHUB_READ.search(text) and GITHUB_REFERENCE.search(text)))
+        if not github and 'github' in enabled and (explicit_git or named_git or continued_git) and not INSTRUCTIONAL.search(git_target) and not NO_GITHUB.search(git_target) and not NO_GITHUB.search(text) and not NO_GITHUB_ACTION.search(text):
             github = True
             reasons.append('GitHub selected for an authorized repository request')
         if not python and 'python' in enabled and not NO_PYTHON.search(text) and not NO_PYTHON.search(target):
