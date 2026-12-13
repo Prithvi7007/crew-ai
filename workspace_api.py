@@ -46,10 +46,34 @@ def freeze(c, req):
     enabled = project['settings']['plugins']
     custom = plugin_registry.resolve(c,enabled)
     previous = ''
+    github_context = False
+    repositories = []
+    if 'github' in enabled and getattr(req,'tool_mode','manual') == 'auto':
+        repositories = github_tools.allowed(project['id'])
     if req.conversation_id and getattr(req,'tool_mode','manual') == 'auto':
         row = c.execute("SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 1",(req.conversation_id,)).fetchone()
         previous = row[0] if row else ''
-    routing = tool_routing.route(req, enabled, previous)
+        # Only the last turn's server-frozen grant carries tool context forward.
+        # Assistant text and repository excerpts are not routing instructions.
+        row = None
+        if 'github' in enabled:
+            # Extract only routing metadata, not potentially large saved artifacts.
+            row = c.execute('''SELECT
+                CASE WHEN json_valid(e.evidence) THEN json_type(e.evidence,'$.plan.routing.github') END,
+                CASE WHEN json_valid(e.evidence) THEN json_extract(e.evidence,'$.plan.github_repos') END
+                FROM messages m LEFT JOIN research_evidence e ON e.message_id=m.id
+                WHERE m.conversation_id=? AND m.role='assistant' ORDER BY m.id DESC LIMIT 1''',
+                (req.conversation_id,)).fetchone()
+        if row and row[0] == 'true':
+            github_context = True
+            try:
+                prior_repos = json.loads(row[1] or '[]')
+                if isinstance(prior_repos,list):
+                    # Old names identify intent only; the grant below is always current.
+                    repositories = repositories + prior_repos[:50]
+            except (ValueError,TypeError):
+                pass
+    routing = tool_routing.route(req, enabled, previous, repositories=repositories, github_context=github_context)
     req = tool_routing.effective(req, {'routing':routing})
     if routing['auto_python'] or routing['mode']=='off':custom=[]
     if req.web_search and 'web' not in enabled:
