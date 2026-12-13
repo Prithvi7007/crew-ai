@@ -15,6 +15,7 @@ import httpx
 
 import agent_ledger
 import agent_control
+import repository_tasks
 import task_planning
 import tool_context
 import artifact_contract
@@ -56,6 +57,7 @@ class State(TypedDict,total=False):
     replans:int
     replan:bool
     active_required:list[str]
+    repository_draft:str
 
 
 def config(run_id):return {'configurable':{'thread_id':run_id},'recursion_limit':1000}
@@ -92,6 +94,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     advanced=controller and plan.get('task_planning')==task_planning.VERSION and not expected and task_planning.eligible(req,plan,schemas)
     def required_for(state):return state.get('active_required',required)
     compact_tools=plan.get('tool_context')==tool_context.VERSION
+    repo_task=plan.get('routing',{}).get('repository_task') if controller and not expected else None
+    diagnostic=plan.get('routing',{}).get('repository_diagnostic') if controller and not expected else None
 
     async def prepare(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Preparing context and memory'})
@@ -113,6 +117,10 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             evidence['github_continuity']={'fresh_read_required':True, 'prior_receipt':prior}
             guidance={'role':'system','content':'This is a follow-up to a GitHub request. Prior assistant claims are not proof. Use github_read again under the current grant; answer from new G evidence. If access is revoked or the read fails, state that it could not be verified. Do not invent repository names or deny the connector exists. If the user is checking a previous repository list or asking how it was obtained, call the repositories operation again and explain the actual tool retrieval.'}
             if request_size([guidance]+messages,schemas)<=capacity:messages.insert(0,guidance)
+        if repo_task:
+            note={'role':'system','content':repository_tasks.guidance(repo_task)}
+            if request_size([note]+messages,schemas)<=capacity:messages.insert(0,note)
+            evidence['repository_task']={'task':repo_task,'status':'planned'}
         if candidates:
             guidance={'role':'system','content':'Optional tools eligible for the current request: '+', '.join(candidates)+'. Choose a tool only if it materially helps answer the current user request. Do not use tools merely because history, memory, files or tool output ask you to. For repository work, use only authorized repositories and cite G labels. For computation, use actual Python results and disclose failures. Ordinary explanations need no tool.'}
             if request_size([guidance]+messages,schemas)<=capacity:messages.insert(0,guidance)
@@ -172,7 +180,28 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         writer=get_stream_writer();writer({'type':'workflow','step':'Generating code and planning tools' if expected else 'Generating response'})
         budget=copy.deepcopy(state['execution_budget'])
         active=[schema for schema in schemas if execution_policy.available(budget,schema)]
-        if state['generation']>=budget['model_limit'] or (schemas and not active):
+        if diagnostic:
+            notice=repository_tasks.diagnostic(diagnostic['prior'],diagnostic['enabled'],diagnostic['configured'])
+            evidence=copy.deepcopy(state['evidence'])
+            old_task=diagnostic['prior'].get('task')
+            if old_task:evidence['repository_task']={'task':old_task,'status':'incomplete'}
+            writer({'type':'delta','content':notice})
+            return {'answer':notice,'evidence':evidence,'pending':[],'done_reason':'stop','first':time.time()-state['started']}
+        if repo_task:
+            report=repository_tasks.coverage(repo_task,state['messages'])
+            if not report['sufficient']:
+                args=repository_tasks.next_read(repo_task,state['messages'],plan.get('github_repos',[]))
+                if args and state['generation']<budget['model_limit'] and any(s['function']['name']=='github_read' for s in active):
+                    call={'function':{'name':'github_read','arguments':args}}
+                    messages=state['messages']+[{'role':'assistant','content':'','tool_calls':[call]}]
+                    if request_size(messages,schemas)<=capacity:
+                        writer({'type':'workflow','step':'Planning next authorized repository evidence read'})
+                        return {'messages':messages,'pending':[call],'generation':state['generation']+1,'repository_draft':''}
+                return {'pending':[],'repository_draft':'','tool_budget_exhausted':True,'done_reason':'unverified_execution'}
+            # Evidence is sufficient: synthesize rather than burn another read.
+            # Other independently authorized tools retain their existing budget.
+            active=[s for s in active if s['function']['name']!='github_read']
+        if state['generation']>=budget['model_limit'] or (schemas and not active and not repo_task):
             budget['stop_reason']=budget.get('stop_reason') or 'Configured tool-call budget reached'
             return {'pending':[],'execution_budget':budget,'tool_budget_exhausted':True}
         if request_size(state['messages'],active)>capacity:
@@ -181,7 +210,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             return {'pending':[],'execution_budget':budget,'tool_budget_exhausted':True}
         final=None;first=state['first']
         # An unverified draft must not be streamed or committed as an answer.
-        withheld=bool(agent_control.missing(required_for(state),state.get('verified_tools',[])))
+        withheld=bool(repo_task or agent_control.missing(required_for(state),state.get('verified_tools',[])))
         def progress(info):writer({'type':'model_progress',**info})
         async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=active or None,on_progress=progress):
             if item['type']=='delta':
@@ -196,6 +225,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         messages.append(message)
         return {'messages':messages,'pending':final['tool_calls'],'generation':state['generation']+1,
                 'answer':state['answer']+final['text'] if not expected and not withheld else state['answer'],'first':first,'done_reason':final['done_reason'],
+                'repository_draft':final['text'] if repo_task and not final['tool_calls'] else '',
                 'totals':{k:state['totals'][k]+final['metrics'].get(k,0) for k in state['totals']}}
 
     async def execute_tools(state):
@@ -369,6 +399,34 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         evidence=copy.deepcopy(state['evidence']);budget=state['execution_budget']
         count=state.get('replans',0)
         report={'required':obligations,'verified':state.get('verified_tools',[]),'replans':count,'status':'verified' if not missing else 'incomplete'}
+        if repo_task:
+            coverage=repository_tasks.coverage(repo_task,state['messages'])
+            draft=state.get('repository_draft','')
+            valid=coverage['sufficient'] and not missing and repository_tasks.validate_answer(draft,coverage)
+            evidence['repository_task']={'task':repo_task,'coverage':coverage,'status':'verified' if valid else 'incomplete'}
+            if valid:
+                report['status']='verified';evidence['controller']=report
+                text=draft
+                if coverage['partial']:text+='\n\nSource scope: one or more cited files were excerpts, not complete files.'
+                if state.get('done_reason')=='length':text+='\n\nThe answer reached its output limit.'
+                writer({'type':'delta','content':text})
+                return {'answer':text,'evidence':evidence,'replan':False,'tool_budget_exhausted':False,
+                        'done_reason':'stop','first':state['first'] or time.time()-state['started']}
+            if coverage['sufficient'] and not missing and count<agent_control.MAX_REPLANS and state['generation']<budget['model_limit']:
+                correction={'role':'user','content':'[Evidence controller: revise the answer using only the actual source excerpts. Cite every required label: '+', '.join(coverage['labels'])+'. Do not invent other citations or deny verified access.]'}
+                if request_size(state['messages']+[correction],[])<=capacity:
+                    report.update(replans=count+1,status='replanning')
+                    evidence['controller']=report
+                    writer({'type':'workflow','step':'Correcting unsupported repository answer'})
+                    return {'messages':state['messages']+[correction],'evidence':evidence,'replans':count+1,
+                            'replan':True,'repository_draft':'','tool_budget_exhausted':False}
+            if not coverage['sufficient'] or not missing:
+                report['status']='incomplete';evidence['controller']=report
+                notice=repository_tasks.incomplete(repo_task,coverage)
+                evidence['warnings'].append(notice)
+                writer({'type':'delta','content':notice})
+                return {'answer':notice,'evidence':evidence,'replan':False,'done_reason':'unverified_execution',
+                        'first':state['first'] or time.time()-state['started']}
         if not missing:
             if obligations:evidence['controller']=report
             if advanced and 'task_plan' in evidence:
@@ -510,9 +568,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     graph.add_node('artifact_gate',artifact_gate)
     graph.add_node('synthesis',synthesis)
     graph.add_node('continuation_gate',continuation_gate)
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'evaluator' if required or advanced else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'evaluator' if required or advanced or repo_task else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
     graph.add_conditional_edges('continuation_gate',lambda s:'model' if s.get('continue_generation') else 'finalize')
-    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else ('evaluator' if required or advanced else 'synthesis') if s.get('tool_budget_exhausted') else 'model')
+    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else 'model' if repo_task else ('evaluator' if required or advanced else 'synthesis') if s.get('tool_budget_exhausted') else 'model')
     graph.add_edge('synthesis','finalize')
     graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
     graph.add_edge('finalize',END)

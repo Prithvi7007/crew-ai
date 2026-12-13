@@ -17,6 +17,7 @@ import tool_context
 import memory_queue
 import github_connection
 import tool_routing
+import repository_tasks
 import workspace_store as store
 
 
@@ -44,34 +45,43 @@ class ProjectPatch(BaseModel):
 
 
 def prior_github_receipt(c, conversation_id):
-    """Inspect the last committed turn only; return provenance, never tool text.
-
-    The conversation ownership check must run before this lookup. A receipt
-    cannot authorize a repository or stand in for a fresh successful read.
-    """
-    row=c.execute("""SELECT m.id,m.role,e.evidence FROM messages m
+    """Bounded, conversation-owned provenance; never assistant prose or tool instructions."""
+    rows=c.execute("""SELECT m.id,m.role,m.content,e.evidence FROM messages m
         LEFT JOIN research_evidence e ON e.message_id=m.id
-        WHERE m.conversation_id=? ORDER BY m.id DESC LIMIT 1""",
-        (conversation_id,)).fetchone()
-    if not row or row['role']!='assistant' or not row['evidence']:
-        return None
-    try:
-        sources=json.loads(row['evidence']).get('sources',[])
-        for source in reversed(sources):
-            if source.get('kind')!='github':continue
-            if source.get('locator') not in ('repositories','directory','file','issues','pulls','runs'):continue
-            receipt=json.loads(source['text'])
-            result=receipt.get('result')
-            if not isinstance(result,dict) or receipt.get('error') or receipt.get('truncated') or result.get('error'):continue
-            operation=source['locator']
-            if operation=='repositories' and not isinstance(result.get('repositories'),list):continue
-            if operation!='repositories' and not isinstance(result.get('repository'),str):continue
-            # Only the operation and local message id survive into the new plan.
-            return {'message_id':row['id'],'operation':operation}
-    except (ValueError,TypeError,KeyError,AttributeError):
-        return None
-    return None
-
+        WHERE m.conversation_id=? ORDER BY m.id DESC LIMIT 8""",
+        (conversation_id,)).fetchall()
+    failure=None
+    for index,row in enumerate(rows):
+        if row['role']!='assistant':continue
+        try:
+            ev=json.loads(row['evidence']) if row['evidence'] else {}
+            task=ev.get('repository_task',{})
+            ctl=ev.get('controller',{})
+            if task.get('status')=='incomplete' or (ctl.get('status')=='incomplete' and 'github_read' in ctl.get('required',[])):
+                failure={'status':'incomplete','task':task.get('task',{}),'repository':task.get('task',{}).get('repository')}
+            for source in reversed(ev.get('sources',[])):
+                if source.get('kind')!='github':continue
+                operation=source.get('locator')
+                if operation not in ('repositories','directory','file','issues','pulls','runs'):continue
+                receipt=json.loads(source['text']);result=receipt.get('result')
+                if not isinstance(result,dict) or receipt.get('error') or receipt.get('truncated') or result.get('error'):continue
+                if operation=='repositories' and not isinstance(result.get('repositories'),list):continue
+                if operation!='repositories' and not isinstance(result.get('repository'),str):continue
+                prior={'message_id':row['id'],'operation':operation}
+                if result.get('repository'):prior['repository']=result['repository']
+                if task.get('task'):prior['task']=task['task']
+                if failure:
+                    prior.update({k:v for k,v in failure.items() if v})
+                return prior
+            if task.get('task',{}).get('repository'):
+                return {'message_id':row['id'],'operation':'file','repository':task['task']['repository'],
+                        'task':task['task'],'status':task.get('status')}
+        except (ValueError,TypeError,KeyError,AttributeError):pass
+        # Do not cross an unrelated user turn merely because older GitHub
+        # evidence happens to exist in this conversation.
+        previous=rows[index+1]['content'] if index+1<len(rows) and rows[index+1]['role']=='user' else ''
+        if not repository_tasks.related(previous) and not tool_routing.github_followup(previous,'',True):break
+    return failure
 
 def freeze(c, req):
     project = store.project(c,req.project_id)
@@ -85,10 +95,21 @@ def freeze(c, req):
         row = c.execute("SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 1",(req.conversation_id,)).fetchone()
         previous = row[0] if row else ''
         prior = prior_github_receipt(c,req.conversation_id)
-    if getattr(req,'tool_mode','manual')=='auto' and 'github' not in enabled:
-        if tool_routing.github_intent(req.content) or tool_routing.github_followup(req.content,previous,bool(prior)):
+    task=repository_tasks.task(req.content,prior,github_tools.allowed(project['id'])) if getattr(req,'tool_mode','manual')=='auto' else None
+    diagnostic=bool(task and task['kind']=='diagnostic')
+    if getattr(req,'tool_mode','manual')=='auto' and 'github' not in enabled and not diagnostic:
+        if task or tool_routing.github_intent(req.content) or tool_routing.github_followup(req.content,previous,bool(prior)):
             raise HTTPException(403,'GitHub is disabled in this project. Enable it in workspace Plugins to retrieve repository data.')
     routing = tool_routing.route(req, enabled, previous, prior_github=bool(prior))
+    if diagnostic:
+        routing['repository_diagnostic']={'prior':prior,'enabled':'github' in enabled,
+            'configured':'github' in enabled and github_tools.configured(project['id'])}
+    elif task:
+        routing['github']=True
+        routing['repository_task']=task
+        routing['reasons'].append('Contextual repository evidence contract: '+task['kind'])
+        if prior:
+            routing['github_followup']=True
     candidates=tool_routing.semantic_candidates(req,enabled,routing)
     req = tool_routing.effective(req, {'routing':routing})
     if routing['auto_python'] or routing['mode']=='off':custom=[]
@@ -104,6 +125,8 @@ def freeze(c, req):
         if not github_tools.configured(project['id']):raise HTTPException(409,'Connect GitHub and select repositories in workspace Plugins first.')
         github_repos=github_tools.allowed(project['id'])
         if not github_repos:raise HTTPException(409,'No GitHub repositories are authorized for this project.')
+        if task and not diagnostic and task.get('repository') and task['repository'] not in github_repos:
+            raise HTTPException(403,'The referenced repository is no longer authorized for this project.')
         if routing.get('github_followup') and prior:
             routing['github_continuity']=prior
     elif 'github_read' in candidates:
