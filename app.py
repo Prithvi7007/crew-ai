@@ -16,6 +16,7 @@ import workspace_store
 import workspace_api
 import tool_routing
 import generation_budget
+import betelgeuse_backend
 import agent_workflow
 import agent_ledger
 import plugin_registry
@@ -112,11 +113,13 @@ async def models():
     import model_policy
     try:
         async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+            if betelgeuse_backend.enabled():
+                return model_policy.visible(await betelgeuse_backend.models(client))
             r = await client.get(OLLAMA + '/api/tags')
             r.raise_for_status()
             return model_policy.visible([{'name': m['name'], 'size': m.get('size')} for m in r.json()['models']])
-    except (httpx.HTTPError, KeyError, ValueError, TypeError):
-        raise HTTPException(503, 'Ollama is unreachable or returned an invalid model list.')
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(503, 'Selected inference provider is unreachable or returned an invalid model list.')
 
 
 @app.get('/api/models', dependencies=[Depends(auth)])
@@ -126,7 +129,7 @@ async def list_models():
 
 @app.get('/api/status', dependencies=[Depends(auth)])
 async def build_status():
-    return {'app': 'CREW AI', 'version': VERSION, 'revision': REVISION}
+    return {'app': 'CREW AI', 'version': VERSION, 'revision': REVISION, 'provider': 'betelgeuse' if betelgeuse_backend.enabled() else 'ollama', 'maximum_context': generation_budget.MAX_CONTEXT}
 
 
 @app.get('/api/health', dependencies=[Depends(auth)])
@@ -143,7 +146,7 @@ async def health_status():
     queued.extend(development['queued'])
     queued.sort(key=lambda entry: (entry['created'], entry['id']))
     return {'gateway': 'online', 'build': {'version': VERSION, 'revision': REVISION},
-            'ollama': connection, 'inference': {'state': 'busy' if lock.locked() else 'idle',
+            'ollama': connection, 'provider': 'betelgeuse' if betelgeuse_backend.enabled() else 'ollama', 'inference': {'state': 'busy' if lock.locked() else 'idle',
                                              'active': active, 'queued': queued}}
 
 
@@ -184,7 +187,7 @@ class Chat(BaseModel):
     conversation_id: str | None = None
     model: str = Field(min_length=1, max_length=150)
     content: str = Field(min_length=1, max_length=20000)
-    context: int = Field(default=4096, ge=2048, le=125000, strict=True)
+    context: int = Field(default=4096, ge=2048, le=generation_budget.MAX_CONTEXT, strict=True)
     output_tokens: int = Field(default=1024, ge=1, strict=True)
     context_mode: Literal['strict','recent','summary'] = 'strict'
     project_id: str | None = None
