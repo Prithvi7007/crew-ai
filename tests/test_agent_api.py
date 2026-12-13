@@ -14,6 +14,7 @@ def client(tmp_path,monkeypatch):
     calls=[];python=[];search=[];control={'mode':'python'};real=httpx.AsyncClient
     def provider(request):
         if request.url.path=='/api/tags':return httpx.Response(200,json={'models':[{'name':'fixture'}]})
+        if request.url.path=='/api/show':return httpx.Response(200,json={'model_info':{'general.architecture':'qwen4','qwen4.context_length':262144},'parameters':'num_ctx 32768'})
         body=json.loads(request.content);calls.append(body);results=[m for m in body['messages'] if m['role']=='tool']
         if control['mode']=='timeout':raise httpx.ReadTimeout('PRIVATE transport detail')
         if control['mode']=='reject':return httpx.Response(400,json={'error':'PRIVATE server response'})
