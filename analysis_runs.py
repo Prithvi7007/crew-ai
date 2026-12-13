@@ -143,12 +143,13 @@ class Runs:
                     elif kind=='sources':evidence.update(item['evidence'])
                     elif kind=='tool_result':evidence.setdefault('python',[]).append(item['result'])
                     elif kind=='context':evidence['context']=item['allocation']
+                    elif kind=='context_compaction':evidence['context_compaction']=item['report']
                     elif kind=='memory':evidence['memory']=item['memory']
                     elif kind=='done':
                         done=True;updates.update(state='completed',conversation_id=item['conversation_id'],metrics_json=json.dumps(item['metrics']))
                     elif kind=='error':updates.update(state='failed',error=str(item.get('message','Generation failed')))
                     elif kind=='cancelled':updates.update(state='cancelled',error=item.get('message'))
-                    if kind in {'sources','tool_result','context','memory'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
+                    if kind in {'sources','tool_result','context','memory','context_compaction'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
                     if first_delta or time.monotonic()-last>=.25 or kind in {'workflow','model_progress','tool_start','tool_result','done','error','cancelled'}:
                         self.flush(identifier,events,updates);last=time.monotonic()
             if not done and 'state' not in updates:

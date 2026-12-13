@@ -1,0 +1,7 @@
+# Tool-result context compaction (v0.9 phase 4)
+
+New frozen runs use deterministic prompt-only compaction after acknowledged tool execution. Oversized individual results are capped toward 16 KiB; under context pressure older results are reduced first, targeting a small reserve for subsequent model turns. Exact UTF-8 byte estimates include serialized tool schemas and tool calls. This is not measured token usage.
+
+Only known large textual fields are excerpted. Python stdout/stderr retain head and tail, duplicate code may be replaced by an explicit note, and source text is selected around query terms. JSON structure, source labels, statuses, tool calls, artifact metadata, generated input paths and all user/system/history messages remain intact. Each excerpt records its original byte count and omitted fields. The graph preserves complete acknowledged Python/search evidence and the bounded GitHub connector response in saved evidence; durable tool receipts are unchanged. If immutable metadata or other context still cannot fit, the existing bounded stop applies. No additional inference, external storage or permission is introduced.
+
+The report records per-event before/after byte counts, cumulative bytes removed and whether the estimate fits. Old frozen plans keep the existing behavior. This does not guarantee semantic completeness of an excerpt or actual token/latency savings; full-model benchmarking remains a release gate.
