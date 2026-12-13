@@ -1,0 +1,7 @@
+# Structured planning (v0.9 phase 3)
+
+New frozen auto-mode plans with multiple eligible tools or explicit staged requests can generate a bounded two-to-five-step execution checklist before model execution. The planner gets only the current user request and authorized tool names, produces schema-constrained JSON, and cannot grant tools or execute them. One planning call uses up to 512 output tokens; malformed output, provider failures or context limits fall back to the existing controller. Simple chats and existing artifact-gated flows do not incur the planning call.
+
+The graph checkpoints the plan, evidence obligations and observed tool results. It emits task_plan events and saves the final report with conversation evidence. A tool step is labeled evidence_observed, not completed: one successful receipt does not establish that the result satisfies every substantive requirement. Synthesis-only steps are explicitly not tool verified. Missing required evidence invokes the existing bounded replan without resetting execution budgets. A replan preserves the original goal and asks the model to change its execution approach; it does not regenerate the entire plan or introduce new permissions. This is a checklist-level planner, not a dependency DAG or a general answer-quality evaluator.
+
+Existing frozen runs without the task_planning marker keep their previous behavior. Artifact-specific validation, ambiguous-tool-outcome protection, explicit resume, and single-slot inference remain unchanged. No live deployment or Qwen benchmark is claimed.

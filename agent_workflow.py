@@ -15,6 +15,7 @@ import httpx
 
 import agent_ledger
 import agent_control
+import task_planning
 import artifact_contract
 import execution_policy
 import github_tools
@@ -52,6 +53,7 @@ class State(TypedDict,total=False):
     verified_tools:list[str]
     replans:int
     replan:bool
+    active_required:list[str]
 
 
 def config(run_id):return {'configurable':{'thread_id':run_id},'recursion_limit':1000}
@@ -85,6 +87,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     controller=plan.get('agent_controller')==agent_control.VERSION
     required=agent_control.required_tools(plan,schemas,expected) if controller else []
     candidates=plan.get('routing',{}).get('semantic_candidates',[])
+    advanced=controller and plan.get('task_planning')==task_planning.VERSION and not expected and task_planning.eligible(req,plan,schemas)
+    def required_for(state):return state.get('active_required',required)
 
     async def prepare(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Preparing context and memory'})
@@ -119,14 +123,42 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 'started':time.time(),'first':None,'memory_revision':metadata['revision'],'artifact_repairs':0,'continuations':0,'execution_budget':budget,'tool_budget_exhausted':False}
 
     async def planner(state):
-        if not required:return {}
+        if not required and not advanced:return {}
         writer=get_stream_writer();writer({'type':'workflow','step':'Planning required tool evidence'})
         messages=copy.deepcopy(state['messages'])
-        guidance={'role':'system','content':agent_control.guidance(required)}
-        if request_size([guidance]+messages,schemas)<=capacity:messages.insert(0,guidance)
         evidence=copy.deepcopy(state['evidence'])
-        evidence['controller']={'required':required,'verified':[],'replans':0,'status':'planned'}
-        return {'messages':messages,'evidence':evidence,'verified_tools':[],'replans':0}
+        obligations=list(required)
+        verified=set()
+        totals=dict(state['totals'])
+        if advanced:
+            writer({'type':'workflow','step':'Decomposing complex request into execution steps'})
+            names=[s['function']['name'] for s in schemas if execution_policy.available(state['execution_budget'],s)]
+            prompt=task_planning.prompt(req.content,names,required)
+            cap=min(req.output_tokens,task_planning.OUTPUT_LIMIT)
+            record={'status':'fallback','steps':[],'reason':'Planning context unavailable'}
+            if cap>=128 and request_size(prompt,[])+len(json.dumps(task_planning.schema(names)).encode())<=(req.context-cap)*3:
+                try:
+                    raw,metrics=await model_backend.complete_json(gateway['OLLAMA'],req,prompt,task_planning.schema(names),cap)
+                    for key in totals:totals[key]+=metrics.get(key,0)
+                    steps=task_planning.validate(raw,names,required)
+                    note={'role':'system','content':task_planning.guidance(steps)}
+                    if request_size([note]+messages,schemas)<=capacity:
+                        obligations=list(dict.fromkeys(required+[step['tool'] for step in steps if step['tool']!='none']))
+                        messages.insert(0,note)
+                        record={'status':'planned','steps':steps,'metrics':metrics,'replans':0}
+                    else:record['reason']='Execution context cannot fit plan'
+                except (model_backend.ModelFailure,ValueError,TypeError,KeyError):
+                    record['reason']='Structured planning unavailable or invalid'
+            if any(s.get('label','').startswith('W') and s.get('text') for s in evidence.get('sources',[])):
+                verified.add('search_web')
+            evidence['task_plan']=task_planning.progress(record,verified)
+            writer({'type':'task_plan','plan':copy.deepcopy(evidence['task_plan'])})
+        if obligations:
+            guidance={'role':'system','content':agent_control.guidance(obligations)}
+            if request_size([guidance]+messages,schemas)<=capacity:messages.insert(0,guidance)
+            evidence['controller']={'required':obligations,'verified':sorted(verified),'replans':0,'status':'planned'}
+        return {'messages':messages,'evidence':evidence,'verified_tools':sorted(verified),'replans':0,
+                'active_required':obligations,'totals':totals}
 
     async def model(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Generating code and planning tools' if expected else 'Generating response'})
@@ -141,7 +173,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             return {'pending':[],'execution_budget':budget,'tool_budget_exhausted':True}
         final=None;first=state['first']
         # An unverified draft must not be streamed or committed as an answer.
-        withheld=bool(agent_control.missing(required,state.get('verified_tools',[])))
+        withheld=bool(agent_control.missing(required_for(state),state.get('verified_tools',[])))
         def progress(info):writer({'type':'model_progress',**info})
         async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=active or None,on_progress=progress):
             if item['type']=='delta':
@@ -251,7 +283,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     result=await artifact_contract.inspect_result(result,expected)
                 evidence['python'].append(result);writer({'type':'tool_result','result':result})
                 summary={**result,'artifacts':[{k:v for k,v in x.items() if k!='data'} for x in result['artifacts']]}
-                if name=='run_python' and not execution_policy.failed_python(result):verified.add(name)
+                if not execution_policy.failed_python(result) and (name=='run_python' or advanced):verified.add(name)
                 if execution_policy.failed_python(result):
                     budget['fingerprints'][key]='failed'
                     execution_policy.repair(budget,name)
@@ -283,6 +315,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 added=[]
                 for i,source in enumerate(receipt['sources']):added.append({**source,'label':'W'+str(last+i+1)})
                 evidence['sources']+=added;evidence['warnings']+=receipt['warnings'];summary={'sources':added,'warnings':receipt['warnings']}
+                if added:verified.add(name)
                 if not added:
                     budget['fingerprints'][key]='failed'
                     execution_policy.repair(budget,name)
@@ -302,20 +335,28 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if exhausted and not terminal:
             evidence['warnings'].append('A tool budget was reached; remaining authorized tools may still be used.')
         evidence['execution']=execution_policy.public(budget)
-        if required:
-            evidence['controller']={'required':required,'verified':sorted(verified),'replans':state.get('replans',0),'status':'executing'}
+        obligations=required_for(state)
+        if obligations:
+            evidence['controller']={'required':obligations,'verified':sorted(verified),'replans':state.get('replans',0),'status':'executing'}
+        if advanced and 'task_plan' in evidence:
+            evidence['task_plan']=task_planning.progress(evidence['task_plan'],verified)
+            writer({'type':'task_plan','plan':copy.deepcopy(evidence['task_plan'])})
         return {'messages':messages,'evidence':evidence,'calls':count,'answer':answer,'pending':[], 'verified_tools':sorted(verified),
                 'execution_budget':budget,'tool_budget_exhausted':terminal,
                 'last_batch_python':any((call.get('function') or {}).get('name')=='run_python' for call in state['pending'])}
 
     async def evaluator(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Checking required execution evidence'})
-        missing=agent_control.missing(required,state.get('verified_tools',[]))
+        obligations=required_for(state)
+        missing=agent_control.missing(obligations,state.get('verified_tools',[]))
         evidence=copy.deepcopy(state['evidence']);budget=state['execution_budget']
         count=state.get('replans',0)
-        report={'required':required,'verified':state.get('verified_tools',[]),'replans':count,'status':'verified' if not missing else 'incomplete'}
+        report={'required':obligations,'verified':state.get('verified_tools',[]),'replans':count,'status':'verified' if not missing else 'incomplete'}
         if not missing:
-            evidence['controller']=report
+            if obligations:evidence['controller']=report
+            if advanced and 'task_plan' in evidence:
+                evidence['task_plan']=task_planning.progress(evidence['task_plan'],state.get('verified_tools',[]),status='evidence_available',replans=count)
+                writer({'type':'task_plan','plan':copy.deepcopy(evidence['task_plan'])})
             return {'evidence':evidence,'replan':False}
         messages=copy.deepcopy(state['messages'])
         correction={'role':'user','content':agent_control.correction(missing)}
@@ -324,10 +365,16 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 and state['generation']<budget['model_limit'] and all(name in available for name in missing)
                 and request_size(messages+[correction],schemas)<=capacity):
             report.update(replans=count+1,status='replanning');evidence['controller']=report
+            if advanced and 'task_plan' in evidence:
+                evidence['task_plan']=task_planning.progress(evidence['task_plan'],state.get('verified_tools',[]),status='replanning',replans=count+1)
+                writer({'type':'task_plan','plan':copy.deepcopy(evidence['task_plan'])})
             writer({'type':'workflow','step':'Replanning after missing execution evidence'})
             return {'messages':messages+[correction],'evidence':evidence,'replans':count+1,'replan':True}
         notice=agent_control.incomplete(missing)
         evidence['controller']=report;evidence['warnings'].append(notice)
+        if advanced and 'task_plan' in evidence:
+            evidence['task_plan']=task_planning.progress(evidence['task_plan'],state.get('verified_tools',[]),status='incomplete',replans=count)
+            writer({'type':'task_plan','plan':copy.deepcopy(evidence['task_plan'])})
         writer({'type':'delta','content':notice})
         return {'answer':state['answer']+notice,'evidence':evidence,'replan':False,'done_reason':'unverified_execution','first':state['first'] or time.time()-state['started']}
 
@@ -441,9 +488,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     graph.add_node('artifact_gate',artifact_gate)
     graph.add_node('synthesis',synthesis)
     graph.add_node('continuation_gate',continuation_gate)
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'evaluator' if required else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'evaluator' if required or advanced else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
     graph.add_conditional_edges('continuation_gate',lambda s:'model' if s.get('continue_generation') else 'finalize')
-    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else ('evaluator' if required else 'synthesis') if s.get('tool_budget_exhausted') else 'model')
+    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else ('evaluator' if required or advanced else 'synthesis') if s.get('tool_budget_exhausted') else 'model')
     graph.add_edge('synthesis','finalize')
     graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
     graph.add_edge('finalize',END)
