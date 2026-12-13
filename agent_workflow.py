@@ -45,6 +45,7 @@ class State(TypedDict,total=False):
     artifact_repairs:int
     tool_budget_exhausted:bool
     execution_budget:dict
+    last_batch_python:bool
     continuations:int
     continue_generation:bool
 
@@ -268,7 +269,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             evidence['warnings'].append('A tool budget was reached; remaining authorized tools may still be used.')
         evidence['execution']=execution_policy.public(budget)
         return {'messages':messages,'evidence':evidence,'calls':count,'answer':answer,'pending':[],
-                'execution_budget':budget,'tool_budget_exhausted':terminal}
+                'execution_budget':budget,'tool_budget_exhausted':terminal,
+                'last_batch_python':any((call.get('function') or {}).get('name')=='run_python' for call in state['pending'])}
 
     async def synthesis(state):
         # A separate, tool-free finalization attempt. Preserve acknowledged
@@ -306,7 +308,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             writer({'type':'delta','content':answer})
             return {'answer':answer,'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS,'first':time.time()-state['started']}
         budget=copy.deepcopy(state['execution_budget'])
-        if not absent or state.get('tool_budget_exhausted') or repairs>=budget['repair_limit'] or budget['repairs']>=budget['repair_limit'] or not any(execution_policy.available(budget,t) and t['function']['name']=='run_python' for t in schemas):
+        if not absent or state.get('tool_budget_exhausted') or repairs+budget['repairs']>=budget['repair_limit'] or not any(execution_policy.available(budget,t) and t['function']['name']=='run_python' for t in schemas):
             return finish()
         # Complete outstanding tool-call protocol before another model call. If the
         # previous batch was interrupted by resource bounds, finish truthfully instead.
@@ -377,7 +379,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     graph.add_node('continuation_gate',continuation_gate)
     graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
     graph.add_conditional_edges('continuation_gate',lambda s:'model' if s.get('continue_generation') else 'finalize')
-    graph.add_conditional_edges('tools',lambda s:'artifact_gate' if expected else 'synthesis' if s.get('tool_budget_exhausted') else 'model')
+    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else 'synthesis' if s.get('tool_budget_exhausted') else 'model')
     graph.add_edge('synthesis','finalize')
     graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
     graph.add_edge('finalize',END)
