@@ -34,7 +34,7 @@ def plan(req, schemas, expected, legacy_limit):
     allowed = {category(name) for name in names}
     complex_task = bool(expected or getattr(req,'file_ids',[]) or len(allowed)>1 or COMPLEX.search(req.content))
     caps = {'web':10,'python':8,'github':4,'plugin':3} if complex_task else dict.fromkeys(CATEGORIES,3)
-    if legacy_limit != DEFAULT_SHARED or 'CREW_PYTHON_CALLS' in os.environ:
+    if legacy_limit != DEFAULT_SHARED:
         caps = {k:min(v,max(0,legacy_limit)) for k,v in caps.items()}
     caps = {k:v if k in allowed else 0 for k,v in caps.items()}
     # Initial authorized search in prepare consumes one web call too.
@@ -43,12 +43,12 @@ def plan(req, schemas, expected, legacy_limit):
             'limits':caps,'used':dict.fromkeys(CATEGORIES,0),
             'repair_limit':4 if complex_task else 2,'repairs':0,
             'model_limit':MAX_MODEL_ROUNDS if complex_task else 10,
-            'stop_reason':None,'fingerprints':{}}
+            'stop_reason':None,'fingerprints':{},'blocked':[]}
 
 
 def available(budget, schema):
     key = category(schema['function']['name'])
-    return budget['used'][key] < budget['limits'][key]
+    return key not in budget['blocked'] and budget['used'][key] < budget['limits'][key]
 
 
 def fingerprint(name, args, workspace):
@@ -60,15 +60,19 @@ def fingerprint(name, args, workspace):
 
 def charge(budget, name):
     key = category(name)
-    if budget['used'][key] >= budget['limits'][key]:
+    if key in budget['blocked'] or budget['used'][key] >= budget['limits'][key]:
         return False
     budget['used'][key] += 1
     return True
 
 
-def repair(budget):
-    budget['repairs'] += 1
-    return budget['repairs'] < budget['repair_limit']
+def repair(budget, name):
+    budget['repairs']=min(budget['repairs']+1,budget['repair_limit'])
+    if budget['repairs']>=budget['repair_limit']:
+        key=category(name)
+        if key not in budget['blocked']:budget['blocked'].append(key)
+        budget['stop_reason']='Error correction budget reached for '+key
+    return budget['repairs']<budget['repair_limit']
 
 
 def public(budget):
