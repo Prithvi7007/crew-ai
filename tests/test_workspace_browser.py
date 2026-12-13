@@ -110,3 +110,33 @@ def test_delayed_background_submission_preserves_newer_draft(browser_page):
     assert held;held[0].continue_()
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#prompt')).to_have_value('A newer unsent draft')
+
+
+@pytest.mark.parametrize('width',[390,1440])
+@pytest.mark.parametrize('result,reason,message',[
+    ('connected',None,'GitHub connected'),
+    ('error','install_required','No authorized repositories were found'),
+])
+def test_github_return_preserves_browser_history_and_opens_connection_feedback(browser_page,width,result,reason,message):
+    from urllib.parse import urlencode
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.set_viewport_size({'width':width,'height':900})
+    page.add_init_script('globalThis.__nativeHistory = window.history;')
+    response=page.request.post(base+'/api/projects',data={'name':'GitHub return workspace'})
+    assert response.ok,response.text()
+    pid=response.json()['id']
+    page.route('**/api/github/status*',lambda route:route.fulfill(json={
+        'configured':True,'connected':result=='connected','account':'synthetic-owner' if result=='connected' else None,
+        'repository_count':1 if result=='connected' else 0,
+        'install_url':'https://github.com/apps/synthetic/installations/new'}))
+    params={'github':result,'project_id':pid}
+    if reason:params['github_reason']=reason
+    page.goto(base+'/?'+urlencode(params))
+    assert page.evaluate('window.history === globalThis.__nativeHistory'), 'Chat history replaced the native browser History object'
+    assert page.evaluate('typeof window.history.replaceState')=='function'
+    expect(page.locator('#project-select')).to_have_value(pid)
+    expect(page.locator('#plugin-dialog')).to_be_visible()
+    expect(page.locator('#plugin-error')).to_contain_text(message)
+    expect(page).to_have_url(base+'/')
+    expect(page.locator('#status')).not_to_contain_text('replaceState')

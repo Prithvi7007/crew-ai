@@ -36,6 +36,8 @@ async function client() {
   const timers = new Map();
   let timerId = 0, committed = false, title = 'Saved conversation';
   const lab = {element, timers, intercept: null, mutations: []};
+  const nativeHistory = {replaceState() {}};
+  lab.nativeHistory = nativeHistory;
   lab.health = {gateway: 'online', build: {version: 'fixture', revision: 'fixture'},
     ollama: {state: 'ready', reason: null, last_success_at: 100, models: [{name: 'fixture-model', size: 1}]},
     inference: {state: 'idle', active: null, queued: []}};
@@ -59,12 +61,13 @@ async function client() {
     document: {getElementById: element, createElement: tag => new Element(tag),
       querySelectorAll: () => [element('dlg-rename'), element('dlg-delete')], hidden: false,
       addEventListener() {}},
-    fetch, AbortController, AbortSignal,
+    fetch, AbortController, AbortSignal, history: nativeHistory,
     setInterval: callback => { lab.healthTick = callback; return 1; },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: id => timers.delete(id)
   });
   vm.runInContext(source, context);
+  lab.browserHistory = () => context.history;
   await turn();
   await element('history').children[0].onclick();
   lab.poll = () => vm.runInContext('pollHealth()', context);
@@ -84,6 +87,12 @@ async function client() {
   lab.mutate = async name => { lab.openDialog(name); return lab.submit(name); };
   return lab;
 }
+
+test('chat history refresh preserves the native browser History object', async () => {
+  const lab = await client();
+  assert.equal(lab.browserHistory(), lab.nativeHistory);
+  assert.equal(typeof lab.browserHistory().replaceState, 'function');
+});
 
 test('automatic health recovery preserves draft, selected chat, search and feedback', async () => {
   const lab = await client();
