@@ -1,6 +1,6 @@
 # CREW AI
 
-Standalone private chat with desktop Ollama, a FastAPI gateway, a plain browser client, and SQLite history. The private gateway is deployed at v0.6.1. This v0.7 source adds checkpointed LangGraph background runs and conversation/project memory; v0.7 is not deployed.
+Standalone private chat with desktop local inference (Ollama or Betelgeuse), a FastAPI gateway, a browser client, and SQLite history. The v0.9 release candidate uses LangGraph for new foreground and durable chat runs, with permission-bounded tool routing, structured task planning, evidence checks, prompt compaction and deferred automatic memory capture. Source changes do not activate a production deployment.
 
 Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
 
@@ -100,3 +100,7 @@ The same selected local model and inference lock serve answers and memory mainte
 Runtime state spans the existing application SQLite DB (facts, summaries, tool receipts and committed turns) and its sibling `.graph.sqlite3` checkpoint DB. Keep both in the private data directory. Future releases must back up both consistently while jobs are idle; no new host service or credentials are required. Dependencies are pinned and external LangSmith tracing is explicitly disabled around workflow execution.
 
 [Scope and acceptance](docs/v0.7-agent-memory.md) describes verification. `scripts/evaluate_agent.py` compares two controlled gateways on identical synthetic conversation/cross-chat recall tasks using the same model/context. It creates and removes only its synthetic projects; supply credentials through environment variables. Real model/latency gains remain unmeasured until that evaluation runs against the candidate build and actual Ollama.
+
+## v0.9 agent release candidate
+
+See [release notes and verification gates](docs/v0.9-release.md). New `/api/chat` requests default to the shared graph; explicit `execution_engine: legacy` remains a compatibility opt-out for manual requests. New durable runs always use LangGraph. Older frozen non-graph runs retain their compatibility path. The historical serialized default is retained to preserve idempotency fingerprints. All model work shares one inference slot. No real-model performance improvement is claimed until benchmarked.

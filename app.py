@@ -202,6 +202,8 @@ class Chat(BaseModel):
     github: bool = False
     tool_mode: Literal['auto','manual','off'] = 'manual'
     generation_mode: Literal['auto','manual'] = 'manual'
+    # Retain the historical serialized default for durable request fingerprints.
+    # Omission now dispatches to the graph; explicit legacy is a compatibility opt-out.
     execution_engine: Literal['graph','legacy'] = 'legacy'
 
 
@@ -252,8 +254,10 @@ async def validate_chat(req):
 async def chat_response(req, plan=None):
     if plan is None:
         plan = await validate_chat(req)
-        if req.execution_engine == 'graph' or req.tool_mode == 'auto' or req.generation_mode == 'auto' or plan.get('github_repos'):
+        legacy_requested='execution_engine' in req.model_fields_set and req.execution_engine=='legacy'
+        if not legacy_requested or req.tool_mode == 'auto' or req.generation_mode == 'auto' or plan.get('github_repos'):
             return graph_chat_response(req,plan)
+    # Compatibility only: explicit legacy calls and pre-LangGraph frozen runs.
     req = tool_routing.effective(req, plan)
     req._plan = plan
     cid = req.conversation_id or str(uuid4())

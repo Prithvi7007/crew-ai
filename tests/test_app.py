@@ -30,7 +30,10 @@ def test_chat_and_history(tmp_path, monkeypatch):
         assert ''.join(x['content'] for x in ev if x['type']=='delta')=='Hello world'
         cid=ev[-1]['conversation_id'];assert ev[-1]['metrics']['tps']==2
         assert c.get('/api/conversations',auth=auth).json()[0]['id']==cid
-        assert c.get('/api/conversations/'+cid,auth=auth).json()['messages']==[{'role':'user','content':'hi'},{'role':'assistant','content':'Hello world'}]
+        assert ev[-1]['metrics']['workflow']=='langgraph-v1'
+        saved=c.get('/api/conversations/'+cid,auth=auth).json()['messages']
+        assert [{k:m[k] for k in ('role','content')} for m in saved]==[{'role':'user','content':'hi'},{'role':'assistant','content':'Hello world'}]
+        assert 'evidence' in saved[-1]
         assert c.post('/api/chat',auth=auth,json={'model':'qwen-test','content':'next','conversation_id':cid}).status_code==200
         assert len(c.get('/api/conversations/'+cid,auth=auth).json()['messages'])==4
 
