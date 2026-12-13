@@ -31,7 +31,18 @@ CONFIG_KEYS = ('CREW_GITHUB_APP_CLIENT_ID', 'CREW_GITHUB_APP_CLIENT_SECRET',
 
 
 class ConnectionError(ValueError):
-    pass
+    def __init__(self, message, reason='provider_error'):
+        super().__init__(message)
+        self.reason = reason
+
+
+# Only these fixed categories may leave the callback. Never relay provider
+# payloads, exception text, authorization codes or tokens to the browser.
+FAILURE_REASONS = frozenset({
+    'provider_error', 'credentials', 'redirect_uri', 'authorization_expired',
+    'cancelled', 'token_expiry', 'install_required', 'write_permissions',
+    'repository_limit', 'storage_error', 'network_error',
+})
 
 
 def selected():
@@ -150,7 +161,14 @@ async def http_json(method, url, **kwargs):
                     raise ConnectionError('GitHub connection response exceeded its limit.')
     result = json.loads(body)
     if not isinstance(result, dict) or result.get('error'):
-        raise ConnectionError('GitHub authorization failed; reconnect the app.')
+        error = result.get('error') if isinstance(result, dict) else None
+        reason = {
+            'incorrect_client_credentials': 'credentials',
+            'redirect_uri_mismatch': 'redirect_uri',
+            'bad_verification_code': 'authorization_expired',
+            'access_denied': 'cancelled',
+        }.get(error if isinstance(error, str) else '', 'provider_error')
+        raise ConnectionError('GitHub authorization failed; reconnect the app.', reason)
     return result
 
 
@@ -168,7 +186,7 @@ def token_record(cfg, payload):
             isinstance(refresh, str) and 10 <= len(refresh) <= 8192 and
             type(expiry) is int and 0 < expiry <= 86400 and
             type(refresh_expiry) is int and refresh_expiry > 0):
-        raise ConnectionError('Enable expiring user access tokens in GitHub App settings.')
+        raise ConnectionError('Enable expiring user access tokens in GitHub App settings.', 'token_expiry')
     return {'client_id': cfg['client_id'], 'token': token, 'refresh': refresh,
             'expires': time.time() + expiry, 'refresh_expires': time.time() + refresh_expiry}
 
@@ -203,7 +221,7 @@ async def discover(cfg, token):
             continue
         permissions = item.get('permissions')
         if not isinstance(permissions, dict) or any(v not in ('read', 'none') for v in permissions.values()):
-            raise ConnectionError('CREW AI requires a read-only GitHub App.')
+            raise ConnectionError('CREW AI requires a read-only GitHub App.', 'write_permissions')
         identifier = item.get('id')
         if type(identifier) is not int or identifier <= 0:
             raise ConnectionError('GitHub returned an invalid installation ID.')
@@ -213,7 +231,7 @@ async def discover(cfg, token):
             if valid_repo(name):
                 repos.add(name)
         if len(repos) > MAX_REPOS:
-            raise ConnectionError('Select at most 50 repositories in GitHub installation settings.')
+            raise ConnectionError('Select at most 50 repositories in GitHub installation settings.', 'repository_limit')
     return login, sorted(repos)
 
 
@@ -311,17 +329,22 @@ def install(app, gateway):
         return response
 
     @app.get(CALLBACK, dependencies=protected)
-    async def callback(request: Request, code: str = '', state: str = ''):
+    async def callback(request: Request, code: str = '', state: str = '', error: str = ''):
         cfg = config()
         prune()
         if not cfg or not state or not secrets.compare_digest(state, request.cookies.get(COOKIE, '')):
             raise HTTPException(400, 'Invalid GitHub authorization state. Start from CREW AI.')
         pending = PENDING.pop(state, None)
-        if not pending or not code or len(code) > 2048:
+        if not pending:
             raise HTTPException(400, 'GitHub authorization expired or was cancelled. Reconnect.')
         pid = pending['project']
-        result = 'error'
+        result, reason = 'error', 'provider_error'
+        stage = 'authorization'
         try:
+            if error == 'access_denied':
+                raise ConnectionError('Authorization cancelled.', 'cancelled')
+            if error or not code or len(code) > 2048:
+                raise ConnectionError('Authorization expired or invalid.', 'authorization_expired')
             async with LOCK:
                 with closing(gateway['db']()) as c:
                     workspace_store.project(c, pid)
@@ -329,8 +352,9 @@ def install(app, gateway):
                     redirect_uri=cfg['callback'], code_verifier=pending['verifier']))
                 login, repos = await discover(cfg, r['token'])
                 if not repos:
-                    raise ConnectionError('Install the app on selected repositories first.')
+                    raise ConnectionError('Install the app on selected repositories first.', 'install_required')
                 r.update(login=login, repos=repos)
+                stage = 'storage'
                 with closing(gateway['db']()) as c, c:
                     project = workspace_store.project(c, pid)
                     settings = project['settings']
@@ -340,10 +364,16 @@ def install(app, gateway):
                               (json.dumps(settings), time.time(), pid))
                     save(pid, r)
                 result = 'connected'
-        except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, HTTPException):
-            # No provider response, credential, authorization code or traceback is sent to UI.
-            pass
-        response = RedirectResponse('/?' + urlencode({'github': result, 'project_id': pid}), status_code=303)
+        except ConnectionError as exc:
+            reason = exc.reason if exc.reason in FAILURE_REASONS else 'provider_error'
+        except httpx.HTTPError:
+            reason = 'network_error'
+        except (OSError, ValueError, TypeError, KeyError, HTTPException):
+            reason = 'storage_error' if stage == 'storage' else 'provider_error'
+        params = {'github': result, 'project_id': pid}
+        if result == 'error':
+            params['github_reason'] = reason
+        response = RedirectResponse('/?' + urlencode(params), status_code=303)
         response.delete_cookie(COOKIE, path=CALLBACK, secure=True, httponly=True, samesite='lax')
         return response
 
