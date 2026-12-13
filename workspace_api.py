@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import plugin_registry
 import github_tools
+import github_connection
 import tool_routing
 import workspace_store as store
 
@@ -58,9 +59,9 @@ def freeze(c, req):
     if req.python and 'python' not in enabled and not custom:
         raise HTTPException(403,'No Python tool is enabled in this project')
     github_repos=[]
-    if getattr(req,'github',False) and routing['mode']!='off':
+    if routing.get('github',getattr(req,'github',False)) and routing['mode']!='off':
         if 'github' not in enabled:raise HTTPException(403,'GitHub is disabled in this project')
-        if not github_tools.configured(project['id']):raise HTTPException(503,'GitHub is not configured for this project')
+        if not github_tools.configured(project['id']):raise HTTPException(503,'Connect GitHub and select repositories in workspace Plugins first.')
         github_repos=github_tools.allowed(project['id'])
     import research_store
     # Validate aggregate input/extracted memory policy before freezing or materializing file bytes.
@@ -130,6 +131,7 @@ def install(app,gateway):
             c.execute('DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM project_conversations WHERE project_id=?)',(identifier,))
             c.execute('DELETE FROM research_files WHERE id IN (SELECT file_id FROM project_files WHERE project_id=?)',(identifier,))
             c.execute('DELETE FROM projects WHERE id=?',(identifier,))
+        await github_connection.disconnect(identifier)
         await gateway['app'].state.analysis_runs.purge(run_ids)
         from fastapi.responses import Response
         return Response(status_code=204)

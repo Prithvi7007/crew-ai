@@ -5,6 +5,7 @@ import json
 import base64
 from urllib.parse import quote
 import httpx
+import github_connection
 
 REPO = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 REF = re.compile(r'^[A-Za-z0-9_.\-/]{1,200}$')
@@ -13,6 +14,8 @@ TOOL = {'type':'function','function':{'name':'github_read','description':'Read a
  'parameters':{'type':'object','properties':{'operation':{'type':'string','enum':['repositories','directory','file','issues','pulls','runs']},'repository':{'type':'string'},'path':{'type':'string'},'ref':{'type':'string'}},'required':['operation'],'additionalProperties':False}}}
 
 def allowed(project):
+    if github_connection.selected():
+        return github_connection.allowed(project)
     try:
         value=json.loads(os.getenv('CREW_GITHUB_PROJECT_REPOS','{}'))
         entries=value.get(project,[]) if isinstance(value,dict) else []
@@ -21,6 +24,8 @@ def allowed(project):
         return []
 
 def configured(project):
+    if github_connection.selected():
+        return bool(github_connection.config() and allowed(project))
     return bool(os.getenv('CREW_GITHUB_READ_TOKEN') and allowed(project))
 
 def redact(obj, token):
@@ -41,8 +46,13 @@ async def request(endpoint,params,token):
             return json.loads(data)
 
 async def execute(args,project,frozen_repos):
-    token=os.getenv('CREW_GITHUB_READ_TOKEN','')
-    repos=sorted(set(frozen_repos)&set(allowed(project)))
+    if github_connection.selected():
+        try:token,live_repos=await github_connection.access(project)
+        except (httpx.HTTPError,OSError,ValueError,TypeError,KeyError):
+            return {'error':'GitHub connection unavailable; reconnect or check the installation permissions.'}
+    else:
+        token=os.getenv('CREW_GITHUB_READ_TOKEN','');live_repos=allowed(project)
+    repos=sorted(set(frozen_repos)&set(live_repos))
     if not token or not repos:return {'error':'GitHub is not configured for this project.'}
     if not isinstance(args,dict) or set(args)-{'operation','repository','path','ref'}:return {'error':'Invalid GitHub arguments.'}
     op=args.get('operation')

@@ -16,19 +16,22 @@ class Element {
   querySelectorAll(){return this.children.flatMap(x=>[x,...x.querySelectorAll()]).filter(x=>['input','button'].includes(x.tag));}
   addEventListener(kind,fn){this.listeners[kind]=fn;}
   setAttribute(k,v){this[k]=v;}
+  click(){if(!this.disabled)return this.onclick?.();}
   showModal(){this.open=true;}
   close(){this.open=false;}
   focus(){}
 }
-async function client(){
+async function client(search=''){
   const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
   const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
-  const lab={element,requests:[],runs:[],intercept:null};let context;const session=new Map();
+  const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();
   const api=async(path,options={})=>{
     lab.requests.push({path,options});const held=lab.intercept?.(path,options);if(held)return held;
     const u=new URL(path,'https://fixture.invalid');
     if(u.pathname==='/api/projects')return response(projects);
+    if(u.pathname==='/api/plugins')return response([{key:'github',id:'github',name:'GitHub',version:'builtin',runtime:'builtin',description:'GitHub read access',access:'Read only'}]);
+    if(u.pathname==='/api/github/status')return response({configured:true,connected:true,account:'fixture-owner',repository_count:1,install_url:'https://github.com/apps/fixture/installations/new'});
     if(u.pathname==='/api/runs')return response(options.method==='POST'?{...lab.saved,id:'saved'}:lab.runs);
     if(u.pathname==='/api/runs/saved')return response(lab.saved);
     throw Error('Unexpected request '+path);
@@ -37,7 +40,7 @@ async function client(){
     connectionControls(){},cid:()=>null,setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},showDurableChat:async run=>{lab.shown=run;},renderMarkdown(){}};
   context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag),querySelectorAll:()=>[],hidden:false,addEventListener(){}},
     CrewChatUI:ui,CrewResearch:{reset(){},refresh:async()=>{},snapshot:()=>({file_ids:[]}),render(){}},
-    crypto:{randomUUID},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,AbortSignal,window:{addEventListener(){}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
+    crypto:{randomUUID},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,URLSearchParams,AbortSignal,history:{replaceState(_state,_title,path){lab.replacedUrls.push(path);}},window:{addEventListener(){},location:{search,pathname:'/',assign(path){lab.navigated=path;}}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
   vm.runInContext(source,context);await tick();
   lab.switch=async id=>{element('project-select').value=id;await element('project-select').onchange();};
   lab.workspace=context.CrewWorkspace;lab.session=session;lab.pollChat=()=>lab.chatTick();
@@ -98,4 +101,18 @@ test('durable normal chat retries a lost acknowledgement with the exact same key
   assert.equal(bodies.length,2);assert.deepEqual(bodies[0],bodies[1]);
   assert.equal(lab.shown.id,'saved');assert.equal(lab.element('prompt').value,'A newer unsent draft');
   assert.equal(lab.session.has('crew.pending-chat.v1'),false);
+});
+
+
+test('GitHub OAuth return selects the authorized workspace and clears callback parameters',async()=>{
+  const lab=await client('?github=connected&project_id=p2');
+  await tick();
+  assert.equal(lab.workspace.project.id,'p2');
+  assert.equal(lab.element('project-select').value,'p2');
+  assert.deepEqual(lab.replacedUrls,['/']);
+  assert.equal(lab.element('plugin-dialog').open,true);
+  assert.match(lab.element('plugin-error').textContent,/GitHub connected/);
+  assert.ok(lab.requests.some(r=>r.path==='/api/github/status?project_id=p2'));
+  const section=lab.element('plugin-list').children[0];
+  assert.ok(section.children.some(x=>x.textContent.includes('fixture-owner')));
 });
