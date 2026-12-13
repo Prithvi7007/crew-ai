@@ -102,6 +102,7 @@ def freeze(c, req):
             raise HTTPException(403,'GitHub is disabled in this project. Enable it in workspace Plugins to retrieve repository data.')
     routing = tool_routing.route(req, enabled, previous, prior_github=bool(prior))
     if diagnostic:
+        routing['github']=False
         routing['repository_diagnostic']={'prior':prior,'enabled':'github' in enabled,
             'configured':'github' in enabled and github_tools.configured(project['id'])}
     elif task:

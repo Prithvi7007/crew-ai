@@ -18,7 +18,10 @@ def test_contract_and_context():
     prior={'operation':'directory','repository':REPO}
     assert rt.task("Review it's functionality",prior,[REPO])['kind']=='review'
     assert rt.task('Dig into the langgraph tool execution',prior,[REPO])['repository']==REPO
-    assert rt.task('Read agent_workflow.py',prior,[REPO]) is None or rt.task('Read agent_workflow.py',prior,[REPO])['kind']=='file'
+    assert rt.task('Read agent_workflow.py',prior,[REPO])=={'kind':'file','repository':REPO,'path':'agent_workflow.py'}
+    assert rt.task('Review owner/ungranted',prior,[REPO])['repository']=='owner/ungranted'
+    assert rt.task('Review owner/first and owner/second',prior,[REPO])['repository'] is None
+    assert rt.task('Review how crew ai works',None,[REPO]) is None
     assert rt.task('Can you pull up my crew ai repo',None,[REPO])=={'kind':'directory','repository':REPO}
     assert rt.task('What is the weather?',prior,[REPO]) is None
     assert rt.task("Don't use GitHub; review its functionality",prior,[REPO]) is None
@@ -38,7 +41,9 @@ def test_evidence_coverage_and_recovery():
     second=tool('G5',{'repository':REPO,'path':'agent_control.py','text':'def required_tools(): pass'})
     report=rt.coverage(task,[directory,first,second])
     assert report['sufficient'] and report['partial']
-    assert rt.validate_answer('Workflow [G2], control [G5].',report)
+    assert rt.validate_answer('Directory [G1]. Workflow and control [G2, G5].',report)
+    assert not rt.validate_answer('Workflow and control [G2, G5]. I have no GitHub access.',report)
+    assert not rt.validate_answer('Workflow and control [G2, G5] [G99].',report)
     assert not rt.validate_answer('Flask application [G1].',report)
     assert rt.next_read(task,[directory,first,second],[REPO]) is None
     assert rt.next_read(task,[],['owner/other']) is None

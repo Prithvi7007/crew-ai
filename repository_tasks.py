@@ -15,6 +15,7 @@ REPO_WORD = re.compile(r'\b(?:github|repo(?:sitory|sitories)?|codebase)\b', re.I
 RETRIEVE = re.compile(r'\b(?:pull|fetch|retrieve|show|open|list|read|access|inspect|find)\b', re.I)
 NEGATIVE = re.compile(r"\b(?:no|without|don't|do not|never)\s+(?:use\s+|read\s+|access\s+)?(?:github|repos?|repositories|tools?)\b", re.I)
 DIAGNOSTIC = re.compile(r'^\s*(?:why(?:\s+(?:not|did\s+(?:it|that|you)\s+fail|couldn.t\s+you))?|what\s+went\s+wrong|what\s+happened)[?.!\s]*$',re.I)
+EXPLICIT_REPO = re.compile(r'(?<![\w./-])[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?![\w./-])')
 RETRY = re.compile(r'^\s*(?:try\s+again|retry|go\s+ahead|do\s+it(?:\s+now)?)[?.!\s]*$',re.I)
 FILE = re.compile(r'(?<![\w./-])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|js|jsx|ts|tsx|go|rs|java|cs|cpp|c|rb|php|swift|kt|md|toml|yaml|yml|json|sql)(?![\w.-])', re.I)
 CODE = frozenset(('.py','.js','.jsx','.ts','.tsx','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt','.sql'))
@@ -33,14 +34,14 @@ def contextual(text):
     return bool(not NEGATIVE.search(text) and (ANALYSIS.search(text) and REFERENT.search(text) or RETRY.fullmatch(text)))
 
 def related(text):
-    return contextual(text) or bool(not NEGATIVE.search(text) and (REPO_WORD.search(text) or DIAGNOSTIC.fullmatch(text)))
+    return contextual(text) or bool(not NEGATIVE.search(text) and (REPO_WORD.search(text) and (RETRIEVE.search(text) or ANALYSIS.search(text)) or DIAGNOSTIC.fullmatch(text)))
 
 def named_repo(text,repos):
     lower=text.casefold()
     exact=[r for r in repos if re.search(r'(?<![\w./-])'+re.escape(r.casefold())+r'(?![\w./-])',lower)]
     if len(exact)==1:return exact[0]
     normalized=' '+' '.join(words(text))+' '
-    matches=[r for r in repos if ' '+' '.join(words(r.rsplit('/',1)[-1]))+' ' in normalized]
+    matches=[r for r in repos if r.rsplit('/',1)[-1].casefold() not in ('repo','repository','repos','code') and ' '+' '.join(words(r.rsplit('/',1)[-1]))+' ' in normalized]
     return matches[0] if len(matches)==1 else None
 
 def task(text,prior,repos):
@@ -48,8 +49,16 @@ def task(text,prior,repos):
     prior=prior or {}
     if DIAGNOSTIC.fullmatch(text) and prior.get('status')=='incomplete':
         return {'kind':'diagnostic','repository':prior.get('repository')}
-    target=named_repo(text,repos)
-    context=bool(prior and contextual(text))
+    paths=list(dict.fromkeys(FILE.findall(text)))
+    explicit=[r for r in dict.fromkeys(EXPLICIT_REPO.findall(text)) if r not in paths]
+    # An explicit different target must not silently inherit the previous one.
+    # Unrecognized names fail closed against the current grant.
+    if len(explicit)>1:
+        return {'kind':'review','repository':None,'terms':terms(text)} if ANALYSIS.search(text) else None
+    target=explicit[0] if explicit else named_repo(text,repos) if REPO_WORD.search(text) or prior else None
+    if explicit:
+        target=next((r for r in repos if r.casefold()==target.casefold()),target)
+    context=bool(prior and (contextual(text) or paths and RETRIEVE.search(text)))
     if not target and context:
         target=prior.get('repository')
         if not target and len(repos)==1:target=repos[0]
@@ -57,7 +66,6 @@ def task(text,prior,repos):
         old=prior['task']
         if old.get('kind') in ('directory','file','review'):
             return {**old,'repository':target or old.get('repository')}
-    paths=list(dict.fromkeys(FILE.findall(text)))
     anchored=bool(target or context or REPO_WORD.search(text) and (ANALYSIS.search(text) or paths))
     if not anchored:return None
     if not target and len(repos)==1:target=repos[0]
@@ -118,6 +126,7 @@ def coverage(task,messages):
         relevant=[p for p in discovered if PurePosixPath(p).suffix.casefold() in CODE and score(p,task)]
         if relevant:sufficient=sufficient and any(score(p,task) for p in code)
     return {'sufficient':bool(sufficient),'labels':[x[0] for x in selected],
+            'allowed_labels':sorted({label for _,label,_,_ in rows}),
             'files':sorted(files),'directories':sorted(directories),
             'partial':any(x[1] for x in selected)}
 
@@ -171,11 +180,12 @@ def next_read(task,messages,authorized):
     return None
 
 def validate_answer(text,report):
-    cited=set(re.findall(r'\[(G[1-9]\d*)\]',text))
+    groups=re.findall(r'\[(G[1-9]\d*(?:\s*[,;]\s*G[1-9]\d*)*)\]',text)
+    cited={label for group in groups for label in re.findall(r'G[1-9]\d*',group)}
     required=set(report['labels'])
     # This checks provenance/coverage, not the truth of every natural-language claim.
-    return bool(text.strip() and required and required<=cited and cited<=required
-                and not re.search(r"\b(?:i (?:do not|don't) have|i (?:cannot|can't)) (?:access|.*github access)\b",text,re.I))
+    denial=re.search(r"\bi (?:have no|do not have|don't have|cannot|can't) (?:access|github access)\b",text,re.I)
+    return bool(text.strip() and required and required<=cited and cited<=set(report['allowed_labels']) and not denial)
 
 def guidance(task):
     return ('Repository evidence contract: '+json.dumps(task,ensure_ascii=False)+
