@@ -40,7 +40,7 @@ async function client(search=''){
     connectionControls(){},cid:()=>null,setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},showDurableChat:async run=>{lab.shown=run;},renderMarkdown(){}};
   context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag),querySelectorAll:()=>[],hidden:false,addEventListener(){}},
     CrewChatUI:ui,CrewResearch:{reset(){},refresh:async()=>{},snapshot:()=>({file_ids:[]}),render(){}},
-    crypto:{randomUUID},Date:{now:()=>lab.now??0},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,URLSearchParams,AbortSignal,history:{replaceState(_state,_title,path){lab.replacedUrls.push(path);}},window:{addEventListener(){},location:{search,pathname:'/',assign(path){lab.navigated=path;}}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
+    crypto:{randomUUID},Date:class extends Date{static now(){return lab.now??0;}},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,URLSearchParams,AbortSignal,history:{replaceState(_state,_title,path){lab.replacedUrls.push(path);}},window:{addEventListener(){},location:{search,pathname:'/',assign(path){lab.navigated=path;}}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
   vm.runInContext(source,context);await tick();
   lab.switch=async id=>{element('project-select').value=id;await element('project-select').onchange();};
   lab.workspace=context.CrewWorkspace;lab.session=session;lab.pollChat=()=>lab.chatTick();
@@ -134,7 +134,7 @@ test('GitHub connection action validates navigation and allows retry on failure'
   const lab=await client();
   await lab.element('plugins-open').onclick();
   const section=lab.element('plugin-list').children[0];
-  const connect=section.children.find(x=>x.tag==='button'&&x.textContent.includes('Connect GitHub'));
+  const connect=section.children.find(x=>x.tag==='button'&&/connect github/i.test(x.textContent));
   lab.intercept=(path)=>path==='/api/github/connect'?response({url:'https://evil.example/login/oauth/authorize'}):undefined;
   await connect.onclick();
   assert.equal(lab.navigated,undefined);
