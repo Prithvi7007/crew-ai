@@ -176,10 +176,16 @@
     const details=node('details',undefined,'metrics context-result');details.append(node('summary',`Context usage${allocation.omitted_messages ? ' · '+allocation.omitted_messages+' messages omitted' : ''}`),node('p',`Input estimate ${allocation.input_bytes}/${allocation.budget_bytes} UTF-8 bytes · ${allocation.omitted_messages} historical messages omitted · not tokenizer counts`));if(allocation.generation){const g=allocation.generation;details.append(node('p',`Auto allocation: ${g.context.toLocaleString()} context tokens · up to ${g.output_tokens.toLocaleString()} output tokens per model call · summary history`));if(!g.metadata_verified)details.append(node('p','Model metadata unavailable; conservative context fallback used.','tool-warning'));}parent.append(details);
   }
   function renderMemory(parent,memory) {
-    parent.querySelector('.memory-result')?.remove();
-    if(!memory || (!(memory.used||[]).length && !(memory.saved||[]).length && !memory.summary && !(memory.warnings||[]).length && !Object.keys(memory.capture_metrics||{}).length && !Object.keys(memory.summary_metrics||{}).length))return;
+    const old=parent.querySelector('.memory-result');
+    const wasOpen=old?.open || false;
+    old?.remove();
+    if(!memory || (!memory.capture_status && !(memory.used||[]).length && !(memory.saved||[]).length && !memory.summary && !(memory.warnings||[]).length && !Object.keys(memory.capture_metrics||{}).length && !Object.keys(memory.summary_metrics||{}).length))return;
     const details=node('details',undefined,'memory-result');
-    details.append(node('summary',`Memory · ${(memory.used||[]).length} used · ${(memory.saved||[]).length} saved`));
+    details.open=wasOpen;
+    const capturePending=memory.capture_status==='queued' || memory.capture_status==='running';
+    const captureLabel=capturePending?' · capture pending':memory.capture_status==='skipped'?' · capture skipped':memory.capture_status==='failed'?' · capture failed':'';
+    details.append(node('summary',`Memory · ${(memory.used||[]).length} used · ${(memory.saved||[]).length} saved${captureLabel}`));
+    if(capturePending)details.append(node('p','Your response is saved. Automatic memory capture runs when inference is idle.'));
     for(const [label,items] of [['Recalled project facts',memory.used||[]],['Saved from your message',memory.saved||[]]]) {
       if(!items.length)continue;details.append(node('b',label));const list=node('ul');
       for(const item of items)list.append(node('li',item.key+': '+item.text));details.append(list);
@@ -190,6 +196,38 @@
     if(Object.keys(memory.summary_metrics||{}).length || Object.keys(memory.capture_metrics||{}).length)details.append(node('small',`Memory tokens: summary ${memory.summary_metrics?.prompt_eval_count||0} in / ${memory.summary_metrics?.eval_count||0} out · capture ${memory.capture_metrics?.prompt_eval_count||0} in / ${memory.capture_metrics?.eval_count||0} out`));
     if(memory.capture_s || memory.maintenance_s)details.append(node('small',`Memory maintenance: ${((memory.capture_s||0)+(memory.maintenance_s||0)).toFixed(2)}s`));
     parent.append(details);
+    const ref=memory.capture_ref;
+    if(capturePending && ref && typeof ref.conversation_id==='string' && Number.isSafeInteger(ref.message_id)){
+      const project=globalThis.CrewWorkspace?.project.id;
+      const url=scoped('/api/conversation-memory/'+encodeURIComponent(ref.conversation_id)+'/captures/'+encodeURIComponent(ref.message_id));
+      const active=()=>details.isConnected && globalThis.CrewWorkspace?.project.id===project;
+      let delay=750;
+      async function refreshCapture(){
+        if(!active())return;
+        if(document.hidden){setTimeout(refreshCapture,1500);return;}
+        try{
+          const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+          if(!active())return;
+          if(r.status===404){
+            renderMemory(parent,{...memory,capture_status:'skipped',warnings:[...(memory.warnings||[]),'Memory capture no longer exists.']});
+            return;
+          }
+          if(!r.ok)throw Error('Memory status unavailable');
+          const updated=await r.json();
+          if(!active())return;
+          if(updated.capture_status==='queued' || updated.capture_status==='running'){
+            delay=1000;
+          }else{
+            renderMemory(parent,updated);
+            return;
+          }
+        }catch{
+          delay=Math.min(delay*2,15000);
+        }
+        if(active())setTimeout(refreshCapture,delay);
+      }
+      setTimeout(refreshCapture,delay);
+    }
   }
   globalThis.CrewResearch = {
     snapshot() {

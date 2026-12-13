@@ -95,7 +95,11 @@ def remove(c,project_id,identifier,version):
 
 
 def clear(c,project_id):
-    pid=scope(c,project_id);c.execute('DELETE FROM project_memories WHERE project_id=?',(pid,))
+    pid=scope(c,project_id)
+    c.execute('INSERT OR IGNORE INTO memory_versions(project_id) VALUES (?)',(pid,))
+    if not c.execute('DELETE FROM project_memories WHERE project_id=?',(pid,)).rowcount:
+        # Clearing an empty collection must invalidate pending automatic captures too.
+        c.execute('UPDATE memory_versions SET revision=revision+1 WHERE project_id=?',(pid,))
 
 
 def context(items):

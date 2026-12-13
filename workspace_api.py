@@ -14,6 +14,7 @@ import github_tools
 import agent_control
 import task_planning
 import tool_context
+import memory_queue
 import github_connection
 import tool_routing
 import workspace_store as store
@@ -93,7 +94,7 @@ def freeze(c, req):
         files.append({'id':identifier,'name':row['name'],'size':row['size'],
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'github_repos':github_repos,'agent_controller':agent_control.VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION}
+            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'github_repos':github_repos,'agent_controller':agent_control.VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
 
 
 def install(app,gateway):

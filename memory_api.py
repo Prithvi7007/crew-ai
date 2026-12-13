@@ -1,5 +1,6 @@
 """Authenticated project memory management; all writes are explicit user actions here."""
 from contextlib import closing
+import json
 from typing import Literal
 from fastapi import Depends,HTTPException,Query,Response
 from pydantic import BaseModel,ConfigDict,Field
@@ -48,3 +49,14 @@ def install(app,gateway):
             workspace_store.owns(c,'conversation',cid,project_id)
             row=c.execute('SELECT * FROM conversation_summaries WHERE conversation_id=?',(cid,)).fetchone()
             return dict(row) if row else {'conversation_id':cid,'summary':None}
+
+    @app.get('/api/conversation-memory/{cid}/captures/{message_id}',dependencies=protected)
+    async def capture_status(cid:str,message_id:int,project_id:str|None=None):
+        with closing(gateway['db']()) as c:
+            workspace_store.owns(c,'conversation',cid,project_id)
+            row=c.execute("""SELECT json_extract(e.evidence,'$.memory') AS memory
+                FROM memory_capture_jobs j JOIN research_evidence e ON e.message_id=j.assistant_id
+                WHERE j.assistant_id=? AND j.conversation_id=? AND j.project_id=?""",
+                (message_id,cid,workspace_store.key(project_id))).fetchone()
+            if not row or not row['memory']:raise HTTPException(404,'Memory capture not found in this conversation')
+            return json.loads(row['memory'])
