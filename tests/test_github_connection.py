@@ -208,6 +208,7 @@ def test_disconnected_github_submission_is_actionable_conflict(app_config,monkey
     monkeypatch.setattr(workspace_api.plugin_registry,'resolve',lambda c,enabled:[])
     req=SimpleNamespace(project_id='personal',conversation_id=None,content='List my GitHub repositories',
                         tool_mode='auto',github=False,web_search=False,python=False,file_ids=[])
+    req.model_copy=lambda update: SimpleNamespace(**{**vars(req),**update})
     with pytest.raises(HTTPException) as error:
         workspace_api.freeze(None,req)
     assert error.value.status_code==409
