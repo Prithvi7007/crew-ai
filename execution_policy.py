@@ -32,8 +32,10 @@ def plan(req, schemas, expected, legacy_limit):
     # to silently override operator settings.
     names = [s['function']['name'] for s in schemas]
     allowed = {category(name) for name in names}
-    complex_task = bool(expected or getattr(req,'file_ids',[]) or len(allowed)>1 or COMPLEX.search(req.content))
-    caps = {'web':10,'python':8,'github':4,'plugin':3} if complex_task else dict.fromkeys(CATEGORIES,3)
+    repo_task=(getattr(req,'_plan',None) or {}).get('routing',{}).get('repository_task',{})
+    review=repo_task.get('kind')=='review'
+    complex_task = bool(expected or getattr(req,'file_ids',[]) or len(allowed)>1 or COMPLEX.search(req.content) or review)
+    caps = {'web':10,'python':8,'github':6 if review else 4,'plugin':3} if complex_task else dict.fromkeys(CATEGORIES,3)
     if legacy_limit != DEFAULT_SHARED:
         caps = {k:min(v,max(0,legacy_limit)) for k,v in caps.items()}
     caps = {k:v if k in allowed else 0 for k,v in caps.items()}
