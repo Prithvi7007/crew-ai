@@ -9,6 +9,7 @@ import re
 import sys
 
 FORMATS = {
+    'png': re.compile(r'\bpng\b', re.I),
     'pdf': re.compile(r'\bpdf\b', re.I),
     'docx': re.compile(r'\b(?:docx|word document)\b', re.I),
     'xlsx': re.compile(r'\b(?:xlsx|excel|spreadsheet)\b', re.I),
@@ -86,5 +87,5 @@ def final_text(expected, evidence):
         parts.append('Created and structurally verified: ' + ', '.join(present) + '. Use the download buttons in the Python results.')
     if absent:
         parts.append('I could not generate a verified ' + ', '.join(k.upper() for k in absent) +
-                     ' document within this run. The tool results show the available error details. No successful file creation is claimed for the missing formats.')
+                     (' file' if 'png' in absent else ' document')+' within this run. The tool results show the available error details. No successful file creation is claimed for the missing formats.')
     return '\n\n'.join(parts)
