@@ -207,7 +207,7 @@ function turn(role, text = '') {
   scroll();
   return { element, body };
 }
-async function history() {
+async function refreshHistory() {
   clearTimeout(searchTimer);
   currentQuery = $('history-search').value.trim();
   const seq = ++searchSeq;
@@ -258,7 +258,7 @@ async function openChat(id) {
     });
     globalThis.CrewResearch?.reset();
     updateToolbar();
-    await history();
+    await refreshHistory();
     status('');
   } catch (error) { status(error.message); }
 }
@@ -272,7 +272,7 @@ $('new').onclick = () => {
   $('messages').innerHTML = welcome;
   updateToolbar();
   status('');
-  history().catch(error => status(error.message));
+  refreshHistory().catch(error => status(error.message));
   $('prompt').focus();
 };
 $('messages').addEventListener('click', event => {
@@ -424,7 +424,7 @@ async function connect() {
 }
 $('retry').onclick = async () => {
   await connect();
-  try { await history(); } catch (error) { status(error.message); }
+  try { await refreshHistory(); } catch (error) { status(error.message); }
 };
 function setBusy(value) {
   busy = value;
@@ -460,7 +460,7 @@ $('history-search').addEventListener('input', () => {
   ++searchSeq;
   searchTimer = setTimeout(() => {
     currentQuery = $('history-search').value.trim();
-    history().catch(error => status(error.message));
+    refreshHistory().catch(error => status(error.message));
   }, 200);
 });
 
@@ -510,7 +510,7 @@ $('dlg-rename').querySelector('form').onsubmit = async (e) => {
     $('dlg-rename').close();
     renamePending = false;
     $('rename-cancel').disabled = false;
-    try { await history(); status('Conversation renamed'); }
+    try { await refreshHistory(); status('Conversation renamed'); }
     catch (refreshErr) { status('Conversation renamed; history refresh failed: ' + refreshErr.message + '. Use Retry connection to refresh history.'); }
   } catch (error) {
     renamePending = false;
@@ -556,7 +556,7 @@ $('dlg-delete').querySelector('form').onsubmit = async (e) => {
     deletePending = false;
     $('delete-cancel').disabled = false;
     removeSidebarEntry(targetCid);
-    try { await history(); status('Conversation deleted'); }
+    try { await refreshHistory(); status('Conversation deleted'); }
     catch (refreshErr) { status('Conversation deleted; history refresh failed: ' + refreshErr.message + '. Use Retry connection to refresh history.'); }
     $('prompt').focus();
   } catch (error) {
@@ -575,7 +575,7 @@ document.querySelectorAll('dialog').forEach(dialog => {
 });
 
 globalThis.CrewChatUI = {
-  history, status, turn, renderMarkdown, api, setBusy, openChat,
+  history: refreshHistory, status, turn, renderMarkdown, api, setBusy, openChat,
   cid:()=>cid,
   reset() { durableView=null;++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;updateToolbar(); },
   async showDurableChat(run) {
@@ -645,6 +645,6 @@ globalThis.CrewChatUI = {
   connectionControls
 };
 connect();
-history().catch(error => status(error.message));
+refreshHistory().catch(error => status(error.message));
 setInterval(pollHealth, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pollHealth(); });
