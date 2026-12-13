@@ -38,7 +38,7 @@ from pptx.util import Inches
 from PIL import Image
 
 out = Path('/work/output')
-out.mkdir()
+out.mkdir(exist_ok=True)
 pdf = canvas.Canvas(str(out / 'itinerary.pdf'))
 pdf.drawString(72, 720, 'Colorado itinerary')
 pdf.save()
@@ -99,7 +99,7 @@ assert abs(stats.linregress(x,y).slope-2)<1e-8
 assert abs(LinearRegression().fit(x[:,None],y).coef_[0]-2)<1e-8
 assert abs(sm.OLS(y,sm.add_constant(x)).fit().params[1]-2)<1e-8
 out = Path('/work/output')
-out.mkdir()
+out.mkdir(exist_ok=True)
 sns.lineplot(x=x,y=y)
 plt.savefig(out / 'chart.png')
 px.line(x=x,y=y).write_json(out / 'chart.json')
