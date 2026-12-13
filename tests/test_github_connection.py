@@ -80,3 +80,67 @@ def test_auto_routing_is_permission_bound():
     assert not route('List my GitHub repositories',['github'],'manual')
     assert not route("Don't access GitHub",['github'])
     assert not route('What is GitHub?',['github'])
+
+
+def test_callback_state_pkce_and_no_secret_in_database(app_config,monkeypatch,tmp_path):
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.testclient import TestClient
+    import sqlite3
+    import workspace_store
+    def db():
+        c=sqlite3.connect(tmp_path/'chat.db')
+        c.row_factory=sqlite3.Row
+        workspace_store.schema(c)
+        return c
+    def auth(request:Request):
+        if request.headers.get('authorization')!='Basic fixture-owner':
+            raise HTTPException(401,'Authentication required')
+    app=FastAPI()
+    gh.install(app,{'auth':auth,'db':db})
+    gh.PENDING.clear()
+    exchanged=[]
+    async def exchange(cfg,**fields):
+        exchanged.append(fields)
+        return {'access_token':'fixture-user-token','refresh_token':'fixture-refresh-token',
+                'expires_in':28800,'refresh_token_expires_in':100000}
+    async def discover(cfg,token):
+        return 'owner',['owner/repo']
+    monkeypatch.setattr(gh,'exchange',exchange)
+    monkeypatch.setattr(gh,'discover',discover)
+    headers={'Authorization':'Basic fixture-owner','Origin':'https://crew.example'}
+    with TestClient(app,base_url='https://crew.example',headers=headers,follow_redirects=False) as c:
+        assert c.post('/api/github/connect',headers={'Origin':'https://evil.example'}).status_code==403
+        assert c.post('/api/github/connect',headers={'Authorization':'bad'}).status_code==401
+        started=c.post('/api/github/connect')
+        assert started.status_code==200
+        parsed=urlsplit(started.json()['url']);q=parse_qs(parsed.query)
+        assert parsed.hostname=='github.com' and q['code_challenge_method']==['S256']
+        assert c.get('/api/github/callback?state=wrong&code=fixture').status_code==400
+        assert not exchanged
+        state=q['state'][0]
+        response=c.get('/api/github/callback',params={'state':state,'code':'fixture'})
+        assert response.status_code==303
+        assert response.headers['location'].startswith('/?github=connected')
+        verifier=exchanged[0]['code_verifier']
+        challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+        assert q['code_challenge']==[challenge]
+        status=c.get('/api/github/status').json()
+        assert status['connected'] and status['repository_count']==1
+        assert 'fixture-user-token' not in json.dumps(status)
+        assert c.get('/api/github/callback',params={'state':state,'code':'fixture'}).status_code==400
+        with db() as conn:
+            assert 'github' in workspace_store.project(conn,'personal')['settings']['plugins']
+            assert 'fixture-user-token' not in '\n'.join(conn.iterdump())
+        assert c.post('/api/github/disconnect').status_code==200
+        assert not c.get('/api/github/status').json()['connected']
+
+
+def test_discover_rejects_write_permissions(app_config,monkeypatch):
+    async def api(path,token,**params):
+        if path=='/user':
+            return {'login':'owner'}
+        assert path=='/user/installations'
+        return {'total_count':1,'installations':[{'id':1,'app_slug':'crew-test','permissions':{'contents':'write'}}]}
+    monkeypatch.setattr(gh,'api',api)
+    with pytest.raises(gh.ConnectionError,match='read-only'):
+        asyncio.run(gh.discover(app_config,'fixture-user-token'))
