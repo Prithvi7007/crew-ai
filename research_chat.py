@@ -29,6 +29,9 @@ MIN_RESEARCH_BUDGET = 200
 
 def tool_schemas(req, plan):
     result = []
+    candidates=plan.get('routing',{}).get('semantic_candidates',[])
+    if 'run_python' in candidates and 'python' in plan['enabled'] and not getattr(req,'python',False):
+        result.append(python_tools.TOOL)
     if getattr(req, 'python', False):
         if 'python' in plan['enabled']:
             result.append(python_tools.TOOL)
@@ -45,7 +48,7 @@ def tool_schema_bytes(req, plan):
 
 
 def context_reserve(req, plan):
-    if not (getattr(req, 'file_ids', None) or getattr(req, 'web_search', False) or getattr(req, 'python', False) or plan.get('github_repos')):
+    if not (getattr(req, 'file_ids', None) or getattr(req, 'web_search', False) or getattr(req, 'python', False) or plan.get('github_repos') or plan.get('routing',{}).get('semantic_candidates')):
         return 0
     return RESEARCH_HEADER_RESERVE + MIN_RESEARCH_BUDGET + tool_schema_bytes(req, plan)
 
@@ -66,13 +69,14 @@ def context_message(sources, warnings, inputs, python):
 async def prepare(req, connection, previous):
     plan = getattr(req,'_plan',None) or {'instructions':'','enabled':['files','web','python'],'plugins':[]}
     for fid in req.file_ids: workspace_store.owns(connection,'file',fid,getattr(req,'project_id',None))
+    optional_python='run_python' in plan.get('routing',{}).get('semantic_candidates',[])
     chunks, inputs = research_store.selected(connection, req.file_ids, include_data=req.python)
     instructions = plan['instructions']
     capacity = (req.context - getattr(req,'output_tokens',0)) * 3 - tool_schema_bytes(req, plan)
     sources, warnings = [], []
     overhead = sum(len(m['content'].encode()) for m in previous) + len(req.content.encode()) + len(instructions.encode())
     budget = capacity - overhead - RESEARCH_HEADER_RESERVE
-    if budget < MIN_RESEARCH_BUDGET and (req.file_ids or req.web_search or req.python):
+    if budget < MIN_RESEARCH_BUDGET and (req.file_ids or req.web_search or req.python or optional_python):
         raise HTTPException(413, 'Not enough context for research tools. Increase context or start a new chat.')
     web = []
     if req.web_search:
@@ -89,9 +93,9 @@ async def prepare(req, connection, previous):
         sources.append({**item, 'label': 'W' + str(i+1)})
     # Exact JSON/header bytes count too. Remove source text at Unicode boundaries until it fits.
     evidence = {'sources': sources, 'warnings': warnings, 'python': []}
-    if req.file_ids or req.web_search or req.python:
+    if req.file_ids or req.web_search or req.python or optional_python:
         while True:
-            message = context_message(sources, warnings, inputs, req.python)
+            message = context_message(sources, warnings, inputs, req.python or optional_python)
             excess = len(message['content'].encode()) + overhead - capacity
             if excess <= 0:
                 break

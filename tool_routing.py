@@ -54,6 +54,29 @@ def route(req, enabled, previous_user=''):
             'auto_python':auto_python, 'reasons':reasons, 'expected_artifacts':expected}
 
 
+# These patterns identify a safe candidate scope, not a tool decision.
+# Qwen selects whether to invoke a candidate through native function calling.
+ANALYTIC_SCOPE = re.compile(r'\b(?:estimate|forecast|predict|simulate|optim[iz]e|optimise|derive|solve|quantify|evaluate|compare|aggregate|summari[sz]e|model|regression|statistics|distribution|probability|average|median|variance|correlation|trend|outlier|percentile|pivot|group by|numerical|dataset)\b|\d+\s*[-+*/^%]\s*\d+', re.I)
+REPO_SCOPE = re.compile(r'\b(?:our|my|this|the)\s+(?:\w+\s+){0,2}(?:codebase|repository|repo|build|ci pipeline|test suite|source code|pull request)\b|\b[\w.-]+/[\w.-]+\b', re.I)
+
+def semantic_candidates(req, enabled, routing):
+    """Candidate eligibility uses current user text only. No consent inference."""
+    if routing.get('mode') != 'auto':
+        return []
+    text = req.content
+    if INSTRUCTIONAL.search(text) or NO_ARTIFACT.search(text):
+        return []
+    candidates = []
+    if ('python' in enabled and not routing.get('python') and not NO_PYTHON.search(text)
+            and (ANALYTIC_SCOPE.search(text) or getattr(req, 'file_ids', []))):
+        candidates.append('run_python')
+    if ('github' in enabled and not routing.get('github') and not NO_GITHUB.search(text)
+            and REPO_SCOPE.search(text)):
+        candidates.append('github_read')
+    # External web and custom plugins still require their existing explicit authorization.
+    return candidates
+
+
 def effective(req, plan):
     routing = plan.get('routing')
     updates={}

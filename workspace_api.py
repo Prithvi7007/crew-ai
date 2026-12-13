@@ -51,6 +51,7 @@ def freeze(c, req):
         row = c.execute("SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 1",(req.conversation_id,)).fetchone()
         previous = row[0] if row else ''
     routing = tool_routing.route(req, enabled, previous)
+    candidates=tool_routing.semantic_candidates(req,enabled,routing)
     req = tool_routing.effective(req, {'routing':routing})
     if routing['auto_python'] or routing['mode']=='off':custom=[]
     if req.web_search and 'web' not in enabled:
@@ -64,6 +65,9 @@ def freeze(c, req):
         if 'github' not in enabled:raise HTTPException(403,'GitHub is disabled in this project')
         if not github_tools.configured(project['id']):raise HTTPException(409,'Connect GitHub and select repositories in workspace Plugins first.')
         github_repos=github_tools.allowed(project['id'])
+    elif 'github_read' in candidates:
+        if github_tools.configured(project['id']):github_repos=github_tools.allowed(project['id'])
+        if not github_repos:candidates.remove('github_read')
     import research_store
     # Validate aggregate input/extracted memory policy before freezing or materializing file bytes.
     metadata=[];extracted=0;input_bytes=0
@@ -75,6 +79,11 @@ def freeze(c, req):
     import os
     if extracted>research_store.MAX_RETRIEVAL or (req.python and input_bytes>int(os.getenv('CREW_PYTHON_INPUT_BYTES',32*1024*1024))):
         raise HTTPException(413,'Selected files exceed server retrieval or Python input resources')
+    if 'run_python' in candidates and input_bytes>int(os.getenv('CREW_PYTHON_INPUT_BYTES',32*1024*1024)):
+        candidates.remove('run_python')
+    if candidates:
+        routing['semantic_candidates']=candidates
+        routing['reasons'].append('Model may select authorized optional tools: '+', '.join(candidates))
     files=[]
     for identifier in dict.fromkeys(req.file_ids):
         store.owns(c,'file',identifier,req.project_id)
