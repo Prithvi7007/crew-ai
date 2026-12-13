@@ -14,6 +14,7 @@ from langsmith.run_helpers import tracing_context
 import httpx
 
 import agent_ledger
+import agent_control
 import artifact_contract
 import execution_policy
 import github_tools
@@ -48,6 +49,9 @@ class State(TypedDict,total=False):
     last_batch_python:bool
     continuations:int
     continue_generation:bool
+    verified_tools:list[str]
+    replans:int
+    replan:bool
 
 
 def config(run_id):return {'configurable':{'thread_id':run_id},'recursion_limit':1000}
@@ -78,6 +82,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     expected=plan.get('routing',{}).get('expected_artifacts',[])
     if not req.python or 'python' not in plan['enabled']:expected=[]
 
+    controller=plan.get('agent_controller')==agent_control.VERSION
+    required=agent_control.required_tools(plan,schemas,expected) if controller else []
+
     async def prepare(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Preparing context and memory'})
         validate_files(gateway,req,plan)
@@ -106,6 +113,16 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 'totals':{'eval_count':0,'eval_duration':0,'load_duration':0,'prompt_eval_count':0},
                 'started':time.time(),'first':None,'memory_revision':metadata['revision'],'artifact_repairs':0,'continuations':0,'execution_budget':budget,'tool_budget_exhausted':False}
 
+    async def planner(state):
+        if not required:return {}
+        writer=get_stream_writer();writer({'type':'workflow','step':'Planning required tool evidence'})
+        messages=copy.deepcopy(state['messages'])
+        guidance={'role':'system','content':agent_control.guidance(required)}
+        if request_size([guidance]+messages,schemas)<=capacity:messages.insert(0,guidance)
+        evidence=copy.deepcopy(state['evidence'])
+        evidence['controller']={'required':required,'verified':[],'replans':0,'status':'planned'}
+        return {'messages':messages,'evidence':evidence,'verified_tools':[],'replans':0}
+
     async def model(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Generating code and planning tools' if expected else 'Generating response'})
         budget=copy.deepcopy(state['execution_budget'])
@@ -118,10 +135,12 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             budget['stop_reason']='Available context exhausted after tool execution'
             return {'pending':[],'execution_budget':budget,'tool_budget_exhausted':True}
         final=None;first=state['first']
+        # An unverified draft must not be streamed or committed as an answer.
+        withheld=bool(agent_control.missing(required,state.get('verified_tools',[])))
         def progress(info):writer({'type':'model_progress',**info})
         async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=active or None,on_progress=progress):
             if item['type']=='delta':
-                if not expected:
+                if not expected and not withheld:
                     if first is None:first=time.time()-state['started']
                     writer(item)
             else:final=item
@@ -131,7 +150,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if final['tool_calls']:message['tool_calls']=final['tool_calls']
         messages.append(message)
         return {'messages':messages,'pending':final['tool_calls'],'generation':state['generation']+1,
-                'answer':state['answer']+final['text'] if not expected else '','first':first,'done_reason':final['done_reason'],
+                'answer':state['answer']+final['text'] if not expected and not withheld else state['answer'],'first':first,'done_reason':final['done_reason'],
                 'totals':{k:state['totals'][k]+final['metrics'].get(k,0) for k in state['totals']}}
 
     async def execute_tools(state):
@@ -140,6 +159,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         answer=state['answer']+('\n\n' if state['answer'] else '')
         budget=copy.deepcopy(state['execution_budget'])
         exhausted=False
+        verified=set(state.get('verified_tools',[]))
         for index,call in enumerate(state['pending']):
             function=call.get('function') or {};name=function.get('name');args=function.get('arguments') or {}
             enabled={t['function']['name'] for t in schemas}
@@ -219,6 +239,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     result=await artifact_contract.inspect_result(result,expected)
                 evidence['python'].append(result);writer({'type':'tool_result','result':result})
                 summary={**result,'artifacts':[{k:v for k,v in x.items() if k!='data'} for x in result['artifacts']]}
+                if name=='run_python' and not execution_policy.failed_python(result):verified.add(name)
                 if execution_policy.failed_python(result):
                     budget['fingerprints'][key]='failed'
                     execution_policy.repair(budget,name)
@@ -239,6 +260,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     if len(json.dumps(summary,ensure_ascii=False).encode())>room:summary={'label':label,'error':'Not enough remaining context for GitHub result.'}
                 source={'kind':'github','label':label,'name':str(result.get('repository','GitHub')),'locator':str(args.get('operation','read')),'text':json.dumps(summary,ensure_ascii=False),'url':''}
                 evidence['sources'].append(source)
+                if not result.get('error') and not summary.get('truncated') and not summary.get('error'):verified.add(name)
                 if result.get('error'):
                     evidence['warnings'].append(str(result['error']))
                     budget['fingerprints'][key]='failed'
@@ -268,9 +290,34 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if exhausted and not terminal:
             evidence['warnings'].append('A tool budget was reached; remaining authorized tools may still be used.')
         evidence['execution']=execution_policy.public(budget)
-        return {'messages':messages,'evidence':evidence,'calls':count,'answer':answer,'pending':[],
+        if required:
+            evidence['controller']={'required':required,'verified':sorted(verified),'replans':state.get('replans',0),'status':'executing'}
+        return {'messages':messages,'evidence':evidence,'calls':count,'answer':answer,'pending':[], 'verified_tools':sorted(verified),
                 'execution_budget':budget,'tool_budget_exhausted':terminal,
                 'last_batch_python':any((call.get('function') or {}).get('name')=='run_python' for call in state['pending'])}
+
+    async def evaluator(state):
+        writer=get_stream_writer();writer({'type':'workflow','step':'Checking required execution evidence'})
+        missing=agent_control.missing(required,state.get('verified_tools',[]))
+        evidence=copy.deepcopy(state['evidence']);budget=state['execution_budget']
+        count=state.get('replans',0)
+        report={'required':required,'verified':state.get('verified_tools',[]),'replans':count,'status':'verified' if not missing else 'incomplete'}
+        if not missing:
+            evidence['controller']=report
+            return {'evidence':evidence,'replan':False}
+        messages=copy.deepcopy(state['messages'])
+        correction={'role':'user','content':agent_control.correction(missing)}
+        available=[schema['function']['name'] for schema in schemas if execution_policy.available(budget,schema)]
+        if (count<agent_control.MAX_REPLANS and not state.get('tool_budget_exhausted')
+                and state['generation']<budget['model_limit'] and all(name in available for name in missing)
+                and request_size(messages+[correction],schemas)<=capacity):
+            report.update(replans=count+1,status='replanning');evidence['controller']=report
+            writer({'type':'workflow','step':'Replanning after missing execution evidence'})
+            return {'messages':messages+[correction],'evidence':evidence,'replans':count+1,'replan':True}
+        notice=agent_control.incomplete(missing)
+        evidence['controller']=report;evidence['warnings'].append(notice)
+        writer({'type':'delta','content':notice})
+        return {'answer':state['answer']+notice,'evidence':evidence,'replan':False,'done_reason':'unverified_execution','first':state['first'] or time.time()-state['started']}
 
     async def synthesis(state):
         # A separate, tool-free finalization attempt. Preserve acknowledged
@@ -373,13 +420,18 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         return {'evidence':evidence}
 
     graph=StateGraph(State);graph.add_node('prepare',prepare);graph.add_node('model',model);graph.add_node('tools',execute_tools);graph.add_node('finalize',finalize)
-    graph.add_edge(START,'prepare');graph.add_edge('prepare','model')
+    graph.add_edge(START,'prepare')
+    if controller:
+        graph.add_node('planner',planner);graph.add_node('evaluator',evaluator)
+        graph.add_edge('prepare','planner');graph.add_edge('planner','model')
+        graph.add_conditional_edges('evaluator',lambda s:'model' if s.get('replan') else 'finalize' if s.get('done_reason')=='unverified_execution' else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
+    else:graph.add_edge('prepare','model')
     graph.add_node('artifact_gate',artifact_gate)
     graph.add_node('synthesis',synthesis)
     graph.add_node('continuation_gate',continuation_gate)
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'evaluator' if required else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
     graph.add_conditional_edges('continuation_gate',lambda s:'model' if s.get('continue_generation') else 'finalize')
-    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else 'synthesis' if s.get('tool_budget_exhausted') else 'model')
+    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else ('evaluator' if required else 'synthesis') if s.get('tool_budget_exhausted') else 'model')
     graph.add_edge('synthesis','finalize')
     graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
     graph.add_edge('finalize',END)
