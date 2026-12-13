@@ -136,3 +136,14 @@ def test_repeated_no_artifact_respects_call_budget(research_client,monkeypatch):
     assert out[-1]['type']=='done',out
     assert len(attempts)==2
     assert 'could not generate' in ''.join(x['content'] for x in out if x['type']=='delta')
+
+
+def test_png_artifact_structural_validation():
+    import struct,zlib
+    def chunk(kind,data):
+        return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+    raw=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\0\xff\0\0'))+chunk(b'IEND',b'')
+    checked=asyncio.run(artifact_contract.inspect_result(result(artifacts=[artifact('chart.png',raw),artifact('bad.png',raw[:-2])]),['png']))
+    assert checked['document_validation']=={'accepted':['png'],'rejected':['bad.png']}
+    assert len(checked['artifacts'])==1
+    assert 'PNG' in artifact_contract.final_text(['png'],{'python':[checked]})
