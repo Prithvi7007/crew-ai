@@ -343,13 +343,14 @@ function renderActivity(inference) {
 }
 function renderHealth(data) {
   const upstream = data.ollama;
+  const provider = data.provider === 'betelgeuse' ? 'Betelgeuse' : 'Ollama';
   connected = upstream.state === 'ready';
-  const description = connected ? 'Ollama connected' : upstream.state === 'empty' ? 'No models installed' : 'Desktop connection unavailable';
+  const description = connected ? `${provider} connected` : upstream.state === 'empty' ? 'No models installed' : 'Desktop connection unavailable';
   $('connection').textContent = description;
   $('health-summary').textContent = `Gateway online · ${description}`;
   $('health-detail').textContent = upstream.state === 'unavailable'
-    ? (upstream.reason === 'timeout' ? 'Ollama did not answer the health check in time. ' : 'Ollama could not be reached or returned an invalid response. ') + 'Check desktop Ollama and its SSH tunnel. Automatic checks will retry.'
-    : upstream.state === 'empty' ? 'Ollama is reachable. Install a model on the desktop to start chatting.'
+    ? (upstream.reason === 'timeout' ? `${provider} did not answer the health check in time. ` : `${provider} could not be reached or returned an invalid response. `) + `Check desktop ${provider} and its SSH tunnel. Automatic checks will retry.`
+    : upstream.state === 'empty' ? `${provider} is reachable. Load a model on the desktop to start chatting.`
     : 'Chat, background runs and coding jobs share one inference slot. Chats and background runs are saved on the server and can be reopened.';
   $('health-last').textContent = upstream.last_success_at
     ? `Last connected ${new Date(upstream.last_success_at * 1000).toLocaleTimeString()}` : 'No successful connection observed yet';
@@ -381,12 +382,16 @@ async function pollHealth() {
 async function connect() {
   const seq = ++connectionSeq;
   let gatewayReached = false;
+  let provider = 'Ollama';
   $('retry').disabled = true;
   $('send').disabled = true;
   try {
     const build = await (await api('/api/status')).json();
     if (seq !== connectionSeq) return;
     gatewayReached = true;
+    provider = build.provider === 'betelgeuse' ? 'Betelgeuse' : 'Ollama';
+    const extended = $('context').querySelector('option[value="262144"]');
+    if (extended) { extended.hidden = extended.disabled = !(build.maximum_context >= 262144); }
     $('build').textContent = `v${build.version} · ${build.revision.slice(0, 12)}`;
     const list = await (await api('/api/models')).json();
     if (seq !== connectionSeq) return;
@@ -395,23 +400,23 @@ async function connect() {
       connected = false;
       $('connection').textContent = 'No models installed';
       $('health-summary').textContent = 'Gateway online · No models installed';
-      $('health-detail').textContent = 'Ollama is reachable. Install a model on the desktop to start chatting.';
+      $('health-detail').textContent = `${provider} is reachable. Load a model on the desktop to start chatting.`;
       status('No installed models');
       return;
     }
     connected = true;
     $('dot').classList.add('online');
-    $('connection').textContent = 'Ollama connected';
-    $('health-summary').textContent = 'Gateway online · Ollama connected';
+    $('connection').textContent = `${provider} connected`;
+    $('health-summary').textContent = `Gateway online · ${provider} connected`;
     $('health-detail').textContent = 'Automatic health checks refresh connection and activity every five seconds.';
     status('');
   } catch (error) {
     if (seq !== connectionSeq) return;
     connected = false;
     $('dot').classList.remove('online');
-    $('connection').textContent = 'Ollama unavailable';
+    $('connection').textContent = `${provider} unavailable`;
     $('health-summary').textContent = gatewayReached ? 'Gateway online · Desktop connection unavailable' : 'Gateway unavailable · connection status unknown';
-    $('health-detail').textContent = 'Automatic checks will retry. Keep desktop Ollama and its SSH tunnel running.';
+    $('health-detail').textContent = `Automatic checks will retry. Keep desktop ${provider} and its SSH tunnel running.`;
     status(error.message);
   } finally {
     if (seq === connectionSeq) connectionControls();
