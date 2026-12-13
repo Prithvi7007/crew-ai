@@ -65,3 +65,9 @@ def test_frozen_route_applies_without_mutating_original_request():
     req.tool_mode='off'
     frozen={'routing':tool_routing.route(req,['python'])}
     assert not tool_routing.effective(req,frozen).file_ids
+
+
+def test_chart_generation_requires_png_without_overriding_document_types():
+    assert tool_routing.route(request('Create a weather forecast chart'),['python'])['expected_artifacts']==['png']
+    assert tool_routing.route(request('Create an Excel chart'),['python'])['expected_artifacts']==['xlsx']
+    assert not tool_routing.route(request('How to create a chart?'),['python'])['expected_artifacts']
