@@ -4,6 +4,7 @@ import hashlib
 import base64
 import json
 import os
+import httpx
 from types import SimpleNamespace
 from urllib.parse import parse_qs,urlsplit
 
@@ -135,20 +136,100 @@ def test_callback_state_pkce_and_no_secret_in_database(app_config,monkeypatch,tm
         assert not c.get('/api/github/status').json()['connected']
 
 
-def test_discover_rejects_write_permissions(app_config,monkeypatch):
+@pytest.mark.parametrize('permissions',[
+    {'metadata':'read','contents':'read'},
+    {'metadata':'read','contents':'write','pull_requests':'write','actions':'write'},
+    {'metadata':'read','repository_projects':'admin'},
+    {'metadata':'read','single_file':'none'},
+])
+def test_discover_accepts_granted_app_permissions(app_config,monkeypatch,permissions):
+    calls=[]
     async def api(path,token,**params):
+        calls.append(path)
         if path=='/user':
             return {'login':'owner'}
-        assert path=='/user/installations'
-        return {'total_count':1,'installations':[{'id':1,'app_slug':'crew-test','permissions':{'contents':'write'}}]}
+        if path=='/user/installations':
+            return {'total_count':3,'installations':[
+                {'id':99,'app_slug':'other-app','permissions':{'contents':'write'}},
+                {'id':1,'app_slug':'crew-test','permissions':permissions},
+                {'id':2,'app_slug':'crew-test','permissions':permissions,'suspended_at':'2026-12-13T00:00:00Z'},
+            ]}
+        assert path=='/user/installations/1/repositories'
+        return {'total_count':1,'repositories':[{'full_name':'owner/repo'}]}
     monkeypatch.setattr(gh,'api',api)
-    with pytest.raises(gh.ConnectionError,match='read-only'):
+    assert asyncio.run(gh.discover(app_config,'fixture-user-token'))==('owner',['owner/repo'])
+    assert calls==['/user','/user/installations','/user/installations/1/repositories']
+
+
+@pytest.mark.parametrize('permissions',[None,[], 'write',{'contents':True},{'contents':{}},
+                                        {'contents':['read']},{'contents':'owner'}])
+def test_discover_rejects_malformed_permission_metadata(app_config,monkeypatch,permissions):
+    async def api(path,token,**params):
+        if path=='/user':return {'login':'owner'}
+        assert path=='/user/installations'
+        return {'total_count':1,'installations':[{'id':1,'app_slug':'crew-test','permissions':permissions}]}
+    monkeypatch.setattr(gh,'api',api)
+    with pytest.raises(gh.ConnectionError,match='invalid installation permissions'):
         asyncio.run(gh.discover(app_config,'fixture-user-token'))
+
+
+@pytest.mark.parametrize('contents',['read','write'])
+def test_callback_and_repository_read_use_existing_app_grants(app_config,monkeypatch,tmp_path,contents):
+    from contextlib import closing
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import sqlite3
+    import workspace_store
+    def db():
+        c=sqlite3.connect(tmp_path/'chat.db');c.row_factory=sqlite3.Row
+        workspace_store.schema(c)
+        return c
+    app=FastAPI();gh.install(app,{'auth':lambda:None,'db':db});gh.PENDING.clear()
+    calls=[];exchanged=[]
+    def handler(req):
+        calls.append((req.method,req.url.host,req.url.path))
+        if req.url.host=='github.com':
+            assert req.method=='POST' and req.url.path=='/login/oauth/access_token'
+            exchanged.append(parse_qs(req.content.decode()))
+            return httpx.Response(200,json={'access_token':'fixture-user-token','refresh_token':'fixture-refresh-token',
+                'expires_in':28800,'refresh_token_expires_in':100000})
+        assert req.url.host=='api.github.com' and req.method=='GET'
+        if req.url.path=='/user':return httpx.Response(200,json={'login':'owner'})
+        if req.url.path=='/user/installations':
+            return httpx.Response(200,json={'total_count':1,'installations':[{'id':1,'app_slug':'crew-test',
+                'permissions':{'metadata':'read','contents':contents,'pull_requests':contents,'actions':contents}}]})
+        if req.url.path=='/user/installations/1/repositories':
+            return httpx.Response(200,json={'total_count':1,'repositories':[{'full_name':'owner/repo'}]})
+        assert req.url.path=='/repos/owner/repo/contents/README.md'
+        return httpx.Response(200,json={'type':'file','encoding':'base64','sha':'a'*40,
+                                      'content':base64.b64encode(b'authorized repository text').decode()})
+    original=httpx.AsyncClient
+    monkeypatch.setattr(gh.httpx,'AsyncClient',lambda *args,**kwargs:original(*args,transport=httpx.MockTransport(handler),**kwargs))
+    with TestClient(app,base_url='https://crew.example',headers={'Origin':'https://crew.example'},follow_redirects=False) as c:
+        started=c.post('/api/github/connect');query=parse_qs(urlsplit(started.json()['url']).query)
+        response=c.get('/api/github/callback',params={'state':query['state'][0],'code':'fixture-authorization-code'})
+        assert response.status_code==303
+        assert parse_qs(urlsplit(response.headers['location']).query)=={'github':['connected'],'project_id':['personal']}
+        verifier=exchanged[0]['code_verifier'][0]
+        challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+        assert query['code_challenge']==[challenge]
+        status=c.get('/api/github/status').json()
+        assert status['connected'] and status['account']=='owner' and status['repository_count']==1
+        assert 'fixture-user-token' not in json.dumps(status)
+        result=asyncio.run(github_tools.execute({'operation':'file','repository':'owner/repo','path':'README.md'},'personal',['owner/repo']))
+        assert result['text']=='authorized repository text'
+        for request in ({'operation':'write','repository':'owner/repo','path':'README.md'},
+                        {'operation':'file','repository':'owner/other','path':'README.md'}):
+            assert 'error' in asyncio.run(github_tools.execute(request,'personal',['owner/repo']))
+        assert [call for call in calls if call[2].startswith('/repos/')]==[('GET','api.github.com','/repos/owner/repo/contents/README.md')]
+        assert all(method=='GET' for method,host,path in calls if host=='api.github.com')
+        with closing(db()) as connection:
+            assert 'fixture-user-token' not in '\n'.join(connection.iterdump())
 
 
 @pytest.mark.parametrize('case,expected', [
     ('no_repos','install_required'),
-    ('write_permissions','write_permissions'),
+    ('legacy_write_permissions','provider_error'),
     ('missing_refresh','token_expiry'),
     ('denied','cancelled'),
     ('provider_payload','provider_error'),
@@ -175,7 +256,7 @@ def test_callback_failure_categories_are_safe(app_config,monkeypatch,tmp_path,ca
         return {'access_token':'fixture-user-token','refresh_token':None if case=='missing_refresh' else 'fixture-refresh-token',
                 'expires_in':28800,'refresh_token_expires_in':100000}
     async def discover(cfg,token):
-        if case=='write_permissions':
+        if case=='legacy_write_permissions':
             raise gh.ConnectionError('sensitive details','write_permissions')
         return 'owner',[] if case=='no_repos' else ['owner/repo']
     def broken_save(*args):

@@ -402,7 +402,7 @@
       ['cancelled','GitHub authorization was cancelled. Connect again when ready.'],
       ['token_expiry','Enable expiring user access tokens in the GitHub App settings, then reconnect.'],
       ['install_required','No authorized repositories were found. Install the app on selected repositories, then reconnect.'],
-      ['write_permissions','CREW AI requires read-only GitHub App permissions. Remove write permissions and reconnect.'],
+      ['write_permissions','The GitHub connector has been updated. Reconnect GitHub to refresh authorization.'],
       ['repository_limit','Select at most 50 repositories in GitHub installation settings, then reconnect.'],
       ['storage_error','CREW AI could not save the authorization. Ask the server administrator to check credential storage.'],
       ['network_error','CREW AI could not reach GitHub. Retry the connection.'],

@@ -40,7 +40,7 @@ class ConnectionError(ValueError):
 # payloads, exception text, authorization codes or tokens to the browser.
 FAILURE_REASONS = frozenset({
     'provider_error', 'credentials', 'redirect_uri', 'authorization_expired',
-    'cancelled', 'token_expiry', 'install_required', 'write_permissions',
+    'cancelled', 'token_expiry', 'install_required',
     'repository_limit', 'storage_error', 'network_error',
 })
 
@@ -220,8 +220,12 @@ async def discover(cfg, token):
         if item.get('app_slug') != cfg['slug'] or item.get('suspended_at'):
             continue
         permissions = item.get('permissions')
-        if not isinstance(permissions, dict) or any(v not in ('read', 'none') for v in permissions.values()):
-            raise ConnectionError('CREW AI requires a read-only GitHub App.', 'write_permissions')
+        # Accept the App's existing grants. Available tool operations and the
+        # live/frozen repository intersection govern what CREW AI can execute.
+        if not isinstance(permissions, dict) or any(
+                not isinstance(v, str) or v not in ('read', 'write', 'admin', 'none')
+                for v in permissions.values()):
+            raise ConnectionError('GitHub returned invalid installation permissions.')
         identifier = item.get('id')
         if type(identifier) is not int or identifier <= 0:
             raise ConnectionError('GitHub returned an invalid installation ID.')

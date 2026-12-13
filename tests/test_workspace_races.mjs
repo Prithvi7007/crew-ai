@@ -133,6 +133,13 @@ test('OAuth return explains missing installations without displaying arbitrary c
   assert.doesNotMatch(unknown.element('plugin-error').textContent,/private-token/);
 });
 
+test('legacy write-permission returns request reconnection without permission downgrades',async()=>{
+  const lab=await client('?github=error&github_reason=write_permissions&project_id=personal');
+  await tick();
+  assert.match(lab.element('plugin-error').textContent,/Reconnect GitHub/);
+  assert.doesNotMatch(lab.element('plugin-error').textContent,/remove write|requires read-only/i);
+});
+
 test('GitHub connection action validates navigation and allows retry on failure',async()=>{
   const lab=await client();
   await lab.element('plugins-open').onclick();
