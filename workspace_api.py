@@ -3,6 +3,7 @@ import hashlib
 import json
 import time
 from contextlib import closing
+from generation_budget import MAX_CONTEXT
 from typing import Literal
 
 from fastapi import Depends, HTTPException
@@ -17,7 +18,7 @@ import workspace_store as store
 class Settings(BaseModel):
     model_config = ConfigDict(extra='forbid')
     model: str = Field(default='',max_length=150)
-    context: int = Field(default=4096,ge=2048,le=125000,strict=True)
+    context: int = Field(default=4096,ge=2048,le=MAX_CONTEXT,strict=True)
     output_tokens: int = Field(default=1024,ge=1,strict=True)
     think: bool = False
     context_mode: Literal['strict','recent','summary'] = 'strict'
