@@ -4,6 +4,8 @@ Verifies document structure, not visual fidelity or factual correctness.
 No document code, external relationships, or macros are executed.
 """
 import io
+import struct
+import zlib
 import resource
 import sys
 import zipfile
@@ -67,12 +69,47 @@ def pdf(raw):
         _ = page.mediabox.width, page.mediabox.height
 
 
+def png(raw):
+    # Structural validation with bounded dimensions and streaming CRC checks.
+    # No image decoding, decompression or visual/factual quality claim.
+    if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        raise ValueError('Invalid PNG signature')
+    offset=8
+    count=0
+    seen_data=False
+    while offset+12<=len(raw):
+        size,kind=struct.unpack_from('>I4s',raw,offset)
+        end=offset+12+size
+        if end>len(raw):raise ValueError('Truncated PNG chunk')
+        data=raw[offset+8:offset+8+size]
+        crc=struct.unpack_from('>I',raw,end-4)[0]
+        if zlib.crc32(kind+data)&0xffffffff!=crc:raise ValueError('Invalid PNG CRC')
+        if count==0:
+            if kind!=b'IHDR' or size!=13:raise ValueError('Missing PNG header')
+            width,height,depth,color,compression,filtering,interlace=struct.unpack('>IIBBBBB',data)
+            if not 0<width<=8192 or not 0<height<=8192 or width*height>32000000:
+                raise ValueError('PNG dimensions exceed validation bounds')
+            if color not in {0,2,3,4,6} or depth not in {1,2,4,8,16} or compression or filtering or interlace not in (0,1):
+                raise ValueError('Invalid PNG header')
+        elif kind==b'IHDR':raise ValueError('Duplicate PNG header')
+        if kind==b'IDAT' and size:seen_data=True
+        if kind==b'IEND':
+            if size or not seen_data or end!=len(raw):raise ValueError('Invalid PNG ending')
+            return
+        count+=1
+        if count>4096:raise ValueError('Too many PNG chunks')
+        offset=end
+    raise ValueError('Missing PNG ending')
+
+
 def main():
     kind = sys.argv[1]
     raw = sys.stdin.buffer.read(MAX_BYTES + 1)
     if not 0 < len(raw) <= MAX_BYTES:
         raise ValueError('Document exceeds validation bounds')
-    if kind == 'pdf':
+    if kind == 'png':
+        png(raw)
+    elif kind == 'pdf':
         pdf(raw)
     else:
         office(raw, kind)

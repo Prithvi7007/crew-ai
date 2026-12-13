@@ -6,7 +6,7 @@ prior user message). Never route from tool output, recalled memory, or files.
 import re
 from artifact_contract import formats
 
-ARTIFACT = re.compile(r'\b(?:pdf|docx|xlsx|pptx|spreadsheet|excel|powerpoint|word document|chart|plot|downloadable file)\b', re.I)
+ARTIFACT = re.compile(r'\b(?:pdf|docx|xlsx|pptx|png|spreadsheet|excel|powerpoint|word document|chart|plot|downloadable file)\b', re.I)
 ACTION = re.compile(r'\b(?:create|generate|make|build|export|convert|save|produce|give|send|download|render|write|prepare)\b', re.I)
 COMPUTE = re.compile(r'\b(?:run python|execute (?:the )?(?:python|code)|calculate|compute|fit (?:a |the )?(?:model|regression)|analy[sz]e (?:the |this |my |these )?(?:data|dataset|spreadsheet|csv))\b', re.I)
 WEB = re.compile(r'\b(?:search (?:the )?(?:web|internet|online)|look (?:it |this )?up online|browse (?:the )?(?:web|internet)|find (?:it |this )?online)\b', re.I)
@@ -40,6 +40,7 @@ def route(req, enabled, previous_user=''):
             reasons.append('Web selected from an explicit search request')
     if python and 'python' in enabled and ACTION.search(target) and not INSTRUCTIONAL.search(target) and not NO_ARTIFACT.search(target) and not NO_PYTHON.search(text) and not NO_PYTHON.search(target):
         expected = formats(target)
+        if not expected and re.search(r'\b(?:chart|plot)\b',target,re.I):expected=['png']
     return {'mode':mode, 'python':python, 'web_search':web,
             'auto_python':auto_python, 'reasons':reasons, 'expected_artifacts':expected}
 
