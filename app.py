@@ -21,6 +21,7 @@ import agent_workflow
 import agent_ledger
 import plugin_registry
 import memory_store
+import memory_queue
 import memory_api
 import github_connection
 import memory_context
@@ -75,6 +76,7 @@ def db():
     plugin_registry.schema(c)
     memory_store.schema(c)
     agent_ledger.schema(c)
+    memory_queue.schema(c)
     c.create_function('contains_ci', 2,
         lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,
         deterministic=True)
@@ -479,3 +481,4 @@ import analysis_runs
 analysis_runs.install(app, globals())
 
 memory_api.install(app, globals())
+memory_queue.install(app, globals())

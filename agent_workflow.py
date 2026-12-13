@@ -22,6 +22,7 @@ import execution_policy
 import github_tools
 import memory_context
 import memory_store
+import memory_queue
 import model_backend
 import plugin_registry
 import python_tools
@@ -458,7 +459,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if committed:
                 writer({'type':'done','conversation_id':committed['conversation_id'],'metrics':json.loads(committed['metrics_json'])});return {}
         writer({'type':'workflow','step':'Saving response and memory'})
-        pending=await memory_context.candidates(gateway,req,state['memory_revision'])
+        deferred=plan.get('memory_queue')==memory_queue.VERSION and memory_queue.defer(req,state['evidence']['memory']['mode'])
+        pending=None if deferred else await memory_context.candidates(gateway,req,state['memory_revision'])
         evidence=copy.deepcopy(state['evidence']);evidence['execution']=execution_policy.public(state['execution_budget']);totals=state['totals'];duration=totals['eval_duration']
         metrics={'ttft_s':round(state['first'] or 0,3),'wall_s':round(time.time()-state['started'],3),
                  'tokens':totals['eval_count'],'tps':round(totals['eval_count']*1e9/duration,2) if duration else None,
@@ -476,9 +478,13 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             workspace_store.attach(c,'conversation',cid,req.project_id)
             user_mid=c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)',(cid,'user',req.content)).lastrowid
             mid=c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)',(cid,'assistant',answer)).lastrowid
-            saved=memory_store.capture(c,req.project_id,cid,user_mid,pending['items'],req.content,pending['revision'])
-            evidence['memory'].update(saved=[{'id':m['id'],'key':m['key'],'text':m['text']} for m in saved],capture_s=pending['maintenance_s'],capture_metrics=pending['metrics'])
-            evidence['memory']['warnings']+=pending['warnings']
+            if deferred:
+                memory_queue.enqueue(c,req,cid,user_mid,mid,run_id if persistent else None,state['memory_revision'])
+                evidence['memory'].update(saved=[],capture_s=0,capture_metrics={},capture_status='queued')
+            else:
+                saved=memory_store.capture(c,req.project_id,cid,user_mid,pending['items'],req.content,pending['revision'])
+                evidence['memory'].update(saved=[{'id':m['id'],'key':m['key'],'text':m['text']} for m in saved],capture_s=pending['maintenance_s'],capture_metrics=pending['metrics'])
+                evidence['memory']['warnings']+=pending['warnings']
             evidence['plan']={k:v for k,v in plan.items() if k!='history'}
             c.execute('INSERT INTO research_evidence VALUES (?,?)',(mid,json.dumps(evidence,ensure_ascii=False)))
             if persistent:
