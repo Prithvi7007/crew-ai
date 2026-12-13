@@ -60,7 +60,7 @@ def context_message(sources, warnings, inputs, python):
         'Selected Python file paths: ' + json.dumps(['/work/input/' + x['name'] for x in inputs]) +
         '\nSource excerpts: ' + json.dumps(sources, ensure_ascii=False) +
         '\nTool notices: ' + json.dumps(warnings) +
-        ('\nUse run_python for requested calculations and downloadable file creation when authorized. Save generated files to /work/output. Check the actual tool result and artifact list before claiming a file was created. An exit code of zero alone does not prove the requested file exists.' if python else '')}
+        ('\nUse run_python for requested calculations and downloadable file creation when authorized. Save generated files to /work/output. Use Path('/work/output').mkdir(parents=True, exist_ok=True) before writing, even if the folder is already present. Each Python call starts a fresh offline container; regenerate required files in one call and do not assume previous files exist. Check the actual tool result and artifact list before claiming a file was created. An exit code of zero alone does not prove the requested file exists.' if python else '')}
 
 
 async def prepare(req, connection, previous):
