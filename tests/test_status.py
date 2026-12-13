@@ -10,7 +10,7 @@ def test_build_identity_requires_login_and_reports_running_release(monkeypatch):
         assert client.get('/api/status').status_code == 401
         response = client.get('/api/status', auth=(app.USERNAME, app.PASSWORD))
         assert response.status_code == 200
-        assert response.json() == {'app': 'CREW AI', 'version': '0.9.0', 'revision': '1234567890abcdef', 'provider': 'ollama', 'maximum_context': 125000}
+        assert response.json() == {'app': 'CREW AI', 'version': (app.ROOT / 'VERSION').read_text().strip(), 'revision': '1234567890abcdef', 'provider': 'ollama', 'maximum_context': 125000}
         assert response.headers['cache-control'] == 'no-store'
 
 
