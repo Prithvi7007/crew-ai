@@ -410,7 +410,7 @@
     ]);
     await switchProject(result && projects.some(p=>p.id===pid)?pid:(pendingChat?.project || 'personal'));
     if(result==='connected'||result==='error'){
-      history.replaceState(null,'',window.location.pathname);
+      window.history.replaceState(null,'',window.location.pathname);
       $('plugins-open').click();
       $('plugin-error').textContent=result==='connected'?'GitHub connected. Auto mode can use approved repositories.':(failures.get(reason)||'Connection failed. Check app installation, selected repositories and server configuration.');
     }
