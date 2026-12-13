@@ -43,6 +43,36 @@ class ProjectPatch(BaseModel):
     settings: dict | None = None
 
 
+def prior_github_receipt(c, conversation_id):
+    """Inspect the last committed turn only; return provenance, never tool text.
+
+    The conversation ownership check must run before this lookup. A receipt
+    cannot authorize a repository or stand in for a fresh successful read.
+    """
+    row=c.execute("""SELECT m.id,m.role,e.evidence FROM messages m
+        LEFT JOIN research_evidence e ON e.message_id=m.id
+        WHERE m.conversation_id=? ORDER BY m.id DESC LIMIT 1""",
+        (conversation_id,)).fetchone()
+    if not row or row['role']!='assistant' or not row['evidence']:
+        return None
+    try:
+        sources=json.loads(row['evidence']).get('sources',[])
+        for source in reversed(sources):
+            if source.get('kind')!='github':continue
+            if source.get('locator') not in ('repositories','directory','file','issues','pulls','runs'):continue
+            receipt=json.loads(source['text'])
+            result=receipt.get('result')
+            if not isinstance(result,dict) or receipt.get('error') or receipt.get('truncated') or result.get('error'):continue
+            operation=source['locator']
+            if operation=='repositories' and not isinstance(result.get('repositories'),list):continue
+            if operation!='repositories' and not isinstance(result.get('repository'),str):continue
+            # Only the operation and local message id survive into the new plan.
+            return {'message_id':row['id'],'operation':operation}
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return None
+    return None
+
+
 def freeze(c, req):
     project = store.project(c,req.project_id)
     if req.conversation_id:
@@ -50,10 +80,15 @@ def freeze(c, req):
     enabled = project['settings']['plugins']
     custom = plugin_registry.resolve(c,enabled)
     previous = ''
+    prior = None
     if req.conversation_id and getattr(req,'tool_mode','manual') == 'auto':
         row = c.execute("SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 1",(req.conversation_id,)).fetchone()
         previous = row[0] if row else ''
-    routing = tool_routing.route(req, enabled, previous)
+        prior = prior_github_receipt(c,req.conversation_id)
+    if getattr(req,'tool_mode','manual')=='auto' and 'github' not in enabled:
+        if tool_routing.github_intent(req.content) or tool_routing.github_followup(req.content,previous,bool(prior)):
+            raise HTTPException(403,'GitHub is disabled in this project. Enable it in workspace Plugins to retrieve repository data.')
+    routing = tool_routing.route(req, enabled, previous, prior_github=bool(prior))
     candidates=tool_routing.semantic_candidates(req,enabled,routing)
     req = tool_routing.effective(req, {'routing':routing})
     if routing['auto_python'] or routing['mode']=='off':custom=[]
@@ -68,6 +103,9 @@ def freeze(c, req):
         if 'github' not in enabled:raise HTTPException(403,'GitHub is disabled in this project')
         if not github_tools.configured(project['id']):raise HTTPException(409,'Connect GitHub and select repositories in workspace Plugins first.')
         github_repos=github_tools.allowed(project['id'])
+        if not github_repos:raise HTTPException(409,'No GitHub repositories are authorized for this project.')
+        if routing.get('github_followup') and prior:
+            routing['github_continuity']=prior
     elif 'github_read' in candidates:
         if github_tools.configured(project['id']):github_repos=github_tools.allowed(project['id'])
         if not github_repos:candidates.remove('github_read')

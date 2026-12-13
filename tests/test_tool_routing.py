@@ -71,3 +71,28 @@ def test_chart_generation_requires_png_without_overriding_document_types():
     assert tool_routing.route(request('Create a weather forecast chart'),['python'])['expected_artifacts']==['png']
     assert tool_routing.route(request('Create an Excel chart'),['python'])['expected_artifacts']==['xlsx']
     assert not tool_routing.route(request('How to create a chart?'),['python'])['expected_artifacts']
+
+
+@pytest.mark.parametrize('text', [
+    'How did you get them?', 'How were you able to access them?',
+    'Did you actually retrieve them?', 'Do you have access to them?',
+    'Are those real?', 'Where did you get those?', 'Where did they come from?',
+    'How many?', 'Which one is most recent?', 'Show me those',
+    'Can you access them?', 'Try again',
+])
+def test_github_followup_requires_current_grant(text):
+    previous='Can you pull my GitHub repos?'
+    decision=tool_routing.route(request(text), ['github'], previous)
+    assert decision['github'] and decision['github_followup']
+    assert not tool_routing.route(request(text), [], previous)['github']
+    assert not tool_routing.route(request(text, 'manual'), ['github'], previous)['github']
+    assert not tool_routing.route(request(text, 'off'), ['github'], previous)['github']
+    assert not tool_routing.route(request(text), ['github'], 'Hello')['github']
+
+
+def test_github_followup_receipt_continues_beyond_first_turn():
+    assert tool_routing.route(request('Are those real?'), ['github'], 'How did you get them?', prior_github=True)['github']
+    assert not tool_routing.route(request('Are those real?'), ['github'], 'How did you get them?')['github']
+    for text in ['Hello', 'What is the weather?', 'How many calories in an apple?', 'How to use GitHub?', "Don't use GitHub", 'What is a repository?']:
+        assert not tool_routing.route(request(text), ['github'], 'List my GitHub repos', prior_github=True)['github'],text
+    assert tool_routing.route(request('What are my GitHub repositories?'), ['github'])['github']

@@ -92,3 +92,92 @@ def test_schema_is_absent_without_frozen_grant():
     req=SimpleNamespace(python=False,web_search=False,file_ids=[])
     assert research_chat.tool_schemas(req,{'enabled':['github'],'plugins':[]})==[]
     assert research_chat.tool_schemas(req,{'enabled':['github'],'plugins':[],'github_repos':['owner/repo']})==[github_tools.TOOL]
+
+
+def test_conversation_github_followups_revalidate_and_record_fresh_evidence(research_client,configured,monkeypatch):
+    import app as a
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['github'],'memory_mode':'explicit'}}).status_code==200
+    reads=[]; offered=[]
+    original=github_tools.execute
+    async def execute_recorded(args,project,repos):
+        reads.append((args['operation'],project,list(repos)))
+        return await original(args,project,repos)
+    async def model(ollama,req,messages,**kwargs):
+        if kwargs.get('format_schema'):
+            yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        names=[t['function']['name'] for t in kwargs.get('tools') or []]
+        if not any(m['role']=='tool' for m in messages):
+            offered.append(names)
+            if 'github_read' in names:
+                yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'github_read','arguments':{'operation':'repositories'}}}],'metrics':{},'done_reason':'stop'}
+                return
+        text='Verified [G1].' if 'github_read' in names else 'Ordinary answer.'
+        yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(github_tools,'execute',execute_recorded)
+    monkeypatch.setattr(model_backend,'stream_turn',model)
+    payload={'model':'test','tool_mode':'auto','context':8192}
+    def turn(content,cid=None):
+        data={**payload,'content':content}
+        if cid:data['conversation_id']=cid
+        response=client.post('/api/chat',json=data)
+        assert response.status_code==200,response.text
+        out=[json.loads(x) for x in response.text.splitlines()]
+        assert out[-1]['type']=='done',out
+        cid=out[-1]['conversation_id']
+        saved=client.get('/api/conversations/'+cid).json()['messages'][-1]
+        return cid,saved
+    cid,first=turn('Can you pull my GitHub repos?')
+    assert first['evidence']['sources'][0]['kind']=='github'
+    cid,second=turn('How did you get them?',cid)
+    cid,third=turn('Are those real?',cid)
+    for saved in (second,third):
+        assert saved['evidence']['controller']['status']=='verified'
+        assert saved['evidence']['github_continuity']['fresh_read_required']
+        assert saved['evidence']['github_continuity']['prior_receipt']['operation']=='repositories'
+        assert saved['evidence']['sources'][0]['kind']=='github'
+    assert len(reads)==3 and all(r==('repositories','personal',['owner/repo']) for r in reads)
+    # Cross-project history may not grant access.
+    other=client.post('/api/projects',json={'name':'Other'}).json()['id']
+    assert client.post('/api/chat',json={**payload,'content':'Are those real?','conversation_id':cid,'project_id':other}).status_code in (403,404)
+    # A revoked project grant must not silently fall back to an ungrounded answer.
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':[]}}).status_code==200
+    assert client.post('/api/chat',json={**payload,'content':'Are those real?','conversation_id':cid}).status_code==403
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['github']}}).status_code==200
+    monkeypatch.setenv('CREW_GITHUB_PROJECT_REPOS','{}')
+    assert client.post('/api/chat',json={**payload,'content':'Are those real?','conversation_id':cid}).status_code==409
+    assert len(reads)==3
+    monkeypatch.setenv('CREW_GITHUB_PROJECT_REPOS',json.dumps({'personal':['owner/repo']}))
+    cid,ordinary=turn('What is the weather?',cid)
+    assert offered[-1]==[] and len(reads)==3
+    assert not ordinary['evidence']['sources']
+
+
+def test_github_followup_withholds_unverified_draft(research_client,configured,monkeypatch):
+    import app as a
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['github'],'memory_mode':'explicit'}}).status_code==200
+    async def model(ollama,req,messages,**kwargs):
+        if kwargs.get('format_schema'):
+            yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        if req.content.startswith('List') and not any(m['role']=='tool' for m in messages):
+            yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'github_read','arguments':{'operation':'repositories'}}}],'metrics':{},'done_reason':'stop'}
+            return
+        text='Verified [G1].' if req.content.startswith('List') else 'I made up those names.'
+        yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(model_backend,'stream_turn',model)
+    payload={'model':'test','tool_mode':'auto','context':8192}
+    first=client.post('/api/chat',json={**payload,'content':'List my GitHub repositories'})
+    cid=[json.loads(x) for x in first.text.splitlines()][-1]['conversation_id']
+    follow=client.post('/api/chat',json={**payload,'content':'How did you get them?','conversation_id':cid})
+    events=[json.loads(x) for x in follow.text.splitlines()]
+    assert events[-1]['type']=='done'
+    answer=''.join(e['content'] for e in events if e['type']=='delta')
+    assert 'Unable to verify' in answer and 'made up' not in answer
+    assert events[-1]['metrics']['done_reason']=='unverified_execution'
