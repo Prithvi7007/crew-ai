@@ -16,6 +16,7 @@ import httpx
 import agent_ledger
 import agent_control
 import task_planning
+import tool_context
 import artifact_contract
 import execution_policy
 import github_tools
@@ -73,7 +74,7 @@ def tools(req,plan):
     return research_chat.tool_schemas(req,plan)
 
 def request_size(messages,schemas):
-    return sum(len(m.get('content','').encode())+ (len(json.dumps(m['tool_calls'],ensure_ascii=False).encode()) if m.get('tool_calls') else 0) for m in messages)+len(json.dumps(schemas,ensure_ascii=False).encode())
+    return tool_context.request_size(messages,schemas)
 
 
 def build(gateway,req,plan,run_id,saver,*,persistent=True):
@@ -89,6 +90,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     candidates=plan.get('routing',{}).get('semantic_candidates',[])
     advanced=controller and plan.get('task_planning')==task_planning.VERSION and not expected and task_planning.eligible(req,plan,schemas)
     def required_for(state):return state.get('active_required',required)
+    compact_tools=plan.get('tool_context')==tool_context.VERSION
 
     async def prepare(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Preparing context and memory'})
@@ -298,7 +300,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 room=max(0,capacity-request_size(messages,schemas)-256)
                 summary={'label':label,'result':result}
                 encoded=json.dumps(summary,ensure_ascii=False).encode()
-                if len(encoded)>room:
+                if not compact_tools and len(encoded)>room:
                     preview=json.dumps(result,ensure_ascii=False).encode()[:min(room//4,4000)].decode('utf-8','ignore')
                     summary={'label':label,'truncated':True,'preview':preview}
                     if len(json.dumps(summary,ensure_ascii=False).encode())>room:summary={'label':label,'error':'Not enough remaining context for GitHub result.'}
@@ -321,6 +323,15 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     execution_policy.repair(budget,name)
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})
             messages.append({'role':'tool','tool_name':name,'content':json.dumps(summary,ensure_ascii=False)})
+            if compact_tools:
+                messages,change=tool_context.fit(messages,schemas,capacity,req.content)
+                if change['bytes_removed']:
+                    previous=evidence.get('context_compaction',{})
+                    report={**change,'events':previous.get('events',0)+1,
+                            'total_bytes_removed':previous.get('total_bytes_removed',0)+change['bytes_removed']}
+                    evidence['context_compaction']=report
+                    writer({'type':'workflow','step':'Compacting tool evidence to preserve context'})
+                    writer({'type':'context_compaction','report':copy.deepcopy(report)})
             if request_size(messages,schemas)>capacity:
                 budget['stop_reason']='Available context exhausted after tool execution'
                 exhausted=True
