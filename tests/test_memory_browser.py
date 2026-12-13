@@ -1,6 +1,6 @@
 """Real browser memory controls and gateway restart/resume; model output is synthetic."""
 from pathlib import Path
-import subprocess,sys,time,urllib.request,urllib.error
+import subprocess,sys,time,threading,urllib.request,urllib.error
 import pytest
 from test_browser import browser_page,running_app,ollama_control,ANSWER,ROOT
 
@@ -47,8 +47,14 @@ def test_auto_memory_and_summary_mode_are_visible_and_saved(browser_page,ollama_
     page.locator('#project-settings').click();page.locator('#project-memory-mode').select_option('auto');page.locator('#context-mode').select_option('summary')
     page.locator('#project-form button[type=submit]').click();expect(page.locator('#project-dialog')).not_to_be_visible()
     ollama_control['memory_candidates']=[{'key':'style','quote':'I prefer concise paragraphs.'}]
-    page.locator('#prompt').fill('I prefer concise paragraphs.');page.locator('#send').click()
-    expect(page.locator('#status')).to_have_text('Saved to history');expect(page.locator('.memory-result summary')).to_contain_text('1 saved')
+    ollama_control['memory_release']=threading.Event()
+    try:
+        page.locator('#prompt').fill('I prefer concise paragraphs.');page.locator('#send').click()
+        expect(page.locator('#status')).to_have_text('Saved to history')
+        expect(page.locator('.memory-result summary')).to_contain_text('capture pending')
+        expect(page.locator('#send')).to_be_enabled()
+    finally:ollama_control['memory_release'].set()
+    expect(page.locator('.memory-result summary')).to_contain_text('1 saved',timeout=15000)
     page.locator('#memory-open').click();expect(page.get_by_label('Memory style',exact=True)).to_have_value('I prefer concise paragraphs.')
     expect(page.locator('#memory-list')).to_contain_text('From chat')
     page.get_by_role('button',name='Open source chat',exact=True).click()

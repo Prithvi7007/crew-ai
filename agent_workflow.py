@@ -480,7 +480,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             mid=c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)',(cid,'assistant',answer)).lastrowid
             if deferred:
                 memory_queue.enqueue(c,req,cid,user_mid,mid,run_id if persistent else None,state['memory_revision'])
-                evidence['memory'].update(saved=[],capture_s=0,capture_metrics={},capture_status='queued')
+                evidence['memory'].update(saved=[],capture_s=0,capture_metrics={},capture_status='queued',capture_ref={'conversation_id':cid,'message_id':mid})
             else:
                 saved=memory_store.capture(c,req.project_id,cid,user_mid,pending['items'],req.content,pending['revision'])
                 evidence['memory'].update(saved=[{'id':m['id'],'key':m['key'],'text':m['text']} for m in saved],capture_s=pending['maintenance_s'],capture_metrics=pending['metrics'])

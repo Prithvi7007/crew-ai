@@ -54,6 +54,8 @@ def running_app(tmp_path, ollama_control):
                 return
             if body.get('format'):
                 schema=body['format'];properties=schema.get('properties',{})
+                if 'memories' in properties and ollama_control.get('memory_release') is not None:
+                    ollama_control['memory_release'].wait(15)
                 result={'summary':'Earlier synthetic conversation summary.'} if 'summary' in properties else {'memories':ollama_control.get('memory_candidates',[])}
                 data=(json.dumps({'message':{'content':json.dumps(result)},'done':True,'eval_count':3})+'\n').encode()
                 self.send_response(200);self.send_header('Content-Type','application/x-ndjson');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data);return
@@ -111,6 +113,7 @@ def running_app(tmp_path, ollama_control):
         yield base
     finally:
         ollama_control['release'].set()
+        if ollama_control.get('memory_release') is not None:ollama_control['memory_release'].set()
         process=ollama_control['gateway']['process']
         process.terminate()
         try:

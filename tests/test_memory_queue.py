@@ -33,10 +33,15 @@ def test_capture_is_deferred_and_grounded(research_client,monkeypatch):
     monkeypatch.setattr(model_backend,'complete_json',complete)
     cid,first=turn(client)
     assert first['capture_status']=='queued' and not extracts
+    endpoint=f"/api/conversation-memory/{cid}/captures/{first['capture_ref']['message_id']}"
+    assert client.get(endpoint).json()['capture_status']=='queued'
+    other=client.post('/api/projects',json={'name':'Other'}).json()['id']
+    assert client.get(endpoint,params={'project_id':other}).status_code==404
     assert client.get('/api/memory').json()['items']==[]
     assert client.portal.call(q.run_one,vars(a))
     assert extracts==['I prefer concise answers.']
     assert report(client,cid)['capture_status']=='completed'
+    assert client.get(endpoint).json()['capture_status']=='completed'
     assert client.get('/api/memory').json()['items'][0]['text']=='I prefer concise answers.'
     assert not client.portal.call(q.run_one,vars(a))
 
