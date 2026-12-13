@@ -40,7 +40,7 @@ async function client(search=''){
     connectionControls(){},cid:()=>null,setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},showDurableChat:async run=>{lab.shown=run;},renderMarkdown(){}};
   context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag),querySelectorAll:()=>[],hidden:false,addEventListener(){}},
     CrewChatUI:ui,CrewResearch:{reset(){},refresh:async()=>{},snapshot:()=>({file_ids:[]}),render(){}},
-    crypto:{randomUUID},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,URLSearchParams,AbortSignal,history:{replaceState(_state,_title,path){lab.replacedUrls.push(path);}},window:{addEventListener(){},location:{search,pathname:'/',assign(path){lab.navigated=path;}}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
+    crypto:{randomUUID},Date:{now:()=>lab.now??0},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,URLSearchParams,AbortSignal,history:{replaceState(_state,_title,path){lab.replacedUrls.push(path);}},window:{addEventListener(){},location:{search,pathname:'/',assign(path){lab.navigated=path;}}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
   vm.runInContext(source,context);await tick();
   lab.switch=async id=>{element('project-select').value=id;await element('project-select').onchange();};
   lab.workspace=context.CrewWorkspace;lab.session=session;lab.pollChat=()=>lab.chatTick();
@@ -115,4 +115,71 @@ test('GitHub OAuth return selects the authorized workspace and clears callback p
   assert.ok(lab.requests.some(r=>r.path==='/api/github/status?project_id=p2'));
   const section=lab.element('plugin-list').children[0];
   assert.ok(section.children.some(x=>x.textContent.includes('fixture-owner')));
+});
+
+
+test('OAuth return explains missing installations without displaying arbitrary callback text',async()=>{
+  const missing=await client('?github=error&github_reason=install_required&project_id=p2');
+  await tick();
+  assert.equal(missing.workspace.project.id,'p2');
+  assert.match(missing.element('plugin-error').textContent,/No authorized repositories/);
+  assert.deepEqual(missing.replacedUrls,['/']);
+  const unknown=await client('?github=error&github_reason=private-token&project_id=personal');
+  await tick();
+  assert.match(unknown.element('plugin-error').textContent,/Connection failed/);
+  assert.doesNotMatch(unknown.element('plugin-error').textContent,/private-token/);
+});
+
+test('GitHub connection action validates navigation and allows retry on failure',async()=>{
+  const lab=await client();
+  await lab.element('plugins-open').onclick();
+  const section=lab.element('plugin-list').children[0];
+  const connect=section.children.find(x=>x.tag==='button'&&x.textContent.includes('Connect GitHub'));
+  lab.intercept=(path)=>path==='/api/github/connect'?response({url:'https://evil.example/login/oauth/authorize'}):undefined;
+  await connect.onclick();
+  assert.equal(lab.navigated,undefined);
+  assert.match(lab.element('plugin-error').textContent,/Invalid GitHub authorization destination/);
+  assert.equal(connect.disabled,false);
+  lab.intercept=(path)=>path==='/api/github/connect'?response({url:'https://github.com/login/oauth/authorize?state=fixture'}):undefined;
+  await connect.onclick();
+  assert.equal(lab.navigated,'https://github.com/login/oauth/authorize?state=fixture');
+});
+
+test('disconnected GitHub 409 stops chat retry and retains draft',async()=>{
+  const lab=await client();
+  lab.intercept=(path,opts)=>path==='/api/runs'&&opts.method==='POST'
+    ?Promise.reject(Object.assign(Error('Connect GitHub and select repositories in workspace Plugins first.'),{status:409})):undefined;
+  lab.element('prompt').value='List my GitHub repositories';
+  await lab.workspace.submitChat({model:'fixture',content:'List my GitHub repositories'});
+  assert.match(lab.element('status').textContent,/Connect GitHub/);
+  assert.equal(lab.element('prompt').value,'List my GitHub repositories');
+  assert.equal(lab.session.has('crew.pending-chat.v1'),false);
+  await lab.pollChat();
+  assert.equal(lab.requests.filter(r=>r.path==='/api/runs'&&r.options.method==='POST').length,1);
+});
+
+test('persistent server errors pause polling and explicit retry reuses original request key',async()=>{
+  const lab=await client();
+  lab.saved={...saved,chat_view:true,conversation_id:'conversation'};
+  const bodies=[];let failed=true;
+  lab.intercept=(path,opts)=>{
+    if(path==='/api/runs'&&opts.method==='POST'){
+      bodies.push(JSON.parse(opts.body));
+      return failed?Promise.reject(Object.assign(Error('Unavailable'),{status:503})):response(lab.saved);
+    }
+  };
+  lab.element('prompt').value='submitted';
+  await lab.workspace.submitChat({model:'fixture',content:'submitted'});
+  for(let n=1;n<=3;n++){lab.now=n*10000;await lab.pollChat();}
+  assert.equal(bodies.length,4);
+  assert.equal(lab.element('chat-reconnect').hidden,false);
+  assert.match(lab.element('status').textContent,/HTTP 503/);
+  lab.now=100000;await lab.pollChat();
+  assert.equal(bodies.length,4);
+  assert.equal(JSON.parse(lab.session.get('crew.pending-chat.v1')).key,bodies[0].request_key);
+  failed=false;lab.element('chat-reconnect').onclick();await tick();
+  assert.equal(bodies.length,5);
+  assert.deepEqual(bodies[4],bodies[0]);
+  assert.equal(lab.session.has('crew.pending-chat.v1'),false);
+  assert.equal(lab.element('chat-reconnect').hidden,true);
 });
