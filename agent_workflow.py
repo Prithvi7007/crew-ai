@@ -42,6 +42,7 @@ class State(TypedDict,total=False):
     memory_revision:int
     done_reason:str|None
     artifact_repairs:int
+    tool_budget_exhausted:bool
     continuations:int
     continue_generation:bool
 
@@ -121,11 +122,12 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         writer=get_stream_writer();messages=copy.deepcopy(state['messages']);evidence=copy.deepcopy(state['evidence']);count=state['calls']
         if state['answer']:writer({'type':'delta','content':'\n\n'})
         answer=state['answer']+('\n\n' if state['answer'] else '')
+        exhausted=False
         for index,call in enumerate(state['pending']):
+            if count>=research_chat.MAX_CALLS:
+                exhausted=True
+                break
             count+=1
-            if count>research_chat.MAX_CALLS:
-                if expected:break
-                raise HTTPException(422,'Configured tool-call budget reached. Continue in another turn.')
             function=call.get('function') or {};name=function.get('name');args=function.get('arguments') or {}
             if isinstance(args,str):args=json.loads(args)
             if not isinstance(args,dict):raise ValueError('Invalid tool arguments')
@@ -217,6 +219,17 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if request_size(messages,schemas)>capacity:
                 if expected:break
                 raise HTTPException(413,'Tool results exceed context. Increase context or select less input.')
+        if exhausted and not expected:
+            # Persist completed work and its errors rather than fail the entire turn.
+            # No further model/tool call: the outstanding batch is intentionally abandoned.
+            warning='Configured tool-call budget reached. No further tools were executed. This response may be incomplete; inspect the tool results before continuing.'
+            evidence['warnings'].append(warning)
+            writer({'type':'sources','evidence':copy.deepcopy(evidence)})
+            successful=sum(r.get('exit_code')==0 and not r.get('timed_out') for r in evidence.get('python',[]))
+            failed=len(evidence.get('python',[]))-successful
+            notice=warning+f' Python executions: {successful} succeeded, {failed} failed. Only existing tool results and downloads are available; no new file creation is claimed.'
+            writer({'type':'delta','content':notice})
+            return {'messages':messages,'evidence':evidence,'calls':count,'answer':answer+notice,'pending':[],'tool_budget_exhausted':True,'done_reason':'tool_budget'}
         return {'messages':messages,'evidence':evidence,'calls':count,'answer':answer,'pending':[]}
 
     async def artifact_gate(state):
@@ -297,7 +310,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     graph.add_node('continuation_gate',continuation_gate)
     graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'continuation_gate')
     graph.add_conditional_edges('continuation_gate',lambda s:'model' if s.get('continue_generation') else 'finalize')
-    graph.add_conditional_edges('tools',lambda s:'artifact_gate' if expected else 'model')
+    graph.add_conditional_edges('tools',lambda s:'artifact_gate' if expected else 'finalize' if s.get('tool_budget_exhausted') else 'model')
     graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
     graph.add_edge('finalize',END)
     return graph.compile(checkpointer=saver if persistent else None,name='crew-analysis-v1' if persistent else 'crew-chat-v1')
