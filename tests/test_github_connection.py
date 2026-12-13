@@ -144,3 +144,72 @@ def test_discover_rejects_write_permissions(app_config,monkeypatch):
     monkeypatch.setattr(gh,'api',api)
     with pytest.raises(gh.ConnectionError,match='read-only'):
         asyncio.run(gh.discover(app_config,'fixture-user-token'))
+
+
+@pytest.mark.parametrize('case,expected', [
+    ('no_repos','install_required'),
+    ('write_permissions','write_permissions'),
+    ('missing_refresh','token_expiry'),
+    ('denied','cancelled'),
+    ('provider_payload','provider_error'),
+    ('disk_failure','storage_error'),
+])
+def test_callback_failure_categories_are_safe(app_config,monkeypatch,tmp_path,case,expected):
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+    import sqlite3
+    import workspace_store
+    def db():
+        c=sqlite3.connect(tmp_path/'chat.db')
+        c.row_factory=sqlite3.Row
+        workspace_store.schema(c)
+        return c
+    app=FastAPI()
+    gh.install(app,{'auth':lambda: None,'db':db})
+    gh.PENDING.clear()
+    exchanged=[]
+    async def exchange(cfg,**fields):
+        exchanged.append(fields)
+        if case=='provider_payload':
+            raise gh.ConnectionError('private-provider-token', 'private-provider-token')
+        return {'access_token':'fixture-user-token','refresh_token':None if case=='missing_refresh' else 'fixture-refresh-token',
+                'expires_in':28800,'refresh_token_expires_in':100000}
+    async def discover(cfg,token):
+        if case=='write_permissions':
+            raise gh.ConnectionError('sensitive details','write_permissions')
+        return 'owner',[] if case=='no_repos' else ['owner/repo']
+    def broken_save(*args):
+        raise OSError('private-path-and-token')
+    monkeypatch.setattr(gh,'exchange',exchange)
+    monkeypatch.setattr(gh,'discover',discover)
+    if case=='disk_failure':
+        monkeypatch.setattr(gh,'save',broken_save)
+    with TestClient(app,base_url='https://crew.example',headers={'Origin':'https://crew.example'},follow_redirects=False) as c:
+        started=c.post('/api/github/connect')
+        state=parse_qs(urlsplit(started.json()['url']).query)['state'][0]
+        params={'state':state}
+        params.update({'error':'access_denied'} if case=='denied' else {'code':'fixture-private-code'})
+        failed=c.get('/api/github/callback',params=params)
+        assert failed.status_code==303
+        location=failed.headers['location']
+        q=parse_qs(urlsplit(location).query)
+        assert q=={'github':['error'],'project_id':['personal'],'github_reason':[expected]}
+        assert 'private' not in location and 'fixture' not in location
+        assert not c.get('/api/github/status').json()['connected']
+        assert c.get('/api/github/callback',params=params).status_code==400
+        if case=='denied':
+            assert not exchanged
+
+
+def test_disconnected_github_submission_is_actionable_conflict(app_config,monkeypatch):
+    from fastapi import HTTPException
+    import workspace_api
+    monkeypatch.setattr(workspace_api.store,'project',lambda c,p:{'id':'personal','settings':{'plugins':['github']}})
+    monkeypatch.setattr(workspace_api.plugin_registry,'resolve',lambda c,enabled:[])
+    req=SimpleNamespace(project_id='personal',conversation_id=None,content='List my GitHub repositories',
+                        tool_mode='auto',github=False,web_search=False,python=False,file_ids=[])
+    req.model_copy=lambda update: SimpleNamespace(**{**vars(req),**update})
+    with pytest.raises(HTTPException) as error:
+        workspace_api.freeze(None,req)
+    assert error.value.status_code==409
+    assert 'Connect GitHub' in error.value.detail

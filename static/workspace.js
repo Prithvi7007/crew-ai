@@ -88,14 +88,25 @@
     catch(e){section.append(node('p','GitHub connection status unavailable.'));return;}
     if(project.id!==pid)return;
     if(!status.configured){section.append(node('p','GitHub App setup is required on the server.'));return;}
-    section.append(node('p',status.connected ? 'Connected as '+status.account+' · '+status.repository_count+' repositories' : 'Not connected'));
+    const connectionStatus=node('p',status.connected ? 'Connected as '+status.account+' · '+status.repository_count+' repositories' : 'Not connected');
+    connectionStatus.setAttribute('role','status');section.append(connectionStatus);
+    if(!status.connected) section.append(node('p','First install the app on selected repositories using the link below, then connect from this browser.'));
     const manage=node('a','Install / manage repositories on GitHub');
     manage.href=status.install_url;manage.target='_blank';manage.rel='noopener noreferrer';section.append(manage);
     const connect=node('button',status.connected?'Reconnect GitHub':'Connect GitHub');connect.type='button';
     connect.onclick=async()=>{
       if(mutating)return;mutation(true);
-      try {const data=await json(url('/api/github/connect',pid),send('POST',{}));window.location.assign(data.url);}
-      catch(e){error('plugin-error',e);mutation(false);}
+      $('plugin-error').textContent='';connectionStatus.textContent='Opening GitHub authorization…';
+      try {
+        const data=await json(url('/api/github/connect',pid),{...send('POST',{}),signal:AbortSignal.timeout(15000)});
+        const target=new URL(data.url);
+        if(target.origin!=='https://github.com' || target.pathname!=='/login/oauth/authorize' || target.username || target.password)throw Error('Invalid GitHub authorization destination.');
+        connectionStatus.textContent='Continue authorization on GitHub. Return here in the same browser.';
+        window.location.assign(target.href);
+      }catch(e){
+        connectionStatus.textContent='Connection could not start. Try Connect GitHub again.';
+        error('plugin-error',e);mutation(false);
+      }
     };
     section.append(connect);
     if(status.connected){
@@ -273,14 +284,19 @@
   // Store the submission only until the server acknowledges it. Afterwards
   // session storage holds identifiers, not conversation text or file bytes.
   const CHAT_KEY='crew.pending-chat.v1';
-  let pendingChat=null,chatPolling=false;
+  let pendingChat=null,chatPolling=false,chatFailures=0,chatPaused=false,nextChatRetry=0;
+  const MAX_CHAT_FAILURES=4;
+  function resetChatRetry(){
+    chatFailures=0;chatPaused=false;nextChatRetry=0;$('chat-reconnect').hidden=true;
+  }
+  $('chat-reconnect').onclick=()=>{resetChatRetry();pollChat();};
   try{const saved=JSON.parse(sessionStorage.getItem(CHAT_KEY)||'null');if(saved && typeof saved.project==='string' && typeof saved.key==='string' && (saved.id || saved.chat))pendingChat=saved;}catch{}
   function saveChat(){
     try{if(pendingChat)sessionStorage.setItem(CHAT_KEY,JSON.stringify(pendingChat));else sessionStorage.removeItem(CHAT_KEY);}catch{}
   }
-  function clearChat(){pendingChat=null;saveChat();ui.setBusy(false);}
+  function clearChat(){pendingChat=null;resetChatRetry();saveChat();ui.setBusy(false);}
   async function pollChat(){
-    if(chatPolling || !pendingChat || !ready || document.hidden || pendingChat.project!==project.id)return;
+    if(chatPolling || chatPaused || Date.now()<nextChatRetry || !pendingChat || !ready || document.hidden || pendingChat.project!==project.id)return;
     chatPolling=true;
     const active=pendingChat;
     try{
@@ -297,7 +313,7 @@
       }
       const run=await json(url('/api/runs/'+encodeURIComponent(active.id)+'?compact=true',active.project),{signal:AbortSignal.timeout(15000),cache:'no-store'});
       if(pendingChat!==active || active.project!==project.id)return;
-      await ui.showDurableChat(run);
+      await ui.showDurableChat(run);resetChatRetry();
       if(!['queued','running'].includes(run.state)){
         if(run.state==='cancelled' && !$('prompt').value)$('prompt').value=run.request.content;
         clearChat();
@@ -308,7 +324,18 @@
       if(e.status>=400 && e.status<500 && e.status!==408 && e.status!==429){
         if(!active.id && active.chat && !$('prompt').value)$('prompt').value=active.chat.content;
         ui.status(e.message+' · Check Runs before resubmitting.');clearChat();
-      }else ui.status('Connection interrupted · reconnecting to saved request…');
+      }else{
+        chatFailures++;
+        if(chatFailures>=MAX_CHAT_FAILURES){
+          chatPaused=true;$('chat-reconnect').hidden=false;
+          ui.status('Could not reach the saved request'+(e.status?' (HTTP '+e.status+')':'')+' · Retry connection or use Stop to request cancellation. Your request key is preserved.');
+        }else{
+          // Preserve the original request key; throttle repeated transport failures.
+          // The first retry is immediate so lost acknowledgements recover promptly.
+          nextChatRetry=Date.now()+(chatFailures===1?0:Math.min(8000,1000*2**(chatFailures-2)));
+          ui.status('Connection interrupted'+(e.status?' (HTTP '+e.status+')':'')+' · reconnecting to saved request… ('+chatFailures+'/'+MAX_CHAT_FAILURES+')');
+        }
+      }
     }finally{chatPolling=false;}
   }
   async function submitChat(chat){
@@ -327,7 +354,7 @@
   }
   function cancelChat(){
     if(!pendingChat)return;
-    pendingChat.cancel=true;saveChat();ui.status('Cancellation requested…');pollChat();
+    pendingChat.cancel=true;saveChat();resetChatRetry();ui.status('Cancellation requested…');pollChat();
   }
   async function recoverChat(){
     if(pendingChat && pendingChat.project===project.id){ui.setBusy(true);await pollChat();return;}
@@ -367,11 +394,25 @@
   listProjects().then(async()=>{
     if(pendingChat && !projects.some(p=>p.id===pendingChat.project))clearChat();
     const pid=oauthReturn.get('project_id'),result=oauthReturn.get('github');
+    const reason=oauthReturn.get('github_reason');
+    const failures=new Map([
+      ['credentials','GitHub rejected the app credentials. Check the Client ID and secret on the server.'],
+      ['redirect_uri','The registered callback URL does not match. Check GitHub App redirect settings.'],
+      ['authorization_expired','Authorization expired or was invalid. Start a new connection from Plugins.'],
+      ['cancelled','GitHub authorization was cancelled. Connect again when ready.'],
+      ['token_expiry','Enable expiring user access tokens in the GitHub App settings, then reconnect.'],
+      ['install_required','No authorized repositories were found. Install the app on selected repositories, then reconnect.'],
+      ['write_permissions','CREW AI requires read-only GitHub App permissions. Remove write permissions and reconnect.'],
+      ['repository_limit','Select at most 50 repositories in GitHub installation settings, then reconnect.'],
+      ['storage_error','CREW AI could not save the authorization. Ask the server administrator to check credential storage.'],
+      ['network_error','CREW AI could not reach GitHub. Retry the connection.'],
+      ['provider_error','GitHub authorization failed. Check the installation and app settings, then reconnect.'],
+    ]);
     await switchProject(result && projects.some(p=>p.id===pid)?pid:(pendingChat?.project || 'personal'));
     if(result==='connected'||result==='error'){
       history.replaceState(null,'',window.location.pathname);
       $('plugins-open').click();
-      $('plugin-error').textContent=result==='connected'?'GitHub connected. Auto mode can use approved repositories.':'Connection failed. Check app installation, selected repositories and server configuration.';
+      $('plugin-error').textContent=result==='connected'?'GitHub connected. Auto mode can use approved repositories.':(failures.get(reason)||'Connection failed. Check app installation, selected repositories and server configuration.');
     }
   }).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
 })();

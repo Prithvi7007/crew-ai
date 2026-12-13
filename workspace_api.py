@@ -61,7 +61,7 @@ def freeze(c, req):
     github_repos=[]
     if routing.get('github',getattr(req,'github',False)) and routing['mode']!='off':
         if 'github' not in enabled:raise HTTPException(403,'GitHub is disabled in this project')
-        if not github_tools.configured(project['id']):raise HTTPException(503,'Connect GitHub and select repositories in workspace Plugins first.')
+        if not github_tools.configured(project['id']):raise HTTPException(409,'Connect GitHub and select repositories in workspace Plugins first.')
         github_repos=github_tools.allowed(project['id'])
     import research_store
     # Validate aggregate input/extracted memory policy before freezing or materializing file bytes.
