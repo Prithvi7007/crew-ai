@@ -132,3 +132,70 @@ def test_tool_budget_exhaustion_preserves_failed_python_and_partial_turn(client,
     assert run['metrics']['done_reason']=='tool_budget'
     saved=c.get('/api/conversations/'+run['conversation_id']).json()['messages'][-1]
     assert saved['content']==run['response'] and saved['evidence']['python'][0]['stderr'].startswith('FileNotFoundError')
+
+
+def test_research_and_python_have_independent_budgets_and_workspace(client,monkeypatch):
+    import base64,hashlib,model_backend
+    c,_,ran,queries,_=client
+    steps=[]
+    raw=b'amount\n42\n'
+    artifact={'name':'data.csv','size':len(raw),'data':base64.b64encode(raw).decode(),'sha256':hashlib.sha256(raw).hexdigest()}
+    async def stream(*args,**kwargs):
+        messages=args[2]
+        if kwargs.get('format_schema'):
+            yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        results=[m for m in messages if m['role']=='tool']
+        steps.append(len(results))
+        if len(results)<4:
+            name='search_web';args={'query':'distinct source '+str(len(results))}
+        elif len(results)==4:
+            name='run_python';args={'code':'create_data()'}
+        elif len(results)==5:
+            assert 'generated-1-data.csv' in results[-1]['content']
+            name='run_python';args={'code':'read_data()'}
+        else:
+            yield {'type':'delta','content':'Verified result: 42'}
+            yield {'type':'model_result','text':'Verified result: 42','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':name,'arguments':args}}],
+               'metrics':{},'done_reason':'tool_calls'}
+    async def run(code,inputs):
+        ran.append(code)
+        if code=='read_data()':
+            assert inputs==[{'name':'generated-1-data.csv','data':raw}]
+        return {'code':code,'stdout':'42','stderr':'','exit_code':0,'timed_out':False,'truncated':False,
+                'artifacts':[artifact] if code=='create_data()' else []}
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    monkeypatch.setattr(python_tools,'run',run)
+    run=wait(c,submit(c,python=True,web_search=True,context=32768,content='Research and analyze data'))
+    assert ran==['create_data()','read_data()'] and len(queries)==5
+    assert run['response']=='Verified result: 42'
+    budget=run['evidence']['execution']
+    assert budget['used']['web']==5 and budget['used']['python']==2
+    assert budget['limits']['web']==10 and budget['limits']['python']==8
+
+
+def test_identical_failed_code_is_not_dispatched_twice(client,monkeypatch):
+    import model_backend
+    c,_,ran,_,_=client
+    async def stream(*args,**kwargs):
+        if kwargs.get('format_schema'):
+            yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        if not kwargs.get('tools'):
+            yield {'type':'model_result','text':'Could not finish the calculation.','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'run_python','arguments':{'code':'bad()'}}}],
+               'metrics':{},'done_reason':'tool_calls'}
+    async def fail(code,inputs):
+        ran.append(code)
+        return {'code':code,'stdout':'','stderr':'NameError: bad','exit_code':1,'timed_out':False,'truncated':False,'artifacts':[]}
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    monkeypatch.setattr(python_tools,'run',fail)
+    run=wait(c,submit(c,python=True,context=8192))
+    assert ran==['bad()']
+    assert run['evidence']['execution']['repairs']==2
+    assert 'Could not finish the calculation.' in run['response']
+    assert '1 failed' in run['response']
+    assert any('Identical previously failed' in w for w in run['evidence']['warnings'])
