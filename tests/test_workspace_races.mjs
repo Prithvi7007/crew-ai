@@ -9,7 +9,7 @@ const source=readFileSync(new URL('../static/workspace.js',import.meta.url),'utf
 const tick=()=>setImmediate();
 const response=body=>({json:async()=>body});
 class Element {
-  constructor(tag='div'){Object.assign(this,{tag,children:[],listeners:{},dataset:{},value:'',textContent:'',checked:false});}
+  constructor(tag='div'){Object.assign(this,{tag,children:[],listeners:{},dataset:{},value:'',textContent:'',checked:false,disabled:false});}
   get options(){return this.children;}
   append(...items){this.children.push(...items);}
   replaceChildren(...items){this.children=[];this.append(...items);}
@@ -23,6 +23,8 @@ class Element {
 }
 async function client(search=''){
   const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  // Preserve the real dialog ancestry so mutation() reaches plugin controls.
+  element('plugin-dialog').append(element('plugin-list'));
   const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
   const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
   const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();
@@ -135,13 +137,20 @@ test('GitHub connection action validates navigation and allows retry on failure'
   await lab.element('plugins-open').onclick();
   const section=lab.element('plugin-list').children[0];
   const connect=section.children.find(x=>x.tag==='button'&&/connect github/i.test(x.textContent));
-  lab.intercept=(path)=>path==='/api/github/connect'?response({url:'https://evil.example/login/oauth/authorize'}):undefined;
-  await connect.onclick();
+  let finish;const held=new Promise(resolve=>{finish=resolve;});
+  lab.intercept=(path)=>path==='/api/github/connect'?held:undefined;
+  const connecting=connect.click();
+  assert.equal(connect.disabled,true);
+  assert.equal(lab.element('plugins-open').disabled,true);
+  await connect.click();
+  assert.equal(lab.requests.filter(r=>r.path==='/api/github/connect').length,1);
+  finish(response({url:'https://evil.example/login/oauth/authorize'}));await connecting;
   assert.equal(lab.navigated,undefined);
   assert.match(lab.element('plugin-error').textContent,/Invalid GitHub authorization destination/);
   assert.equal(connect.disabled,false);
+  assert.equal(lab.element('plugins-open').disabled,false);
   lab.intercept=(path)=>path==='/api/github/connect'?response({url:'https://github.com/login/oauth/authorize?state=fixture'}):undefined;
-  await connect.onclick();
+  await connect.click();
   assert.equal(lab.navigated,'https://github.com/login/oauth/authorize?state=fixture');
 });
 
@@ -183,3 +192,4 @@ test('persistent server errors pause polling and explicit retry reuses original 
   assert.equal(lab.session.has('crew.pending-chat.v1'),false);
   assert.equal(lab.element('chat-reconnect').hidden,true);
 });
+
