@@ -17,3 +17,7 @@ The Qwen4 memory validator task completed at requested/observed65536 context. Re
 - Complete independent reviews, current-head CI, desktop/mobile screenshot inspection, and reproducible evaluation before merge readiness.
 - Deploy only after merge and exact root-command approval, including both application/checkpoint storage in backup/rehearsal.
 - Measure memory extraction latency/precision and adjust recall/summarization using evidence. Semantic embedding retrieval, provider routing, concurrent inference and multiple user identities remain later choices.
+
+## Betelgeuse provider candidate
+
+Opt-in server-side provider switch retains Ollama as an explicit rollback, not automatic failover. Existing qwen4:latest project identifiers map to the single verified Qwen4 GGUF filename; upstream filesystem paths are not returned to the browser. Runtime context comes from /props; 256K request ceilings are available only with Betelgeuse selected. Chat, graph, memory, and developer jobs use the same streaming adapter and inference lock. OpenAI SSE tool fragments must complete before dispatch. Saved data and permissions are unchanged. Actual template thinking/tool support, token-budget enforcement beyond inherited byte estimates, disconnect cancellation, reduced-cache performance and idle/restart behavior require live acceptance. No deployment or live compatibility is claimed.
