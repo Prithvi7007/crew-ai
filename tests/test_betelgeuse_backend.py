@@ -8,6 +8,8 @@ import pytest
 import betelgeuse_backend as bel
 import model_backend
 
+REAL_CLIENT = httpx.AsyncClient
+
 MODEL = r'C:\Users\example\Betelgeuse\models\UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf'
 REQ = SimpleNamespace(model='qwen4:latest', context=262144, output_tokens=8192, think=True)
 
@@ -25,7 +27,7 @@ def chunk(delta=None, finish=None, **extra):
 
 def transport(monkeypatch, events, *, runtime=262144, model=MODEL, done=True):
     requests = []
-    real = httpx.AsyncClient
+    real = REAL_CLIENT
 
     def handler(request):
         requests.append(request)
