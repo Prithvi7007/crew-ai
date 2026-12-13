@@ -8,6 +8,7 @@ import time
 
 import httpx
 import model_policy
+import betelgeuse_backend
 
 LOG=logging.getLogger(__name__)
 
@@ -34,11 +35,17 @@ class ModelFailure(httpx.HTTPError):
         super().__init__(detail+'.')
 
 
+async def _provider_lines(response):
+    async for event in betelgeuse_backend.events(response):
+        yield json.dumps(event, ensure_ascii=False)
+
+
 async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format_schema=None,think=None,on_progress=None):
     payload={'model':req.model,'messages':messages,'stream':True,'think':req.think if think is None else think,
              'keep_alive':model_policy.keep_alive('5m'),'options':{'num_ctx':req.context,'num_predict':output_tokens or req.output_tokens}}
     if tools:payload['tools']=tools
     if format_schema is not None:payload['format']=format_schema
+    use_betelgeuse=betelgeuse_backend.enabled()
     idle,total=limits()
     started=time.monotonic()
     stage='connecting';last=started;chunks=0;visible_chars=0;thinking_chars=0;tool_events=0
@@ -65,23 +72,28 @@ async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format
                 async with asyncio.timeout(max(0,total-(time.monotonic()-started))):
                     async with asyncio.timeout(idle) as watchdog:
                         async with httpx.AsyncClient(timeout=httpx.Timeout(None,connect=8,write=30,pool=8),trust_env=False) as client:
-                            async with client.stream('POST',ollama+'/api/chat',json=payload) as response:
+                            endpoint=ollama+'/api/chat'
+                            if use_betelgeuse:
+                                payload=await betelgeuse_backend.payload(client,req,messages,tools=tools,
+                                    output_tokens=output_tokens,format_schema=format_schema,think=think)
+                                endpoint=betelgeuse_backend.url()+'/v1/chat/completions'
+                            async with client.stream('POST',endpoint,json=payload) as response:
                                 stage='response headers';response.raise_for_status()
                                 stage='awaiting model output'
-                                async for line in response.aiter_lines():
+                                async for line in (_provider_lines(response) if use_betelgeuse else response.aiter_lines()):
                                     if not line:continue
                                     try:data=json.loads(line)
                                     except ValueError:raise ModelFailure('InvalidJSON',stage,time.monotonic()-started,recoverable=False) from None
                                     if not isinstance(data,dict):raise ModelFailure('InvalidModelEvent',stage,time.monotonic()-started,recoverable=False)
-                                    if data.get('error'):raise ModelFailure('OllamaStreamError',stage,time.monotonic()-started,recoverable=False)
+                                    if data.get('error'):raise ModelFailure('BetelgeuseStreamError' if use_betelgeuse else 'OllamaStreamError',stage,time.monotonic()-started,recoverable=False)
                                     message=data.get('message') or {}
                                     if not isinstance(message,dict):raise ModelFailure('InvalidModelMessage',stage,time.monotonic()-started,recoverable=False)
                                     delta=message.get('content','');thinking=message.get('thinking','');new_calls=message.get('tool_calls') or []
                                     if not isinstance(delta,str) or not isinstance(thinking,str) or not isinstance(new_calls,list):
                                         raise ModelFailure('InvalidModelOutput',stage,time.monotonic()-started,recoverable=False)
-                                    if delta or thinking or new_calls or data.get('done'):
+                                    if delta or thinking or new_calls or data.get('tool_activity') or data.get('done'):
                                         last=time.monotonic();watchdog.reschedule(asyncio.get_running_loop().time()+idle)
-                                        chunks+=1;visible_chars+=len(delta);thinking_chars+=len(thinking);tool_events+=len(new_calls)
+                                        chunks+=1;visible_chars+=len(delta);thinking_chars+=len(thinking);tool_events+=len(new_calls)+int(bool(data.get('tool_activity')))
                                         if delta or new_calls:stage='receiving model output'
                                         elif thinking:stage='model reasoning'
                                         if chunks==1:notify(stage)
@@ -103,6 +115,9 @@ async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format
                 raise ModelFailure(type(error).__name__,stage,time.monotonic()-started,status=code,recoverable=code>=500 or code==429) from None
             except ModelFailure:
                 raise
+            except (ValueError,KeyError,TypeError,AttributeError) as error:
+                if not use_betelgeuse:raise
+                raise ModelFailure('InvalidBetelgeuseResponse',stage,time.monotonic()-started,recoverable=False) from None
             except httpx.HTTPError as error:
                 raise ModelFailure(type(error).__name__,stage,time.monotonic()-started) from None
         if not complete:raise ModelFailure('IncompleteModelStream',stage,time.monotonic()-started)

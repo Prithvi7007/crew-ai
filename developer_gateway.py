@@ -9,17 +9,19 @@ from uuid import uuid4
 
 import httpx
 import model_policy
+import model_backend
+import betelgeuse_backend
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
-MAX_CONTEXT = 125000
+MAX_CONTEXT = betelgeuse_backend.MAX_CONTEXT if betelgeuse_backend.enabled() else 125000
 
 
 class TaskRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=120)
     model: str = Field(default='qwen4:latest', min_length=1, max_length=150)
     content: str = Field(min_length=1)
-    context: int = Field(default=MAX_CONTEXT, ge=2048, le=MAX_CONTEXT, strict=True)
+    context: int = Field(default=125000, ge=2048, le=MAX_CONTEXT, strict=True)
     output_tokens: int = Field(default=16384, ge=1, strict=True)
     think: bool = False
 
@@ -91,6 +93,11 @@ class Tasks:
             raise HTTPException(400, 'Model not installed')
         try:
             async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+                if betelgeuse_backend.enabled():
+                    limit = await betelgeuse_backend.context(client)
+                    return {'model': model, 'architecture': None, 'model_context_limit': limit,
+                            'context_limit_source': 'betelgeuse.runtime.n_ctx', 'model_default_context': limit,
+                            'details': {}, 'capabilities': []}
                 response = await client.post(self.b['OLLAMA'] + '/api/show', json={'model': model})
                 response.raise_for_status()
                 data = response.json()
@@ -106,7 +113,7 @@ class Tasks:
                     'context_limit_source': key, 'model_default_context': int(configured[1]) if configured else None,
                     'details': data.get('details', {}), 'capabilities': data.get('capabilities', [])}
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-            raise HTTPException(503, 'Ollama model metadata is unavailable or invalid.')
+            raise HTTPException(503, 'Selected provider model metadata is unavailable or invalid.')
 
     async def enqueue(self, request):
         body = request.model_dump_json()
@@ -164,6 +171,8 @@ class Tasks:
         self.update(task_id, state='running', application_revision=self.b['REVISION'])
         start, first, flushed = time.monotonic(), None, time.monotonic()
         parts, terminal = [], None
+        if betelgeuse_backend.enabled():
+            return await self.generate_betelgeuse(task_id,request,info,start)
         payload = {'model': request.model, 'messages': [{'role': 'user', 'content': request.content}],
                    'stream': True, 'think': request.think, 'keep_alive': model_policy.keep_alive('15m'),
                    'options': {'num_ctx': request.context, 'num_predict': request.output_tokens}}
@@ -213,6 +222,36 @@ class Tasks:
             raise ValueError('Ollama allocated less context than requested; output is not verified for this context.')
         self.update(task_id, state='completed')
 
+    async def generate_betelgeuse(self,task_id,request,info,start):
+        parts=[];first=None;flushed=time.monotonic();terminal=None
+        messages=[{'role':'user','content':request.content}]
+        async for item in model_backend.stream_turn(self.b['OLLAMA'],request,messages):
+            if item['type']=='delta':
+                first=first if first is not None else time.monotonic()-start
+                parts.append(item['content'])
+                if time.monotonic()-flushed>=0.5:
+                    self.update(task_id,response=''.join(parts))
+                    flushed=time.monotonic()
+            elif item['type']=='model_result':
+                terminal=item
+        if not terminal or not parts or terminal['tool_calls'] or terminal['done_reason'] not in {'stop','length'}:
+            raise ValueError('Generation ended without a complete response.')
+        async with httpx.AsyncClient(timeout=8,trust_env=False) as client:
+            observed=await betelgeuse_backend.context(client)
+        raw=terminal['metrics'];duration=raw.get('eval_duration',0)
+        metrics={'ttft_s':first,'wall_s':time.monotonic()-start,
+                 'tokens':raw.get('eval_count'),'prompt_tokens':raw.get('prompt_eval_count'),
+                 'tps':raw.get('eval_count',0)*1e9/duration if duration else None,
+                 'load_s':None,'done_reason':terminal['done_reason'],
+                 'truncated':terminal['done_reason']=='length',
+                 'requested_context':request.context,'observed_context':observed,
+                 'context_verified':observed>=request.context,
+                 'model_context_limit':info['model_context_limit'],'provider':'betelgeuse'}
+        self.update(task_id,response=''.join(parts),metrics_json=json.dumps(metrics))
+        if observed<request.context:
+            raise ValueError('Betelgeuse runtime context is smaller than requested.')
+        self.update(task_id,state='completed')
+
     async def loop(self):
         while True:
             with closing(self.b['db']()) as db:
@@ -260,7 +299,7 @@ def install(app, backend):
     @app.get('/api/dev/capabilities', dependencies=protected)
     async def capabilities():
         return {'api_version': 1, 'revision': backend['REVISION'], 'default_model': 'qwen4:latest',
-                'default_context': MAX_CONTEXT, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 16384,
+                'default_context': 125000, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 16384,
                 'persistent_jobs': True, 'serialized_inference': True, 'code_execution': False}
 
     @app.post('/api/dev/model-info', dependencies=protected)

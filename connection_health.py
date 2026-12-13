@@ -3,6 +3,7 @@ import copy
 import time
 
 import httpx
+import betelgeuse_backend
 
 
 class ConnectionHealth:
@@ -46,9 +47,12 @@ class ConnectionHealth:
                 async with httpx.AsyncClient(
                     timeout=self._timeout, trust_env=False
                 ) as client:
-                    response = await client.get(self._base_url)
-                    response.raise_for_status()
-                    body = response.json()
+                    if betelgeuse_backend.enabled():
+                        body = {'models': await betelgeuse_backend.models(client)}
+                    else:
+                        response = await client.get(self._base_url)
+                        response.raise_for_status()
+                        body = response.json()
         except TimeoutError:
             return self._failure_result(checked_at, 'timeout')
         except httpx.TimeoutException:

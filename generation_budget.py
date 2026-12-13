@@ -1,7 +1,8 @@
 """Full configured context by default; never infer actual memory from metadata."""
 import os
+import betelgeuse_backend
 
-MAX_CONTEXT=125000
+MAX_CONTEXT=betelgeuse_backend.MAX_CONTEXT if betelgeuse_backend.enabled() else 125000
 OUTPUT_RESERVE=16384
 
 
