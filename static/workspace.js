@@ -82,6 +82,34 @@
   document.querySelectorAll('[data-close]').forEach(b=>{b.onclick=()=>{if(mutating || $('project-form').dataset.pending==='true' || memoryBusy)return;$(b.dataset.close).close();};});
   $('plugin-dialog').addEventListener('cancel',e=>{if(mutating)e.preventDefault();});
   $('project-dialog').addEventListener('cancel',e=>{if($('project-form').dataset.pending==='true')e.preventDefault();});
+  async function githubConnection(section, pid) {
+    let status;
+    try {status=await json(url('/api/github/status',pid));}
+    catch(e){section.append(node('p','GitHub connection status unavailable.'));return;}
+    if(project.id!==pid)return;
+    if(!status.configured){section.append(node('p','GitHub App setup is required on the server.'));return;}
+    section.append(node('p',status.connected ? 'Connected as '+status.account+' · '+status.repository_count+' repositories' : 'Not connected'));
+    const manage=node('a','Install / manage repositories on GitHub');
+    manage.href=status.install_url;manage.target='_blank';manage.rel='noopener noreferrer';section.append(manage);
+    const connect=node('button',status.connected?'Reconnect GitHub':'Connect GitHub');connect.type='button';
+    connect.onclick=async()=>{
+      if(mutating)return;mutation(true);
+      try {const data=await json(url('/api/github/connect',pid),send('POST',{}));window.location.assign(data.url);}
+      catch(e){error('plugin-error',e);mutation(false);}
+    };
+    section.append(connect);
+    if(status.connected){
+      const disconnect=node('button','Disconnect GitHub');disconnect.type='button';
+      disconnect.onclick=async()=>{
+        if(mutating || !confirm('Disconnect this workspace from GitHub? Existing chat evidence is retained.'))return;
+        mutation(true);
+        try{await json(url('/api/github/disconnect',pid),send('POST',{}));await globalThis.CrewResearch.refresh();await renderPlugins();}
+        catch(e){error('plugin-error',e);}finally{mutation(false);}
+      };
+      section.append(disconnect);
+      const revoke=node('a','Revoke authorization in GitHub');revoke.href='https://github.com/settings/apps/authorizations';revoke.target='_blank';revoke.rel='noopener noreferrer';section.append(revoke);
+    }
+  }
   async function renderPlugins() {
     const catalog=await json('/api/plugins');$('plugin-list').replaceChildren();
     for(const plugin of catalog) {
@@ -112,6 +140,7 @@
         };section.append(remove);
       }
       $('plugin-list').append(section);
+      if(plugin.key==='github')await githubConnection(section,project.id);
     }
   }
   $('plugins-open').onclick=async()=>{
@@ -334,5 +363,15 @@
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollChat();poll();}});
   window.addEventListener('online',()=>{pollChat();poll();});
   window.addEventListener('pageshow',()=>{pollChat();});
-  listProjects().then(()=>{if(pendingChat && !projects.some(p=>p.id===pendingChat.project))clearChat();return switchProject(pendingChat?.project || 'personal');}).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
+  const oauthReturn=new URLSearchParams(window.location.search);
+  listProjects().then(async()=>{
+    if(pendingChat && !projects.some(p=>p.id===pendingChat.project))clearChat();
+    const pid=oauthReturn.get('project_id'),result=oauthReturn.get('github');
+    await switchProject(result && projects.some(p=>p.id===pid)?pid:(pendingChat?.project || 'personal'));
+    if(result==='connected'||result==='error'){
+      history.replaceState(null,'',window.location.pathname);
+      $('plugins-open').click();
+      $('plugin-error').textContent=result==='connected'?'GitHub connected. Auto mode can use approved repositories.':'Connection failed. Check app installation, selected repositories and server configuration.';
+    }
+  }).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});
 })();

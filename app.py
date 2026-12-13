@@ -22,6 +22,7 @@ import agent_ledger
 import plugin_registry
 import memory_store
 import memory_api
+import github_connection
 import memory_context
 import agent_ledger
 from context_window import choose_history
@@ -473,6 +474,7 @@ import research_api
 research_api.install(app, globals())
 
 workspace_api.install(app, globals())
+github_connection.install(app, globals())
 import analysis_runs
 analysis_runs.install(app, globals())
 
