@@ -174,11 +174,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 if budget['fingerprints'].get(key)=='failed':
                     raise ValueError('Identical previously failed tool call; change the code or query before retrying')
             except (ValueError,TypeError) as error:
-                execution_policy.repair(budget)
-                if budget['repairs']>=budget['repair_limit']:
-                    budget['limits']['python']=budget['used']['python']
-                    budget['limits']['plugin']=budget['used']['plugin']
-                    budget['stop_reason']='Error correction budget reached'
+                execution_policy.repair(budget,name)
                 summary={'error':str(error),'executed':False}
                 messages.append({'role':'tool','tool_name':name,'content':json.dumps(summary)})
                 evidence['warnings'].append('Tool arguments were rejected before execution: '+str(error))
@@ -224,13 +220,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 summary={**result,'artifacts':[{k:v for k,v in x.items() if k!='data'} for x in result['artifacts']]}
                 if execution_policy.failed_python(result):
                     budget['fingerprints'][key]='failed'
-                    execution_policy.repair(budget)
+                    execution_policy.repair(budget,name)
                     summary['repair']=execution_policy.failure_hint(result)
                     writer({'type':'workflow','step':'Inspecting Python failure and preparing correction'})
-                    if budget['repairs']>=budget['repair_limit']:
-                        budget['limits']['python']=budget['used']['python']
-                        budget['limits']['plugin']=budget['used']['plugin']
-                        budget['stop_reason']='Error correction budget reached'
                 _,next_manifest=execution_policy.workspace(evidence,inputs if plugin else [f for f in inputs if f['name'] not in {x['path'].rsplit('/',1)[-1] for x in manifest}],code or '')
                 if not plugin:summary['next_python_inputs']=next_manifest
             elif receipt['kind']=='github':
@@ -246,14 +238,19 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     if len(json.dumps(summary,ensure_ascii=False).encode())>room:summary={'label':label,'error':'Not enough remaining context for GitHub result.'}
                 source={'kind':'github','label':label,'name':str(result.get('repository','GitHub')),'locator':str(args.get('operation','read')),'text':json.dumps(summary,ensure_ascii=False),'url':''}
                 evidence['sources'].append(source)
-                if result.get('error'):evidence['warnings'].append(str(result['error']))
+                if result.get('error'):
+                    evidence['warnings'].append(str(result['error']))
+                    budget['fingerprints'][key]='failed'
+                    execution_policy.repair(budget,name)
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})
             else:
                 last=max([int(s['label'][1:]) for s in evidence['sources'] if s['label'].startswith('W')]+[0])
                 added=[]
                 for i,source in enumerate(receipt['sources']):added.append({**source,'label':'W'+str(last+i+1)})
                 evidence['sources']+=added;evidence['warnings']+=receipt['warnings'];summary={'sources':added,'warnings':receipt['warnings']}
-                if not added:budget['fingerprints'][key]='failed'
+                if not added:
+                    budget['fingerprints'][key]='failed'
+                    execution_policy.repair(budget,name)
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})
             messages.append({'role':'tool','tool_name':name,'content':json.dumps(summary,ensure_ascii=False)})
             if request_size(messages,schemas)>capacity:
@@ -309,7 +306,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             writer({'type':'delta','content':answer})
             return {'answer':answer,'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS,'first':time.time()-state['started']}
         budget=copy.deepcopy(state['execution_budget'])
-        if not absent or state.get('tool_budget_exhausted') or repairs>=budget['repair_limit'] or not any(execution_policy.available(budget,t) for t in schemas):
+        if not absent or state.get('tool_budget_exhausted') or repairs>=budget['repair_limit'] or budget['repairs']>=budget['repair_limit'] or not any(execution_policy.available(budget,t) and t['function']['name']=='run_python' for t in schemas):
             return finish()
         # Complete outstanding tool-call protocol before another model call. If the
         # previous batch was interrupted by resource bounds, finish truthfully instead.
@@ -319,14 +316,14 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         messages.append(correction)
         if request_size(messages,schemas)>capacity:
             return finish()
-        writer({'type':'workflow','step':'Repairing missing or invalid document output'})
+        writer({'type':'workflow','step':'Repairing missing or invalid artifact output'})
         return {'messages':messages,'artifact_repairs':repairs+1,'answer':'','pending':[]}
 
     async def continuation_gate(state):
         if state.get('done_reason')!='length':return {'continue_generation':False}
         writer=get_stream_writer();messages=copy.deepcopy(state['messages']);count=state.get('continuations',0)
         prompt={'role':'user','content':'Continue exactly where your previous answer ended. Do not repeat prior text. Complete the remaining response.'}
-        if plan.get('generation',{}).get('mode')=='auto' and count<2 and request_size(messages+[prompt],schemas)<=capacity:
+        if plan.get('generation',{}).get('mode')=='auto' and count<2 and not state.get('tool_budget_exhausted') and request_size(messages+[prompt],schemas)<=capacity:
             writer({'type':'workflow','step':'Continuing response after output limit'})
             return {'messages':messages+[prompt],'continuations':count+1,'continue_generation':True}
         notice='\n\n[Response reached the available output or context limit.]'
