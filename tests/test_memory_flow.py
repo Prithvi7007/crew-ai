@@ -22,7 +22,7 @@ def client(tmp_path,monkeypatch):
     assert not a.lock.locked()
 
 def events(c,**body):
-    r=c.post('/api/chat',json={'model':'fixture',**body});assert r.status_code==200,r.text
+    r=c.post('/api/chat',json={'model':'fixture','execution_engine':'legacy',**body});assert r.status_code==200,r.text
     return [json.loads(x) for x in r.text.splitlines()]
 
 def test_automatic_fact_survives_new_chat_then_correction_and_forget(client):

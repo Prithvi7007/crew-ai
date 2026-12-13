@@ -90,7 +90,7 @@ def test_search_results_and_failure_are_visible_and_persisted(research_client, m
         return [{'name': 'Official', 'text': 'A measured result', 'locator': 'search excerpt',
                  'url': 'https://example.org', 'kind': 'web', 'retrieved': '2026-12-11'}]
     monkeypatch.setattr(research_chat, 'search', fake)
-    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'news', 'web_search': True}))
+    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'news', 'web_search': True, 'execution_engine':'legacy'}))
     source = out[2]['evidence']['sources'][0]
     assert source['label'] == 'W1'
     assert 'A measured result' in calls[0]['messages'][0]['content']
@@ -98,7 +98,7 @@ def test_search_results_and_failure_are_visible_and_persisted(research_client, m
         from web_research import SearchUnavailable
         raise SearchUnavailable('Search offline')
     monkeypatch.setattr(research_chat, 'search', fail)
-    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'news', 'web_search': True}))
+    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'news', 'web_search': True, 'execution_engine':'legacy'}))
     assert out[2]['evidence']['warnings'] == ['Search offline']
     assert out[2]['evidence']['sources'] == []
 
@@ -114,7 +114,7 @@ def test_python_tool_loop_exact_inputs_output_and_history(research_client, monke
     monkeypatch.setattr(research_chat.python_tools, 'ready', ready)
     monkeypatch.setattr(research_chat.python_tools, 'run', run)
     fid = c.post('/api/files?name=data.csv', content=b'amount\n42').json()['id']
-    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'calculate', 'file_ids': [fid], 'python': True}))
+    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'calculate', 'file_ids': [fid], 'python': True, 'execution_engine':'legacy'}))
     assert [x['type'] for x in out] == ['queued', 'starting', 'sources', 'tool_start', 'tool_result', 'delta', 'done']
     assert out[4]['result']['stdout'] == '42\n'
     assert len(calls) == 2
@@ -170,7 +170,7 @@ def test_python_budget_prevents_unbounded_tool_loop(research_client, monkeypatch
     monkeypatch.setattr(research_chat, 'MAX_CALLS', 0)
     async def ready(): return True
     monkeypatch.setattr(research_chat.python_tools, 'ready', ready)
-    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'calculate', 'python': True}))
+    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'calculate', 'python': True, 'execution_engine':'legacy'}))
     assert out[-1]['type'] == 'error' and 'budget' in out[-1]['message']
     assert not any(x['type'] == 'tool_start' for x in out)
     assert not a.lock.locked()
@@ -188,7 +188,7 @@ def test_outer_stream_close_awaits_inner_generation_cleanup(research_client, mon
             cleaned.append(True)
     monkeypatch.setattr(research_chat, 'generate', generate)
     async def scenario():
-        response = await a.chat(a.Chat(model='test', content='slow reader'))
+        response = await a.chat(a.Chat(model='test', content='slow reader', execution_engine='legacy'))
         stream = response.body_iterator
         assert json.loads(await anext(stream))['type'] == 'queued'
         assert json.loads(await anext(stream))['type'] == 'starting'
@@ -236,7 +236,7 @@ def test_escaped_web_excerpt_trims_without_file_identity(research_client, monkey
         return [{'kind': 'web', 'name': 'Report', 'locator': 'search excerpt', 'url': 'https://example.org',
                  'text': ('"\\' * 1400) + phrase, 'retrieved': '2026-12-11'}]
     monkeypatch.setattr(research_chat, 'search', search)
-    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'What is the revenue forecast?', 'context': 2048, 'web_search': True}))
+    out = events(c.post('/api/chat', json={'model': 'test', 'content': 'What is the revenue forecast?', 'context': 2048, 'web_search': True, 'execution_engine':'legacy'}))
     assert out[-1]['type'] == 'done'
     assert phrase in next(x for x in out if x['type'] == 'sources')['evidence']['sources'][0]['text']
     assert phrase in calls[0]['messages'][0]['content']

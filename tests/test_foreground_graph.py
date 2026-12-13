@@ -31,7 +31,7 @@ def test_graph_foreground_tools_and_saved_history(research_client, monkeypatch):
     monkeypatch.setattr(python_tools, 'run', run)
     fid = client.post('/api/files?name=data.csv', content=b'amount\n42').json()['id']
     out = events(client.post('/api/chat', json={'model':'test','content':'calculate the total',
-                   'execution_engine':'graph','tool_mode':'auto','file_ids':[fid]}))
+                   'tool_mode':'auto','file_ids':[fid]}))
     assert out[0]['type'] == 'queued'
     assert any(x['type']=='workflow' for x in out)
     assert any(x['type']=='tool_start' for x in out)
@@ -83,3 +83,19 @@ def test_graph_foreground_chat_only_never_exposes_tools(research_client,monkeypa
     assert not any(x['type']=='tool_start' for x in out)
     with closing(a.db()) as c:
         assert c.execute('SELECT count(*) FROM tool_operations').fetchone()[0]==0
+
+
+def test_default_manual_chat_and_explicit_legacy_compatibility(research_client,monkeypatch):
+    client,calls=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    payload={'model':'test','content':'Hello'}
+    default=events(client.post('/api/chat',json=payload))
+    assert default[-1]['type']=='done',default
+    assert default[-1]['metrics']['workflow']=='langgraph-v1'
+    assert len(calls)==1 and 'tools' not in calls[0]
+    legacy=events(client.post('/api/chat',json={**payload,'execution_engine':'legacy'}))
+    assert legacy[-1]['type']=='done',legacy
+    assert 'workflow' not in legacy[-1]['metrics']
+    assert len(calls)==2
+    # An omitted engine still serializes identically to v0.8 durable requests.
+    assert a.Chat(**payload).model_dump_json()==a.Chat(**payload,execution_engine='legacy').model_dump_json()
