@@ -145,3 +145,24 @@ def test_structured_output_uses_schema(monkeypatch, enabled):
     assert body['response_format'] == {'type': 'json_schema', 'schema': schema}
     assert body['max_tokens'] == 128
     assert body['chat_template_kwargs']['enable_thinking'] is False
+
+def test_gateway_planned_reads_roundtrip_through_real_transport(monkeypatch, enabled):
+    import repository_tasks
+    args={'operation':'directory','repository':'owner/crew-ai','path':''}
+    first=repository_tasks.planned_call('fixture-run',1,args)
+    second=repository_tasks.planned_call('fixture-run',2,{**args,'operation':'file','path':'app.py'})
+    messages=[{'role':'user','content':'Review the repo'}]
+    for call in (first,second):
+        messages.extend([{'role':'assistant','content':'','tool_calls':[call]},
+                         {'role':'tool','tool_name':'github_read','content':'verified evidence'}])
+    requests=transport(monkeypatch,[chunk({'content':'Verified'},'stop')])
+    assert run(messages=messages)[-1]['text']=='Verified'
+    sent=json.loads(requests[-1].content)['messages']
+    assert sent[1]['tool_calls'][0]['id']==sent[2]['tool_call_id']==first['id']
+    assert sent[3]['tool_calls'][0]['id']==sent[4]['tool_call_id']==second['id']
+    assert first['id']!=second['id']
+    # Missing provider IDs still fail closed, rather than being fabricated
+    # by the adapter. Only the gateway planner creates its own IDs.
+    messages[1]['tool_calls'][0].pop('id')
+    with pytest.raises(ValueError,match='no provider ID'):
+        bel.convert_messages(messages)

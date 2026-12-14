@@ -192,7 +192,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if not report['sufficient']:
                 args=repository_tasks.next_read(repo_task,state['messages'],plan.get('github_repos',[]))
                 if args and state['generation']<budget['model_limit'] and any(s['function']['name']=='github_read' for s in active):
-                    call={'function':{'name':'github_read','arguments':args}}
+                    call=repository_tasks.planned_call(run_id,state['generation']+1,args)
                     messages=state['messages']+[{'role':'assistant','content':'','tool_calls':[call]}]
                     if request_size(messages,schemas)<=capacity:
                         writer({'type':'workflow','step':'Planning next authorized repository evidence read'})
