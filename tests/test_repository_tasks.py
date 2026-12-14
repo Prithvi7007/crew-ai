@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import pytest
+import httpx
 import app as a
 import github_tools
 import model_backend
@@ -131,3 +132,67 @@ def test_failed_read_recovery_and_why(repo_client,monkeypatch):
     assert repo_client.patch('/api/projects/personal',json={'settings':{'plugins':[]}}).status_code==200
     response=repo_client.post('/api/chat',json={'model':'test','content':'Dig into the langgraph execution','conversation_id':cid,'tool_mode':'auto'})
     assert response.status_code==403
+
+def test_planned_call_identity_is_stable_and_scoped():
+    args={'operation':'file','repository':REPO,'path':'agent_workflow.py'}
+    first=rt.planned_call('run-a',1,args)
+    assert first==rt.planned_call('run-a',1,dict(reversed(list(args.items()))))
+    assert first['id'].startswith('call_crew_') and first['type']=='function'
+    assert first['function']=={'name':'github_read','arguments':args}
+    assert len({first['id'],rt.planned_call('run-b',1,args)['id'],
+                rt.planned_call('run-a',2,args)['id'],
+                rt.planned_call('run-a',1,{**args,'path':'app.py'})['id']})==4
+
+def test_repository_graph_uses_real_betelgeuse_adapter(repo_client,monkeypatch):
+    # Mock only HTTP and GitHub I/O, not graph, stream_turn, payload or converter.
+    from test_betelgeuse_backend import REAL_CLIENT, MODEL, chunk
+    requests=[];reads=[]
+    monkeypatch.setenv('CREW_INFERENCE_PROVIDER','betelgeuse')
+    monkeypatch.setenv('BETELGEUSE_URL','http://127.0.0.1:18080')
+    monkeypatch.delenv('BETELGEUSE_MODEL_FILENAME',raising=False)
+    async def execute(args,project,repos):
+        reads.append(args.copy())
+        assert project=='personal' and repos==[REPO]
+        if args['operation']=='directory':
+            return {'repository':REPO,'path':'','entries':[{'path':p,'type':'file'} for p in ('app.py','agent_workflow.py','agent_control.py','execution_policy.py')]}
+        return {'repository':REPO,'path':args['path'],'text':'from langgraph.graph import StateGraph','truncated':False}
+    def handler(request):
+        if request.url.path=='/v1/models':
+            return httpx.Response(200,json={'data':[{'id':MODEL}]})
+        if request.url.path=='/props':
+            return httpx.Response(200,json={'default_generation_settings':{'n_ctx':262144}})
+        assert request.url.path=='/v1/chat/completions'
+        payload=json.loads(request.content)
+        messages=payload['messages']
+        if 'response_format' in payload:
+            answer='{"memories":[]}'
+        else:
+            pending=[];ids=[];labels=[]
+            for message in messages:
+                if message.get('tool_calls'):
+                    assert not pending
+                    for call in message['tool_calls']:
+                        assert call['type']=='function' and call['function']['name']=='github_read'
+                        assert call['id'].startswith('call_crew_')
+                        assert json.loads(call['function']['arguments'])['repository']==REPO
+                        pending.append(call['id']);ids.append(call['id'])
+                elif message['role']=='tool':
+                    assert pending and message['tool_call_id']==pending.pop(0)
+                    labels.append(json.loads(message['content'])['label'])
+            assert not pending and ids and len(ids)==len(set(ids))
+            requests.append(ids)
+            answer='Verified repository evidence '+' '.join('['+label+']' for label in labels)
+        data='data: '+json.dumps(chunk({'content':answer},'stop'))+'\n\ndata: [DONE]\n\n'
+        return httpx.Response(200,text=data,headers={'Content-Type':'text/event-stream'})
+    monkeypatch.setattr(github_tools,'execute',execute)
+    monkeypatch.setattr(httpx,'AsyncClient',lambda *args,**kwargs: REAL_CLIENT(transport=httpx.MockTransport(handler)))
+    cid,first=turn(repo_client,'Can you pull up my crew ai repo',model='qwen4:latest')
+    assert first['evidence']['repository_task']['status']=='verified'
+    cid,review=turn(repo_client,"Review it's functionality",cid,model='qwen4:latest')
+    assert review['evidence']['repository_task']['status']=='verified'
+    assert len(review['evidence']['repository_task']['coverage']['files'])>=2
+    cid,deep=turn(repo_client,'Dig into the langgraph tool execution',cid,model='qwen4:latest')
+    assert deep['evidence']['repository_task']['status']=='verified'
+    assert len(requests)>=3 and len(requests[1])>=2 and len(requests[2])>=2
+    assert not set(requests[0])&set(requests[1])
+    assert not set(requests[1])&set(requests[2])

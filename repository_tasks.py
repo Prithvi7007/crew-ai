@@ -4,6 +4,7 @@ Only acknowledged tool receipts and current authorized repository names identify
 targets. User text selects intent; assistant prose, memory and repository content
 never expand permissions. Coverage is structural, not a claim-level fact check.
 """
+import hashlib
 import json
 import re
 from pathlib import PurePosixPath
@@ -21,6 +22,19 @@ FILE = re.compile(r'(?<![\w./-])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|js|j
 CODE = frozenset(('.py','.js','.jsx','.ts','.tsx','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt','.sql'))
 IGNORED = frozenset(('test','tests','spec','specs','node_modules','vendor','.git','.github','docs','dist','build'))
 STOP = frozenset('please can could you me my our the this that it its into about review analyze analyse inspect audit examine investigate assess explain dig dive walk through understand how does is what functionality architecture implementation repository repo code codebase source files file'.split())
+
+def planned_call(run_id, generation, args):
+    """Stable identity for a gateway-owned read at a checkpoint generation.
+
+    Provider-issued IDs remain untouched. Include the run and generation so
+    repeated reads of the same path across runs or attempts cannot collide.
+    """
+    identity = json.dumps([run_id, generation, 'github_read', args],
+                          sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    identifier = 'call_crew_' + hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]
+    return {'id': identifier, 'type': 'function',
+            'function': {'name': 'github_read', 'arguments': args}}
+
 
 def words(value):
     return re.findall(r'[a-z0-9]+',value.casefold())
