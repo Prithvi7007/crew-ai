@@ -58,7 +58,8 @@ def prior_github_receipt(c, conversation_id):
             task=ev.get('repository_task',{})
             ctl=ev.get('controller',{})
             if task.get('status')=='incomplete' or (ctl.get('status')=='incomplete' and 'github_read' in ctl.get('required',[])):
-                failure={'status':'incomplete','task':task.get('task',{}),'repository':task.get('task',{}).get('repository')}
+                failure={'status':'incomplete','task':task.get('task',{}),'repository':task.get('task',{}).get('repository'),
+                         'failure_stage':task.get('failure_stage') or ('synthesis' if task.get('coverage',{}).get('sufficient') else 'retrieval' if 'coverage' in task else None)}
             for source in reversed(ev.get('sources',[])):
                 if source.get('kind')!='github':continue
                 operation=source.get('locator')
@@ -75,7 +76,7 @@ def prior_github_receipt(c, conversation_id):
                 return prior
             if task.get('task',{}).get('repository'):
                 return {'message_id':row['id'],'operation':'file','repository':task['task']['repository'],
-                        'task':task['task'],'status':task.get('status')}
+                        'task':task['task'],'status':task.get('status'),**({'failure_stage':failure.get('failure_stage')} if failure else {})}
         except (ValueError,TypeError,KeyError,AttributeError):pass
         # Do not cross an unrelated user turn merely because older GitHub
         # evidence happens to exist in this conversation.
@@ -108,6 +109,7 @@ def freeze(c, req):
     elif task:
         routing['github']=True
         routing['repository_task']=task
+        routing['repository_synthesis']=repository_tasks.SYNTHESIS_VERSION
         routing['reasons'].append('Contextual repository evidence contract: '+task['kind'])
         if prior:
             routing['github_followup']=True

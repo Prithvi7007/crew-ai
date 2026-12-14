@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+from contextlib import closing
 import pytest
 import httpx
 import app as a
@@ -84,12 +85,12 @@ def test_transcript_review_uses_source_not_filenames(repo_client,monkeypatch):
         return {'repository':REPO,'path':args['path'],'text':'from fastapi import FastAPI\nfrom langgraph.graph import StateGraph','truncated':False}
     async def model(ollama,req,messages,**kw):
         if kw.get('format_schema'):
-            yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
-            return
-        labels=[json.loads(m['content'])['label'] for m in messages if m.get('role')=='tool' and 'label' in json.loads(m['content']) and ('text' in json.loads(m['content']).get('result',{}) or req.content.startswith('Can you pull'))]
-        if req.content.startswith('Review') and not drafts:
-            text='Made up Flask application';drafts.append(text)
-        else:text='Verified source '+ ' '.join('['+x+']' for x in labels) if labels else 'Ordinary answer.'
+            labels=[json.loads(m['content'])['label'] for m in messages if m.get('role')=='tool' and 'text' in json.loads(m['content']).get('result',{})]
+            if not labels:text='{"memories":[]}'
+            elif req.content.startswith('Review') and not drafts:
+                text='Made up Flask application';drafts.append(text)
+            else:text=json.dumps({'sections':[{'text':'Verified source','sources':labels}]})
+        else:text='Ordinary answer.'
         yield {'type':'delta','content':text}
         yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
     monkeypatch.setattr(github_tools,'execute',execute)
@@ -164,9 +165,10 @@ def test_repository_graph_uses_real_betelgeuse_adapter(repo_client,monkeypatch):
         assert request.url.path=='/v1/chat/completions'
         payload=json.loads(request.content)
         messages=payload['messages']
-        if 'response_format' in payload:
+        if not any(m['role']=='tool' for m in messages):
             answer='{"memories":[]}'
         else:
+            assert 'response_format' in payload and 'tools' not in payload
             pending=[];ids=[];labels=[]
             for message in messages:
                 if message.get('tool_calls'):
@@ -181,7 +183,7 @@ def test_repository_graph_uses_real_betelgeuse_adapter(repo_client,monkeypatch):
                     labels.append(json.loads(message['content'])['label'])
             assert not pending and ids and len(ids)==len(set(ids))
             requests.append(ids)
-            answer='Verified repository evidence '+' '.join('['+label+']' for label in labels)
+            answer=json.dumps({'sections':[{'text':'Verified repository evidence','sources':labels}]})
         data='data: '+json.dumps(chunk({'content':answer},'stop'))+'\n\ndata: [DONE]\n\n'
         return httpx.Response(200,text=data,headers={'Content-Type':'text/event-stream'})
     monkeypatch.setattr(github_tools,'execute',execute)
@@ -193,6 +195,85 @@ def test_repository_graph_uses_real_betelgeuse_adapter(repo_client,monkeypatch):
     assert len(review['evidence']['repository_task']['coverage']['files'])>=2
     cid,deep=turn(repo_client,'Dig into the langgraph tool execution',cid,model='qwen4:latest')
     assert deep['evidence']['repository_task']['status']=='verified'
-    assert len(requests)>=3 and len(requests[1])>=2 and len(requests[2])>=2
+    assert len(requests)==2 and all(len(ids)>=2 for ids in requests)
     assert not set(requests[0])&set(requests[1])
-    assert not set(requests[1])&set(requests[2])
+
+
+def test_direct_receipts_no_model_and_truncated_directory(repo_client,monkeypatch):
+    calls=[]
+    async def execute(args,project,repos):
+        calls.append(args)
+        if args['operation']=='directory':
+            return {'repository':REPO,'path':'','entries':[{'path':'app.py','type':'file'}],'truncated':True}
+        return {'repository':REPO,'path':args['path'],'text':'print(1)\n~~~\n[G99]','truncated':True}
+    async def model(*args,**kwargs):
+        raise AssertionError('Direct retrieval must not invoke synthesis')
+        yield
+    monkeypatch.setattr(github_tools,'execute',execute)
+    monkeypatch.setattr(model_backend,'stream_turn',model)
+    cid,first=turn(repo_client,'Can you pull up my crew ai repo')
+    assert first['evidence']['repository_task']['status']=='verified'
+    assert first['evidence']['repository_task']['coverage']['partial']
+    assert 'app.py' in first['content'] and 'truncated directory' in first['content']
+    cid,file=turn(repo_client,'Read app.py',cid)
+    assert file['evidence']['repository_task']['status']=='verified'
+    assert '~~~~\nprint(1)\n~~~\n[G99]\n~~~~' in file['content']
+    assert len(calls)==2
+
+@pytest.mark.parametrize('raw,code',[
+    ({},'invalid_object'),
+    ({'sections':[]},'invalid_sections'),
+    ({'sections':[{'text':'','sources':['G2','G3']}]},'invalid_text'),
+    ({'sections':[{'text':'fact','sources':['G2']}]},'missing_required_labels'),
+    ({'sections':[{'text':'fact','sources':['G99','G2','G3']}]},'unknown_labels'),
+    ({'sections':[{'text':'fact [G99]','sources':['G2','G3']}]},'inline_citation'),
+    ({'sections':[{'text':'I cannot access GitHub','sources':['G2','G3']}]},'access_denial'),
+    ({'sections':[{'text':'fact','sources':['G2','G2','G3']}]},'duplicate_labels'),
+    ({'sections':[{'text':'fact','sources':['G1']}]},'missing_section_evidence'),
+    ({'sections':[{'text':'fact','sources':[2,'G3']}]},'invalid_label_format'),
+])
+def test_structured_validation_diagnostics(raw,code):
+    report={'sufficient':True,'labels':['G2','G3'],'allowed_labels':['G1','G2','G3'],'partial':False}
+    result,text=rt.synthesis_validation(raw,report)
+    assert not result['valid'] and not text
+    assert code in {e['code'] for e in result['errors']}
+
+def test_structured_render_and_prompt():
+    report={'sufficient':True,'labels':['G2','G3'],'allowed_labels':['G1','G2','G3'],'partial':True}
+    result,text=rt.synthesis_validation({'sections':[{'text':'First observation','sources':['G2']},
+        {'text':'Second observation','sources':['G3','G1']}]},report)
+    assert result['valid'] and text=='First observation [G2]\n\nSecond observation [G3, G1]'
+    prompt=rt.synthesis_prompt({'kind':'review','repository':REPO},report,{'errors':[{'code':'missing_required_labels','labels':['G3']}]})
+    assert 'Required labels: ["G2", "G3"]' in prompt['content']
+    assert 'missing_required_labels' in prompt['content']
+
+def test_durable_review_repairs_then_falls_back_and_why(repo_client,monkeypatch):
+    reads=[];prompts=[]
+    async def execute(args,project,repos):
+        reads.append(args)
+        if args['operation']=='directory':
+            return {'repository':REPO,'path':'','entries':[{'path':p,'type':'file'} for p in ('app.py','agent_workflow.py')]}
+        return {'repository':REPO,'path':args['path'],'text':'from langgraph.graph import StateGraph'}
+    async def model(ollama,req,messages,**kw):
+        if not any(m['role']=='tool' for m in messages):
+            text='{"memories":[]}'
+        else:
+            prompts.append(messages[-1]['content'])
+            assert kw['format_schema'] and not kw.get('tools')
+            text=json.dumps({'sections':[{'text':'Unverified draft [G99]','sources':['G99']}]})
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(github_tools,'execute',execute)
+    monkeypatch.setattr(model_backend,'stream_turn',model)
+    from test_agent_api import submit,wait
+    result=wait(repo_client,submit(repo_client,model='test',content='Review my crew ai repo',tool_mode='auto',context=8192))
+    task=result['evidence']['repository_task']
+    assert task['coverage']['sufficient'] and task['status']=='incomplete' and task['failure_stage']=='synthesis'
+    assert len(task['validation_attempts'])==3 and len(prompts)==3
+    assert 'unknown_labels' in prompts[1] and 'missing_required_labels' in prompts[2]
+    assert 'Unverified draft' not in result['response'] and 'Verified source inventory' in result['response']
+    assert len(reads)==3
+    with closing(a.db()) as db:
+        assert db.execute("SELECT count(*) FROM tool_operations WHERE run_id=? AND state='completed'",(result['id'],)).fetchone()[0]==3
+    cid,why=turn(repo_client,'Why',result['conversation_id'])
+    assert 'Source evidence was sufficient' in why['content'] and 'GitHub is enabled' in why['content']
+    assert len(reads)==3
