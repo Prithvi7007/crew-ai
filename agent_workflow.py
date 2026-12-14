@@ -58,6 +58,7 @@ class State(TypedDict,total=False):
     replan:bool
     active_required:list[str]
     repository_draft:str
+    repository_validation:dict
 
 
 def config(run_id):return {'configurable':{'thread_id':run_id},'recursion_limit':1000}
@@ -96,6 +97,13 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     compact_tools=plan.get('tool_context')==tool_context.VERSION
     repo_task=plan.get('routing',{}).get('repository_task') if controller and not expected else None
     diagnostic=plan.get('routing',{}).get('repository_diagnostic') if controller and not expected else None
+    # Preserve the frozen contract for old checkpoints and mixed-tool tasks.
+    structured_repo=bool(repo_task and plan.get('routing',{}).get('repository_synthesis')==repository_tasks.SYNTHESIS_VERSION
+                         and not req.python and not req.web_search and not req.file_ids
+                         and all(name=='github_read' for name in required))
+    if structured_repo:advanced=False
+    direct_retrieval=structured_repo and (repo_task['kind']=='directory' or
+        repo_task['kind']=='file' and not repository_tasks.ANALYSIS.search(req.content))
 
     async def prepare(state):
         writer=get_stream_writer();writer({'type':'workflow','step':'Preparing context and memory'})
@@ -184,7 +192,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             notice=repository_tasks.diagnostic(diagnostic['prior'],diagnostic['enabled'],diagnostic['configured'])
             evidence=copy.deepcopy(state['evidence'])
             old_task=diagnostic['prior'].get('task')
-            if old_task:evidence['repository_task']={'task':old_task,'status':'incomplete'}
+            if old_task:evidence['repository_task']={'task':old_task,'status':'incomplete','failure_stage':diagnostic['prior'].get('failure_stage')}
             writer({'type':'delta','content':notice})
             return {'answer':notice,'evidence':evidence,'pending':[],'done_reason':'stop','first':time.time()-state['started']}
         if repo_task:
@@ -198,6 +206,47 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                         writer({'type':'workflow','step':'Planning next authorized repository evidence read'})
                         return {'messages':messages,'pending':[call],'generation':state['generation']+1,'repository_draft':''}
                 return {'pending':[],'repository_draft':'','tool_budget_exhausted':True,'done_reason':'unverified_execution'}
+            if structured_repo:
+                if direct_retrieval:
+                    text=repository_tasks.retrieval(repo_task,state['messages'],report)
+                    validation={'valid':bool(text),'errors':[] if text else [{'code':'render_failed'}],
+                                'cited_labels':report['labels'] if text else [],'mode':'deterministic'}
+                    return {'pending':[],'repository_draft':text,'repository_validation':validation,'done_reason':'stop'}
+                previous=state.get('repository_validation')
+                prompt=repository_tasks.synthesis_prompt(repo_task,report,previous)
+                messages=state['messages']+[prompt]
+                schema=repository_tasks.synthesis_schema(report)
+                validation={'valid':False,'errors':[],'cited_labels':[],'mode':'structured'}
+                totals=dict(state['totals']);draft='';done='stop'
+                if state['generation']>=budget['model_limit']:
+                    validation.update(errors=[{'code':'model_budget_exhausted'}],retryable=False)
+                elif request_size(messages,[schema])>capacity:
+                    validation.update(errors=[{'code':'synthesis_context_exhausted'}],retryable=False)
+                else:
+                    writer({'type':'workflow','step':'Synthesizing structured repository answer'})
+                    try:
+                        final=None
+                        async for item in model_backend.stream_turn(gateway['OLLAMA'],req,messages,tools=None,
+                                format_schema=schema,think=False,on_progress=lambda info:writer({'type':'model_progress',**info})):
+                            if item['type']=='model_result':final=item
+                        if final is None:
+                            validation['errors']=[{'code':'no_completion'}]
+                        else:
+                            for k in totals:totals[k]+=final['metrics'].get(k,0)
+                            done=final.get('done_reason')
+                            if final['tool_calls']:validation['errors']=[{'code':'unexpected_tool_call'}]
+                            elif done=='length':validation['errors']=[{'code':'output_truncated'}]
+                            else:
+                                try:raw=json.loads(final['text'])
+                                except (ValueError,TypeError):validation['errors']=[{'code':'invalid_json'}]
+                                else:
+                                    validation,draft=repository_tasks.synthesis_validation(raw,report)
+                                    validation['mode']='structured'
+                    except model_backend.ModelFailure as error:
+                        validation.update(errors=[{'code':'model_failure','kind':error.kind,'stage':error.stage}],
+                                          retryable=error.recoverable)
+                return {'pending':[],'repository_draft':draft,'repository_validation':validation,
+                        'generation':state['generation']+1,'totals':totals,'done_reason':done}
             # Evidence is sufficient: synthesize rather than burn another read.
             # Other independently authorized tools retain their existing budget.
             active=[s for s in active if s['function']['name']!='github_read']
@@ -402,6 +451,38 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if repo_task:
             coverage=repository_tasks.coverage(repo_task,state['messages'])
             draft=state.get('repository_draft','')
+            if structured_repo:
+                validation=copy.deepcopy(state.get('repository_validation') or
+                    {'valid':False,'errors':[{'code':'insufficient_coverage'}],'cited_labels':[],'mode':'retrieval'})
+                valid=coverage['sufficient'] and not missing and validation['valid'] and bool(draft)
+                attempts=list(evidence.get('repository_task',{}).get('validation_attempts',[]))
+                if missing:validation['errors'].append({'code':'missing_required_tools','tools':missing})
+                attempts.append(validation)
+                stage=None if valid else 'retrieval' if not coverage['sufficient'] else 'obligations' if missing else 'synthesis'
+                evidence['repository_task']={'task':repo_task,'coverage':coverage,'status':'verified' if valid else 'incomplete',
+                    'validation_attempts':attempts,'failure_stage':stage}
+                if valid:
+                    report['status']='verified';evidence['controller']=report
+                    text=draft
+                    if coverage['partial'] and not direct_retrieval:text+='\n\nSource scope: one or more cited files were excerpts, not complete files.'
+                    writer({'type':'delta','content':text})
+                    return {'answer':text,'evidence':evidence,'replan':False,'tool_budget_exhausted':False,
+                            'done_reason':'stop','first':state['first'] or time.time()-state['started']}
+                if (stage=='synthesis' and not direct_retrieval and validation.get('retryable',True)
+                        and count<repository_tasks.MAX_SYNTHESIS_REPAIRS and state['generation']<budget['model_limit']):
+                    report.update(replans=count+1,status='replanning');evidence['controller']=report
+                    writer({'type':'workflow','step':'Correcting structured repository answer'})
+                    # Reuse acknowledged messages; only bounded validation codes are
+                    # fed back. Rejected prose is neither streamed nor saved.
+                    return {'evidence':evidence,'replans':count+1,'replan':True,
+                            'repository_draft':'','tool_budget_exhausted':False}
+                report['status']='incomplete';evidence['controller']=report
+                notice=repository_tasks.fallback(repo_task,state['messages'],coverage)
+                if missing:notice=agent_control.incomplete(missing)
+                evidence['warnings'].append(notice)
+                writer({'type':'delta','content':notice})
+                return {'answer':notice,'evidence':evidence,'replan':False,'done_reason':'unverified_execution',
+                        'first':state['first'] or time.time()-state['started']}
             valid=coverage['sufficient'] and not missing and repository_tasks.validate_answer(draft,coverage)
             evidence['repository_task']={'task':repo_task,'coverage':coverage,'status':'verified' if valid else 'incomplete'}
             if valid:
