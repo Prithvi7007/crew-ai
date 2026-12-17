@@ -34,3 +34,28 @@ The shared LangGraph workflow derives a deterministic, permission-bound executio
 Successful ordinary Python outputs can be copied into the next disposable container using checksum-verified, namespaced input files, at most twelve files and eight MiB subject to the existing input limit. This is a run-scoped handoff, not a persistent or shared filesystem. Registered plugin inputs remain unchanged. Failed executions return the exception tail and reject identical failed invocations with unchanged inputs. Explicit chart requests without a document format require a structurally checked PNG. Structural validity does not establish factual accuracy or visual quality.
 
 The execution controller preserves acknowledged evidence and attempts tool-free synthesis on exhaustion. It exposes the budget and usage in saved evidence; no additional model-training or inference-engine changes are required. Full model-driven planning, semantic chart validation, UI telemetry and production performance comparison are later work. Source CI and isolated live acceptance are required before deployment.
+
+
+## Native Auto tool selection and conversation working memory
+
+Auto mode no longer requires a matching topic regex to offer the native GitHub
+read and offline Python functions. Qwen receives available project-authorized
+functions and selects them with the current conversation. Existing explicit task
+contracts remain evidence/verification fast paths (including generated artifact
+checks); they do not block native selection for unrecognized or implicit requests.
+Manual and Chat only modes, explicit web consent, custom-plugin consent, current
+project grants, repository allowlists, runner and argument checks, tool receipts,
+budgets and checkpoint replay guards are retained. Optional schema availability
+alone does not start an extra model planning call or execute a tool.
+
+A new frozen, bounded conversation working-memory snapshot is derived from recent
+acknowledged receipts owned by that conversation: authorized GitHub repository
+names/read metadata, previous file and web source metadata, and Python execution
+status/artifact counts. It contains no credentials, raw repository contents,
+artifact bytes, Python source or stdout. Recheck grants before supplying the
+snapshot, treat it as historical data, require fresh reads for current repository
+questions, and never let it enable a tool. The run checkpoint remains distinct
+from conversation memory. The regression reproduces the successful repository
+list followed by “What's in humanizer?” with the model selecting the fresh read,
+then an unrelated greeting with no read. Source CI and live Qwen acceptance are
+separate from production deployment.
