@@ -5,6 +5,7 @@ import os
 import plugin_registry
 import github_tools
 import workspace_store
+import conversation_context
 import model_backend
 
 import httpx
@@ -50,7 +51,9 @@ def tool_schema_bytes(req, plan):
 def context_reserve(req, plan):
     if not (getattr(req, 'file_ids', None) or getattr(req, 'web_search', False) or getattr(req, 'python', False) or plan.get('github_repos') or plan.get('routing',{}).get('semantic_candidates')):
         return 0
-    return RESEARCH_HEADER_RESERVE + MIN_RESEARCH_BUDGET + tool_schema_bytes(req, plan)
+    memory=conversation_context.message(plan.get('working_memory') or {})
+    memory_bytes=len(memory['content'].encode()) if memory else 0
+    return RESEARCH_HEADER_RESERVE + MIN_RESEARCH_BUDGET + tool_schema_bytes(req, plan) + memory_bytes
 
 
 
