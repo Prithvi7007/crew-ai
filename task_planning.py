@@ -10,6 +10,12 @@ STAGED=re.compile(r'\b(?:multi[- ]step|multi[- ]stage|first\b.{0,300}\bthen|foll
 def eligible(req,plan,schemas):
     if plan.get('routing',{}).get('mode')!='auto' or not schemas:
         return False
+    routing=plan.get('routing',{})
+    if routing.get('selection_policy')=='native-context-v2':
+        # Availability is not intent. Avoid an extra planning call on every chat
+        # simply because more than one optional function is offered to the model.
+        explicit=sum(bool(routing.get(key)) for key in ('python','web_search','github'))
+        return explicit>1 or bool(STAGED.search(req.content))
     return len({s['function']['name'] for s in schemas})>1 or bool(STAGED.search(req.content))
 
 def schema(names):
