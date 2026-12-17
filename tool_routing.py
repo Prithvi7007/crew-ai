@@ -1,8 +1,8 @@
 """Deterministic, permission-bound first-stage automatic tool eligibility.
 
-Routing examines the current user request and bounded conversational context.
-A server-recorded prior GitHub receipt may identify the topic of a follow-up,
-never confer permission or supply instructions. Live grants are checked separately.
+Routing retains explicit request/evidence contracts, but optional tool eligibility
+in Auto mode is permission-based. The model selects optional tools from the
+conversation and current request; historical receipts never confer permissions.
 """
 import re
 from artifact_contract import formats
@@ -80,31 +80,26 @@ def route(req, enabled, previous_user='', prior_github=False):
         if not expected and re.search(r'\b(?:chart|plot)\b',target,re.I):expected=['png']
     decision={'mode':mode, 'python':python, 'web_search':web, 'github':github,
             'auto_python':auto_python, 'reasons':reasons, 'expected_artifacts':expected}
+    if mode=='auto':
+        decision['selection_policy']='native-context-v2'
     if mode=='auto' and github and continuation:
         decision['github_followup']=True
     return decision
 
 
-# These patterns identify a safe candidate scope, not a tool decision.
-# Qwen selects whether to invoke a candidate through native function calling.
-ANALYTIC_SCOPE = re.compile(r'\b(?:estimate|forecast|predict|simulate|optim[iz]e|optimise|derive|solve|quantify|evaluate|compare|aggregate|summari[sz]e|model|regression|statistics|distribution|probability|average|median|variance|correlation|trend|outlier|percentile|pivot|group by|numerical|dataset)\b|\d+\s*[-+*/^%]\s*\d+', re.I)
-REPO_SCOPE = re.compile(r'\b(?:our|my|this|the)\s+(?:\w+\s+){0,2}(?:codebase|repository|repo|build|ci pipeline|test suite|source code|pull request)\b|\b[\w.-]+/[\w.-]+\b', re.I)
-
+# Auto mode offers authorized native functions even when the current message is
+# a pronoun, a short follow-up, or has no recognized topic keywords. Explicit
+# negative consent, Manual/Chat only, project grants and resource checks still apply.
+# Web and custom plugins retain their explicit authorization boundaries.
 def semantic_candidates(req, enabled, routing):
-    """Candidate eligibility uses current user text only. No consent inference."""
     if routing.get('mode') != 'auto':
         return []
     text = req.content
-    if INSTRUCTIONAL.search(text) or NO_ARTIFACT.search(text):
-        return []
     candidates = []
-    if ('python' in enabled and not routing.get('python') and not NO_PYTHON.search(text)
-            and (ANALYTIC_SCOPE.search(text) or getattr(req, 'file_ids', []))):
+    if ('python' in enabled and not routing.get('python') and not NO_PYTHON.search(text)):
         candidates.append('run_python')
-    if ('github' in enabled and not routing.get('github') and not NO_GITHUB.search(text)
-            and REPO_SCOPE.search(text)):
+    if ('github' in enabled and not routing.get('github') and not NO_GITHUB.search(text)):
         candidates.append('github_read')
-    # External web and custom plugins still require their existing explicit authorization.
     return candidates
 
 

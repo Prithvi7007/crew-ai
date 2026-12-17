@@ -15,18 +15,23 @@ def candidate(text,enabled=('python','github','web'),mode='auto',**kwargs):
     return tool_routing.semantic_candidates(req,enabled,route)
 
 def test_candidate_scope_and_consent():
-    assert candidate('Estimate next quarter revenue')==['run_python']
+    both=['run_python','github_read']
+    assert candidate('Estimate next quarter revenue')==both
     assert candidate('Estimate next quarter revenue',enabled=[])==[]
     assert candidate('Estimate next quarter revenue',mode='off')==[]
     assert candidate('Estimate next quarter revenue',mode='manual')==[]
-    assert candidate('Estimate next quarter revenue without Python')==[]
-    assert candidate('Hello')==[]
-    assert candidate('How to forecast revenue')==[]
-    assert candidate('Why is our build failing?')==['github_read']
-    assert candidate('Why is our build failing without GitHub?')==[]
-    assert candidate('Latest news about interest rates')==[]
-    assert candidate('Calculate the total')==[] # mandatory routing already selected
-    assert candidate('Tell me more',file_ids=['f'])==['run_python']
+    assert candidate('Estimate next quarter revenue without Python')==['github_read']
+    assert candidate('Hello')==both
+    assert candidate('How to forecast revenue')==both
+    assert candidate('Why is our build failing?')==both
+    assert candidate('Why is our build failing without GitHub?')==['run_python']
+    assert candidate('Latest news about interest rates')==both # web never auto-enabled by topic
+    assert candidate('Calculate the total')==['github_read'] # Python already selected
+    assert candidate('Tell me more',file_ids=['f'])==both
+    assert candidate("Don't use tools")==[]
+    assert candidate('Hello',enabled=['python'])==['run_python']
+    assert candidate('Hello',enabled=['github'])==['github_read']
+
 
 def test_schema_is_optional_and_granted():
     req=SimpleNamespace(python=False,web_search=False)

@@ -277,3 +277,59 @@ def test_durable_review_repairs_then_falls_back_and_why(repo_client,monkeypatch)
     cid,why=turn(repo_client,'Why',result['conversation_id'])
     assert 'Source evidence was sufficient' in why['content'] and 'GitHub is enabled' in why['content']
     assert len(reads)==3
+
+
+def test_native_github_followup_uses_verified_conversation_memory(repo_client,monkeypatch):
+    """The saved transcript: list succeeds, then an abbreviated named-repo question."""
+    repos=[REPO,'owner/humanizer']
+    monkeypatch.setenv('CREW_GITHUB_PROJECT_REPOS',json.dumps({'personal':repos}))
+    reads=[]
+    model_requests=[]
+    async def execute(args,project,allowed):
+        reads.append(args.copy())
+        assert project=='personal' and sorted(allowed)==sorted(repos)
+        if args['operation']=='repositories':
+            return {'repositories':repos}
+        assert args=={'operation':'directory','repository':'owner/humanizer','path':''}
+        return {'repository':'owner/humanizer','path':'','entries':[{'path':'README.md','type':'file'}],'truncated':False}
+    async def model(ollama,req,messages,**kw):
+        if kw.get('format_schema'):
+            yield {'type':'model_result','text':'{"memories":[]}','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        model_requests.append((req.content,messages,kw))
+        names={s['function']['name'] for s in kw.get('tools') or []}
+        assert 'github_read' in names
+        calls=[]
+        if not any(m.get('role')=='tool' for m in messages):
+            if req.content=='Can you connect to github?':
+                # Intentionally omit names from assistant prose. Continuity must
+                # come from the actual saved repository receipt, not its answer.
+                calls=[{'function':{'name':'github_read','arguments':{'operation':'repositories'}}}]
+                text=''
+            elif req.content=="What's in humanizer?":
+                memory=[m['content'] for m in messages if m['role']=='system' and m['content'].startswith('Conversation working memory:')]
+                assert memory and 'owner/humanizer' in memory[0]
+                calls=[{'function':{'name':'github_read','arguments':{'operation':'directory','repository':'owner/humanizer','path':''}}}]
+                text=''
+            else:
+                assert req.content=='Good morning'
+                text='Good morning!'
+        else:
+            text='Connected [G1].' if req.content=='Can you connect to github?' else 'README.md [G1].'
+        if text:yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':calls,'metrics':{},'done_reason':'tool_calls' if calls else 'stop'}
+    monkeypatch.setattr(github_tools,'execute',execute)
+    monkeypatch.setattr(model_backend,'stream_turn',model)
+    cid,first=turn(repo_client,'Can you connect to github?')
+    assert 'owner/humanizer' not in first['content']
+    cid,second=turn(repo_client,"What's in humanizer?",cid)
+    assert second['content']=='README.md [G1].'
+    assert 'repository_task' not in second['evidence']  # native model chose the read
+    assert second['evidence']['semantic_routing']['selected']==['github_read']
+    assert second['evidence']['working_memory']['records'][0]['operation']=='repositories'
+    assert second['evidence']['sources'][0]['locator']=='directory'
+    assert [r['operation'] for r in reads]==['repositories','directory']
+    cid,ordinary=turn(repo_client,'Good morning',cid)
+    assert ordinary['content']=='Good morning!'
+    assert ordinary['evidence']['semantic_routing']['selected']==[]
+    assert len(reads)==2
