@@ -111,10 +111,10 @@ def test_conversation_github_followups_revalidate_and_record_fresh_evidence(rese
         names=[t['function']['name'] for t in kwargs.get('tools') or []]
         if not any(m['role']=='tool' for m in messages):
             offered.append(names)
-            if 'github_read' in names:
+            if 'github_read' in names and req.content!='What is the weather?':
                 yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'github_read','arguments':{'operation':'repositories'}}}],'metrics':{},'done_reason':'stop'}
                 return
-        text='Verified [G1].' if 'github_read' in names else 'Ordinary answer.'
+        text='Verified [G1].' if any(m['role']=='tool' for m in messages) else 'Ordinary answer.'
         yield {'type':'delta','content':text}
         yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
     monkeypatch.setattr(github_tools,'execute',execute_recorded)
@@ -152,8 +152,9 @@ def test_conversation_github_followups_revalidate_and_record_fresh_evidence(rese
     assert len(reads)==3
     monkeypatch.setenv('CREW_GITHUB_PROJECT_REPOS',json.dumps({'personal':['owner/repo']}))
     cid,ordinary=turn('What is the weather?',cid)
-    assert offered[-1]==[] and len(reads)==3
-    assert not ordinary['evidence']['sources']
+    assert offered[-1]==['github_read'] and len(reads)==3
+    assert ordinary['evidence']['semantic_routing']['selected']==[]
+    assert ordinary['content']=='Ordinary answer.' and not ordinary['evidence']['sources']
 
 
 def test_github_followup_withholds_unverified_draft(research_client,configured,monkeypatch):
