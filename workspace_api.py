@@ -18,6 +18,7 @@ import memory_queue
 import github_connection
 import tool_routing
 import repository_tasks
+import conversation_context
 import workspace_store as store
 
 
@@ -157,8 +158,9 @@ def freeze(c, req):
         row=c.execute('SELECT name,size,data FROM research_files WHERE id=?',(identifier,)).fetchone()
         files.append({'id':identifier,'name':row['name'],'size':row['size'],
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
+    working=conversation_context.snapshot(c,req.conversation_id,enabled,github_repos) if routing.get('selection_policy')=='native-context-v2' else None
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'github_repos':github_repos,'agent_controller':agent_control.VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
+            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'agent_controller':agent_control.VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
 
 
 def install(app,gateway):
