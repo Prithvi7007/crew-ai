@@ -109,7 +109,7 @@ def create_app(config):
     return create_gateway(config,execute_remote,(config.ingress_token,config.upstream_token))
 
 
-def create_gateway(config,execute,secret_values,validate=None):
+def create_gateway(config,execute,secret_values,validate=None,*,max_argument_bytes=8192):
     """Shared authenticated, policy-bound loopback ingress for reviewed adapters."""
     capacity=asyncio.Semaphore(4)
 
@@ -147,7 +147,7 @@ def create_gateway(config,execute,secret_values,validate=None):
                             if set(params)!={'name','arguments'} or not isinstance(params['name'],str) or request.headers.get('mcp-name')!=params['name']:raise ValueError()
                             tool=next((t for t in config.server.tools if t['tool_name']==params['name']),None)
                             if tool is None:raise ValueError()
-                            registry.validated_arguments(tool,params['arguments'])
+                            registry.validated_arguments(tool,params['arguments'],max_bytes=max_argument_bytes)
                             if contains_secret(params['arguments'],secret_values):raise ValueError()
                             if validate:validate(config,tool,params['arguments'])
                     except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
