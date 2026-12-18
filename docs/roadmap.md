@@ -254,3 +254,42 @@ reported (progressively larger inputs, not merely requesting a large window);
 existing GitHub, Python and web behavior; production service/DB integrity and
 rollback readiness. Do not enable real MCP connectors or change the running
 provider/environment without separate reviewed approval.
+
+### v0.13 development: managed MCP connections (first vertical slice)
+
+The Plugins dialog now offers **Manage MCP connections**. An operator supplies
+`CREW_MCP_MANAGER_CATALOG_JSON` with the same strictly validated format as
+`CREW_MCP_REGISTRY_JSON` above. Its IDs must not overlap the legacy registry;
+the existing combined resource limits (four servers, sixteen tools) apply.
+The token_env field remains a policy reference in the catalog, but the managed
+connection credential is supplied in the UI, not in that environment variable.
+Only routes from this operator-owned catalog can be connected. A local relay
+that an operator already provisions can be declared like any other loopback
+connector; direct user-supplied remote URLs and a remote relay implementation
+are not included in this slice.
+
+Connect tests authenticated tools/list and exact schema/read-only matches
+before saving a credential. It does not call tools or enable any project grant.
+Use the existing discovery and versioned per-project checkboxes to review and
+enable. A credential replacement or disconnect makes old grants unusable,
+including after reconnection; reconnecting requires a fresh explicit grant.
+Changes to the operator endpoint or catalog invalidate the saved connection.
+Already in-flight requests cannot be recalled after dispatch.
+
+Credentials reside in the service-owned `mcp-connections` directory next to
+the configured chat DB (0700 directory, 0600 atomic records, owner/type checks,
+no symlink following); they are not written to SQLite, plans, schemas, tool
+arguments or API responses. This is restricted filesystem storage rather than
+encryption at rest. Keep the existing HTTPS gateway and tightly scoped
+read-only credentials; protect any host backups of these records. Use a single
+gateway worker, as in v0.12; discovery requires refresh after process restart
+or expiration. If an operator removes a catalog entry, its record is unusable;
+the operator can remove the obsolete credential file or restore the approved
+entry and disconnect it. Never log request bodies containing credentials.
+
+Verify with a synthetic authenticated loopback MCP, grant/receipt regression,
+credential replacement/revocation, malformed requests, wrong origin, credential
+storage failure, changed catalog and mobile browser connector workflow. No
+real endpoint, credential, production release or service restart is part of
+this PR. Subsequent increments: controlled remote relay, actual Development
+Bridge compatibility and integration, then separately approved write workflows.

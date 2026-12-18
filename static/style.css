@@ -171,6 +171,16 @@ input[type=file]::file-selector-button {font:inherit;border:1px solid #46554c;bo
 #file-list label {flex:1;display:flex;align-items:center;gap:10px;min-width:180px;margin:0;color:var(--text);overflow-wrap:anywhere}
 #file-list button {font-size:11px;min-height:38px;padding:6px 10px}
 #file-feedback {font-size:12px;color:var(--muted);margin-top:12px}
+.mcp-actions {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#mcp-manager {border:1px solid var(--border);border-radius:10px;padding:14px;margin:0 0 16px}
+#mcp-manager>p,.mcp-connection p {font-size:12px;color:var(--muted);margin:4px 0 10px}
+.mcp-connection {border-top:1px solid var(--border);padding:12px 0}
+.mcp-connection:last-child {padding-bottom:0}
+.mcp-connection-head {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.mcp-connection-status {font-size:12px;color:var(--muted)}
+.mcp-connect-form {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
+.mcp-connect-form input {flex:1;min-width:140px;font-size:13px}
+.mcp-connect-form button,.mcp-connection>button {font-size:12px}
 .plugin-card,.run-card {border-top:1px solid var(--border);padding:18px 0}
 .plugin-card label {display:flex;align-items:center;gap:12px;color:var(--text);min-height:40px;margin:0;font-size:14px}
 .plugin-card p {margin:6px 0 8px 29px}

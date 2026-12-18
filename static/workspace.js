@@ -160,6 +160,73 @@
     $('plugin-error').textContent='';$('plugin-dialog').showModal();
     try {await renderPlugins();}catch(e){error('plugin-error',e);}
   };
+  async function renderMcpConnections() {
+    const list=$('mcp-connection-list');
+    list.replaceChildren();
+    const connections=await json('/api/mcp/connections');
+    if(!connections.length){
+      list.append(node('p','No managed MCP connectors have been approved on the server.'));
+      return;
+    }
+    for(const connector of connections){
+      const section=node('section');section.className='mcp-connection';
+      const head=node('div');head.className='mcp-connection-head';
+      const label=node('strong',connector.id);
+      const status=node('span',connector.connected?'Connected':connector.needs_reconnect?'Reconnect required':'Not connected');
+      status.className='mcp-connection-status';status.setAttribute('role','status');
+      head.append(label,status);section.append(head,node('p',String(connector.approved_tools)+' operator-approved tool(s); discovery may match fewer'));
+      const form=node('form');form.className='mcp-connect-form';
+      const field=node('input');field.type='password';field.required=true;field.maxLength=4096;field.autocomplete='off';
+      field.placeholder='Bearer credential';field.setAttribute('aria-label','Bearer credential for '+connector.id);
+      const connect=node('button',connector.connected?'Replace credential':'Connect');connect.type='submit';
+      form.append(field,connect);
+      form.onsubmit=async e=>{
+        e.preventDefault();
+        if(mutating || !field.value)return;
+        if(connector.connected && !confirm('Replace this credential? Existing project grants for this connection become unavailable until reviewed again.'))return;
+        const payload=send('POST',{token:field.value});field.value='';
+        mutation(true);$('plugin-error').textContent='Testing authenticated discovery…';
+        let confirmed=false;
+        try{
+          await json('/api/mcp/connections/'+encodeURIComponent(connector.id)+'/connect',{...payload,signal:AbortSignal.timeout(60000)});
+          confirmed=true;
+          await renderMcpConnections();await renderPlugins();await globalThis.CrewResearch.refresh();
+          $('plugin-error').textContent='Connected. Inspect and enable the reviewed tools for this project.';
+        }catch(e){$('plugin-error').textContent=confirmed?'Connected. Refresh failed; reopen Plugins to review tools.':'Connection not confirmed. Refresh connections and check the credential and reviewed connector.';}
+        finally{payload.body='';mutation(false);}
+      };
+      section.append(form);
+      if(connector.connected || connector.needs_reconnect){
+        const disconnect=node('button','Disconnect');disconnect.type='button';
+        disconnect.onclick=async()=>{
+          if(mutating || !confirm('Disconnect this MCP server for all projects? Existing grants become unavailable. An already in-flight read may finish.'))return;
+          mutation(true);
+          let confirmed=false;
+          try{
+            await json('/api/mcp/connections/'+encodeURIComponent(connector.id),{method:'DELETE'});
+            confirmed=true;
+            await renderMcpConnections();await renderPlugins();await globalThis.CrewResearch.refresh();
+            $('plugin-error').textContent='Disconnected. Existing tool grants cannot dispatch.';
+          }catch(e){$('plugin-error').textContent=confirmed?'Disconnected. Refresh failed; reopen Plugins.':'Disconnect not confirmed. Refresh connection status.';}
+          finally{mutation(false);}
+        };
+        section.append(disconnect);
+      }
+      list.append(section);
+    }
+  }
+  if($('mcp-manage'))$('mcp-manage').onclick=async()=>{
+    if(mutating)return;
+    const panel=$('mcp-manager');
+    panel.hidden=!panel.hidden;$('mcp-manage').setAttribute('aria-expanded',String(!panel.hidden));
+    if(panel.hidden){$('mcp-connection-list').replaceChildren();return;}
+    mutation(true);
+    try{await renderMcpConnections();}catch(e){$('plugin-error').textContent='Connection catalog unavailable.';}
+    finally{mutation(false);}
+  };
+  $('plugin-dialog').addEventListener('close',()=>{
+    if($('mcp-manager')){$('mcp-manager').hidden=true;$('mcp-manage').setAttribute('aria-expanded','false');$('mcp-connection-list').replaceChildren();}
+  });
   if($('mcp-refresh'))$('mcp-refresh').onclick=async()=>{
     if(mutating)return;mutation(true);
     try {

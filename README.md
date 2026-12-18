@@ -104,3 +104,14 @@ Runtime state spans the existing application SQLite DB (facts, summaries, tool r
 ## v0.9 agent release candidate
 
 See [release notes and verification gates](docs/v0.9-release.md). New `/api/chat` requests default to the shared graph; explicit `execution_engine: legacy` remains a compatibility opt-out for manual requests. New durable runs always use LangGraph. Older frozen non-graph runs retain their compatibility path. The historical serialized default is retained to preserve idempotency fingerprints. All model work shares one inference slot. No real-model performance improvement is claimed until benchmarked.
+
+### Managed MCP connections (v0.13 development)
+
+For a reviewed connector, configure `CREW_MCP_MANAGER_CATALOG_JSON` using the
+pinned loopback server and flat read-only tool schema format in
+[the MCP roadmap](docs/roadmap.md#v013-development-managed-mcp-connections-first-vertical-slice).
+Then open **Plugins → Manage MCP connections**, supply the connector's
+read-only bearer credential, connect, and explicitly enable the discovered
+versioned tools for the project. Replacing a credential or disconnecting
+revokes old tool grants. An operator must provision the approved connector;
+this screen does not accept arbitrary endpoint URLs.

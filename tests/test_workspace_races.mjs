@@ -24,7 +24,7 @@ class Element {
 async function client(search=''){
   const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   // Preserve the real dialog ancestry so mutation() reaches plugin controls.
-  element('plugin-dialog').append(element('plugin-list'));
+  element('plugin-dialog').append(element('plugin-list'),element('mcp-manager'));element('mcp-manager').append(element('mcp-connection-list'));element('mcp-manager').hidden=true;
   const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
   const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
   const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();
@@ -201,3 +201,51 @@ test('persistent server errors pause polling and explicit retry reuses original 
   assert.equal(lab.element('chat-reconnect').hidden,true);
 });
 
+
+test('managed MCP UI clears credentials and requires separate project grant',async()=>{
+  const lab=await client();let connected=false;const token='fixture-secret-for-mcp';
+  const tool={key:'mcp:warehouse:stock:epoch',id:'stock',name:'warehouse: stock',version:'epoch',runtime:'mcp_read',description:'Reviewed stock',access:'Read only'};
+  let posted,disconnected=false;
+  lab.intercept=(path,opts)=>{
+    if(path==='/api/mcp/connections')return response([{id:'warehouse',connected,needs_reconnect:false,approved_tools:1}]);
+    if(path==='/api/mcp/connections/warehouse/connect'){
+      assert.equal(opts.method,'POST');posted=JSON.parse(opts.body);connected=true;return response({tools:[tool]});
+    }
+    if(path==='/api/mcp/connections/warehouse'&&opts.method==='DELETE'){connected=false;disconnected=true;return response({connected:false});}
+    if(path==='/api/plugins')return response(connected?[tool]:[]);
+  };
+  await lab.element('plugins-open').onclick();
+  await lab.element('mcp-manage').onclick();
+  const form=lab.element('mcp-connection-list').children[0].children.find(x=>x.tag==='form');
+  assert.equal(form.children[0].type,'password');form.children[0].value=token;
+  await form.onsubmit({preventDefault(){}});
+  assert.deepEqual(posted,{token});assert.equal(form.children[0].value,'');
+  assert.equal(lab.element('plugin-list').children[0].children[0].children[0].checked,false);
+  assert.equal(lab.requests.filter(x=>x.path.startsWith('/api/projects/')&&x.options.method==='PATCH').length,0);
+  const section=lab.element('mcp-connection-list').children[0];
+  await section.children.find(x=>x.textContent==='Disconnect').onclick();
+  assert.equal(disconnected,true);
+  assert.match(lab.element('plugin-error').textContent,/Disconnected/);
+  lab.element('plugin-dialog').listeners.close();
+  assert.equal(lab.element('mcp-manager').hidden,true);
+  assert.equal(lab.element('mcp-connection-list').children.length,0);
+});
+
+test('managed MCP mutation acknowledgement survives a failed refresh',async()=>{
+  const lab=await client();let connected=false,failRefresh=false,mutations=0;
+  lab.intercept=(path,opts)=>{
+    if(path==='/api/mcp/connections')return failRefresh?Promise.reject(Error('offline')):response([{id:'warehouse',connected,needs_reconnect:false,approved_tools:1}]);
+    if(path==='/api/mcp/connections/warehouse/connect'){connected=true;mutations++;failRefresh=true;return response({connected:true});}
+    if(path==='/api/mcp/connections/warehouse'&&opts.method==='DELETE'){connected=false;mutations++;failRefresh=true;return response({connected:false});}
+  };
+  await lab.element('plugins-open').onclick();await lab.element('mcp-manage').onclick();
+  const form=lab.element('mcp-connection-list').children[0].children.find(x=>x.tag==='form');
+  form.children[0].value='fixture-secret';
+  await form.onsubmit({preventDefault(){}});
+  assert.match(lab.element('plugin-error').textContent,/^Connected\. Refresh failed/);
+  failRefresh=false;lab.element('plugin-dialog').listeners.close();await lab.element('plugins-open').onclick();await lab.element('mcp-manage').onclick();
+  const section=lab.element('mcp-connection-list').children[0];
+  await section.children.find(x=>x.textContent==='Disconnect').onclick();
+  assert.match(lab.element('plugin-error').textContent,/^Disconnected\. Refresh failed/);
+  assert.equal(mutations,2);
+});

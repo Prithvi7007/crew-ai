@@ -11,3 +11,4 @@ release.json
 *.log
 .env.*
 !.env.example
+mcp-connections/

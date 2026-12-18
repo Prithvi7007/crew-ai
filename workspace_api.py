@@ -6,11 +6,13 @@ from contextlib import closing
 from generation_budget import MAX_CONTEXT
 from typing import Literal
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 import plugin_registry
 import mcp_registry
+import mcp_connections
+import mcp_transport
 import github_tools
 import agent_control
 import task_planning
@@ -233,6 +235,37 @@ def install(app,gateway):
         with closing(gateway['db']()) as c:
             return [{**b,'key':b['id'],'installed':True,'runtime':'builtin'} for b in plugin_registry.BUILTINS]+[
                 plugin_registry.descriptor(r) for r in c.execute('SELECT * FROM tool_plugins WHERE installed=1 ORDER BY id,version')]+mcp_registry.snapshot()
+
+    @app.get('/api/mcp/connections',dependencies=protected)
+    async def mcp_connections_status():
+        try:return mcp_registry.connections()
+        except mcp_registry.McpUnavailable:raise HTTPException(503,'MCP connection catalog or storage unavailable') from None
+
+    @app.post('/api/mcp/connections/{server_id}/connect',dependencies=protected)
+    async def mcp_connect(server_id:str,request:Request):
+        # Parse manually so validation responses never echo supplied credentials.
+        try:
+            if mcp_registry.managed_server(server_id) is None:raise HTTPException(404,'MCP connector is not operator approved')
+        except mcp_registry.McpUnavailable:raise HTTPException(503,'MCP connection catalog unavailable') from None
+        data=bytearray()
+        try:
+            async for part in request.stream():
+                if len(data)+len(part)>8192:raise ValueError()
+                data.extend(part)
+            body=mcp_transport.strict_json(data)
+            if not isinstance(body,dict) or set(body)!={'token'} or not mcp_connections.valid_token(body['token']):
+                raise ValueError()
+        except (ValueError,TypeError,KeyError,UnicodeError,RecursionError):
+            raise HTTPException(422,'Supply only a valid MCP bearer credential') from None
+        try:return await mcp_registry.connect(server_id,body['token'])
+        except mcp_registry.McpUnavailable:raise HTTPException(503,'MCP connection failed; check credential and reviewed schemas') from None
+
+    @app.delete('/api/mcp/connections/{server_id}',dependencies=protected)
+    async def mcp_disconnect(server_id:str):
+        try:
+            if mcp_registry.managed_server(server_id) is None:raise HTTPException(404,'MCP connector is not operator approved')
+            return await mcp_registry.disconnect(server_id)
+        except mcp_registry.McpUnavailable:raise HTTPException(503,'MCP connection catalog or storage unavailable') from None
 
     @app.get('/api/mcp/servers',dependencies=protected)
     async def mcp_servers():

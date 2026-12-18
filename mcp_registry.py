@@ -5,16 +5,19 @@ Only explicitly configured, authenticated loopback servers are supported.
 Remote annotations/descriptions are untrusted. A discovered schema must exactly
 match the operator-pinned schema before a versioned per-tool grant is offered.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
 import os
 import re
+import secrets
 import time
 
 import plugin_registry
 import mcp_transport
+import mcp_connections
 
 VERSION = 1
 TTL = 300
@@ -37,6 +40,8 @@ class Server:
     endpoint: str
     token_env: str
     tools: tuple
+    epoch: str | None = None
+    catalog_digest: str | None = None
 
 
 def canonical(value):
@@ -55,9 +60,8 @@ def alias(tool):
     return 'mcp_'+tool['server_id'].replace('-','_')+'_'+tool['digest'][:20]
 
 
-def config():
-    """Read only server-owned process configuration; never return secrets."""
-    raw=os.getenv('CREW_MCP_REGISTRY_JSON','')
+def parse_config(raw):
+    """Validate exact operator-owned endpoints, descriptions and flat schemas."""
     if not raw:
         return {}
     try:
@@ -101,8 +105,95 @@ def config():
         raise McpUnavailable('Invalid server-owned MCP configuration') from None
 
 
+def catalogs():
+    legacy=parse_config(os.getenv('CREW_MCP_REGISTRY_JSON',''))
+    managed=parse_config(os.getenv('CREW_MCP_MANAGER_CATALOG_JSON',''))
+    if (set(legacy)&set(managed) or len(legacy)+len(managed)>MAX_SERVERS
+            or sum(len(s.tools) for s in (*legacy.values(),*managed.values()))>MAX_TOOLS):
+        raise McpUnavailable('Duplicate MCP IDs or combined catalog resource limit')
+    return legacy,managed
+
+
+def catalog_hash(server):
+    return digest({'id':server.id,'endpoint':server.endpoint,'credential_ref':server.token_env,
+                   'tool_digests':[t['digest'] for t in server.tools]})
+
+
+def bound(server,epoch,policy):
+    tools=[]
+    for original in server.tools:
+        tool=deepcopy(original)
+        fingerprint=digest({'pinned_tool':tool['digest'],'connection_epoch':epoch})
+        tool.update(key=f"mcp:{server.id}:{tool['tool_name']}:{fingerprint[:20]}",
+                    digest=fingerprint,version=fingerprint[:12])
+        tools.append(tool)
+    return Server(server.id,server.endpoint,server.token_env,tuple(tools),epoch,policy)
+
+
+def config():
+    """Legacy configuration and currently connected managed routes only."""
+    legacy,managed=catalogs()
+    for sid,server in managed.items():
+        try:record=mcp_connections.load(sid)
+        except mcp_connections.ConnectionError:continue  # Deny this connector, preserve other approved routes.
+        policy=catalog_hash(server)
+        if record and record['catalog_digest']==policy:
+            legacy[sid]=bound(server,record['epoch'],policy)
+    return legacy
+
+
+def connections():
+    _,managed=catalogs()
+    result=[]
+    try:
+        for sid,server in managed.items():
+            record=mcp_connections.load(sid)
+            connected=bool(record and record['catalog_digest']==catalog_hash(server))
+            result.append({'id':sid,'approved_tools':len(server.tools),'connected':connected,
+                           'needs_reconnect':bool(record and not connected)})
+    except mcp_connections.ConnectionError:
+        raise McpUnavailable('MCP credential storage unavailable') from None
+    return result
+
+
+def managed_server(server_id):
+    return catalogs()[1].get(server_id)
+
+
+_MANAGER_LOCK=asyncio.Lock()
+
+
+async def connect(server_id,token):
+    if not mcp_connections.valid_token(token):raise McpUnavailable('Invalid MCP credential')
+    async with _MANAGER_LOCK:
+        server=managed_server(server_id)
+        if server is None:raise McpUnavailable('MCP connection is not operator approved')
+        policy=catalog_hash(server)
+        epoch=secrets.token_hex(32)
+        candidate=bound(server,epoch,policy)
+        # Test only authenticated discovery; never execute a tool during setup.
+        try:
+            approved=await _discover(candidate,token)
+            if not approved:raise McpUnavailable('No discovered tools match the reviewed catalog')
+            if managed_server(server_id)!=server:raise McpUnavailable('MCP catalog changed during connection')
+            mcp_connections.save(server_id,{'token':token,'catalog_digest':policy,'epoch':epoch})
+        except (mcp_transport.McpTransportError,mcp_connections.ConnectionError,ValueError,TypeError,KeyError,OverflowError,RecursionError):
+            raise McpUnavailable('MCP connection failed; check credential and pinned schemas') from None
+        _CACHE[server_id]=(time.monotonic()+TTL,tuple(approved),candidate)
+        return {'id':server_id,'connected':True,'tools':deepcopy(approved)}
+
+
+async def disconnect(server_id):
+    async with _MANAGER_LOCK:
+        if managed_server(server_id) is None:raise McpUnavailable('MCP connection is not operator approved')
+        try:mcp_connections.remove(server_id)
+        except mcp_connections.ConnectionError:raise McpUnavailable('MCP credential storage unavailable') from None
+        _CACHE.pop(server_id,None)
+        return {'id':server_id,'connected':False}
+
+
 # Per-process cache contains only operator-approved, discovered descriptors.
-_CACHE: dict[str,tuple[float,tuple]] = {}
+_CACHE: dict[str,tuple[float,tuple,Server]] = {}
 
 
 def servers():
@@ -119,7 +210,7 @@ def snapshot(enabled=None):
         try:credential(server)
         except McpUnavailable:continue
         cached=_CACHE.get(sid)
-        if not cached or cached[0]<=time.monotonic():continue
+        if not cached or cached[0]<=time.monotonic() or cached[2]!=server:continue
         current={p['key']:p for p in server.tools}
         for descriptor in cached[1]:
             if current.get(descriptor['key'])==descriptor and (selected is None or descriptor['key'] in selected):
@@ -128,44 +219,55 @@ def snapshot(enabled=None):
 
 
 def credential(server):
-    token=os.getenv(server.token_env,'')
-    if not token or len(token)>4096 or any(not 33<=ord(c)<=126 for c in token):
+    if server.epoch is not None:
+        try:record=mcp_connections.load(server.id)
+        except mcp_connections.ConnectionError:raise McpUnavailable('MCP credential storage unavailable') from None
+        if not record or (record['epoch'],record['catalog_digest'])!=(server.epoch,server.catalog_digest):
+            raise McpUnavailable('MCP managed connection changed or disconnected')
+        token=record['token']
+    else:token=os.getenv(server.token_env,'')
+    if not mcp_connections.valid_token(token):
         raise McpUnavailable('MCP server credential unavailable')
     return token
+
+
+async def _discover(server,token):
+    seen={};cursor=None
+    for _ in range(4):
+        page=await mcp_transport.rpc(server.endpoint,token,'tools/list',{} if cursor is None else {'cursor':cursor})
+        tools=page.get('tools')
+        if not isinstance(tools,list) or len(tools)+len(seen)>128:raise McpUnavailable('Invalid MCP discovery response')
+        for remote in tools:
+            if not isinstance(remote,dict) or not isinstance(remote.get('name'),str) or remote['name'] in seen:
+                raise McpUnavailable('Invalid MCP discovery response')
+            seen[remote['name']]=remote
+        cursor=page.get('nextCursor')
+        if cursor is None:break
+        if not isinstance(cursor,str) or not cursor or len(cursor)>512:raise McpUnavailable('Invalid MCP discovery cursor')
+    else:raise McpUnavailable('MCP discovery exceeded page limit')
+    approved=[]
+    for local in server.tools:
+        remote=seen.get(local['tool_name'])
+        if not remote:continue
+        annotations=remote.get('annotations')
+        if not isinstance(annotations,dict) or annotations.get('readOnlyHint') is not True:continue
+        if canonical(remote.get('inputSchema'))!=canonical(local['parameters']):continue
+        approved.append(deepcopy(local))
+    return approved
 
 
 async def discover(server_id):
     configured=config()
     server=configured.get(server_id)
     if server is None:raise McpUnavailable('MCP server is not configured')
-    seen={};cursor=None
     try:
-        token=credential(server)
-        for _ in range(4):
-            page=await mcp_transport.rpc(server.endpoint,token,'tools/list',{} if cursor is None else {'cursor':cursor})
-            tools=page.get('tools')
-            if not isinstance(tools,list) or len(tools)+len(seen)>128:raise McpUnavailable('Invalid MCP discovery response')
-            for remote in tools:
-                if not isinstance(remote,dict) or not isinstance(remote.get('name'),str) or remote['name'] in seen:
-                    raise McpUnavailable('Invalid MCP discovery response')
-                seen[remote['name']]=remote
-            cursor=page.get('nextCursor')
-            if cursor is None:break
-            if not isinstance(cursor,str) or not cursor or len(cursor)>512:raise McpUnavailable('Invalid MCP discovery cursor')
-        else:raise McpUnavailable('MCP discovery exceeded page limit')
-        approved=[]
-        for local in server.tools:
-            remote=seen.get(local['tool_name'])
-            if not remote:continue
-            annotations=remote.get('annotations')
-            if not isinstance(annotations,dict) or annotations.get('readOnlyHint') is not True:continue
-            if canonical(remote.get('inputSchema'))!=canonical(local['parameters']):continue
-            approved.append(deepcopy(local))
+        approved=await _discover(server,credential(server))
         if config().get(server_id)!=server:raise McpUnavailable('MCP policy changed during discovery')
-        _CACHE[server_id]=(time.monotonic()+TTL,tuple(approved))
+        _CACHE[server_id]=(time.monotonic()+TTL,tuple(approved),server)
         return deepcopy(approved)
     except (mcp_transport.McpTransportError,ValueError,TypeError,KeyError,OverflowError,RecursionError):
-        _CACHE.pop(server_id,None)
+        cached=_CACHE.get(server_id)
+        if cached and cached[2]==server:_CACHE.pop(server_id,None)
         raise McpUnavailable('Authenticated MCP discovery failed or schema policy changed') from None
 
 
