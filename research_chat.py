@@ -3,6 +3,7 @@ import json
 import os
 
 import plugin_registry
+import runtime_catalog
 import github_tools
 import workspace_store
 import conversation_context
@@ -22,25 +23,13 @@ MAX_CALLS = int(os.getenv('CREW_PYTHON_CALLS', 3))
 # Shared schema accounting for foreground research and the background agent.
 # Search refinement is exposed by the graph, so reserve its schema conservatively
 # in both paths. Explicit tool permissions remain unchanged.
-SEARCH_TOOL = {'type':'function','function':{'name':'search_web','description':'Refine an enabled web search. Results are search excerpts, not full pages.',
-    'parameters':{'type':'object','properties':{'query':{'type':'string'}},'required':['query'],'additionalProperties':False}}}
+SEARCH_TOOL = runtime_catalog.SEARCH_TOOL
 RESEARCH_HEADER_RESERVE = 1600
 MIN_RESEARCH_BUDGET = 200
 
 
 def tool_schemas(req, plan):
-    result = []
-    candidates=plan.get('routing',{}).get('semantic_candidates',[])
-    if 'run_python' in candidates and 'python' in plan['enabled'] and not getattr(req,'python',False):
-        result.append(python_tools.TOOL)
-    if getattr(req, 'python', False):
-        if 'python' in plan['enabled']:
-            result.append(python_tools.TOOL)
-        result += plugin_registry.tools(plan['plugins'])
-    if getattr(req, 'web_search', False) and 'web' in plan['enabled']:
-        result.append(SEARCH_TOOL)
-    if plan.get('github_repos'):result.append(github_tools.TOOL)
-    return result
+    return runtime_catalog.schemas(req,plan)
 
 
 def tool_schema_bytes(req, plan):
@@ -83,6 +72,8 @@ async def prepare(req, connection, previous):
         raise HTTPException(413, 'Not enough context for research tools. Increase context or start a new chat.')
     web = []
     if req.web_search:
+        if plan.get('tool_runtime')==runtime_catalog.VERSION and 'web' not in workspace_store.project(connection,getattr(req,'project_id',None))['settings']['plugins']:
+            raise HTTPException(403,'Web search permission was revoked for this project')
         try:
             web = await search(SEARCH_URL, req.content)
             if not web:

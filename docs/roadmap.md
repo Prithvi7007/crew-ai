@@ -78,3 +78,38 @@ and unrelated greetings retain native tool selection without this recovery.
 Old frozen runs retain their original behavior. The recovery is recorded in
 evidence and invalid structured choices fail closed. Live staging against
 the actual connector remains required after CI.
+
+## v0.11.0 — generic runtime foundation (first vertical slice)
+
+New Auto turns expose the capabilities granted by project settings, rather than
+requiring a subject-specific intent match. The shared catalog declares each
+tool's name, grant, argument schema, execution adapter and any frozen scope.
+Web search and installed offline Python plugins are now native optional tools,
+including when the user does not explicitly request a named tool. No optional
+tool runs merely because it is available. Manual and Chat-only remain.
+Auto web queries may be transmitted to search engines; the composer and plugin
+catalog disclose this change. The model receives guidance to avoid transferring
+private files, credentials, repository contents or sensitive memory in search
+queries; this is not a guaranteed data-loss-prevention filter.
+
+The graph checks live grants before dispatch, including the pinned installed
+plugin digest. Tool receipts explicitly record status and acknowledged source
+labels. For source-backed Auto drafts, a shared provenance contract withholds
+uncited answers, permits one bounded tool-free correction, and falls back to
+observed excerpts if correction fails. The validator verifies citation
+provenance, not factual entailment or completeness. Existing repository
+synthesis and artifact verification remain on their proven paths. Older frozen
+runs do not opt into the new source-gate contract.
+
+Local regression tests exercise automatic web search, omission/capability
+denial following a real receipt, and end-to-end native selection of an
+installed custom plugin without new intent routing. The test model and
+connector fixtures are simulated; merged-main CI and live Qwen4 staging must
+verify real behavior before production activation.
+
+Remaining architectural work: migrate explicit required-tool contracts and
+GitHub-only structured recovery into generalized obligation/recovery policies;
+move concrete adapter dispatch and receipt shaping out of the graph; add a
+generic structured capability/evidence evaluator for non-citation results and
+claim entailment; build versioned multi-tool live evaluations and latency
+benchmarks. The foundation is not yet a universal network-plugin runtime.

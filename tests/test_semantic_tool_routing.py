@@ -15,18 +15,18 @@ def candidate(text,enabled=('python','github','web'),mode='auto',**kwargs):
     return tool_routing.semantic_candidates(req,enabled,route)
 
 def test_candidate_scope_and_consent():
-    both=['run_python','github_read']
+    both=['run_python','github_read','search_web']
     assert candidate('Estimate next quarter revenue')==both
     assert candidate('Estimate next quarter revenue',enabled=[])==[]
     assert candidate('Estimate next quarter revenue',mode='off')==[]
     assert candidate('Estimate next quarter revenue',mode='manual')==[]
-    assert candidate('Estimate next quarter revenue without Python')==['github_read']
+    assert candidate('Estimate next quarter revenue without Python')==['github_read','search_web']
     assert candidate('Hello')==both
     assert candidate('How to forecast revenue')==both
     assert candidate('Why is our build failing?')==both
-    assert candidate('Why is our build failing without GitHub?')==['run_python']
-    assert candidate('Latest news about interest rates')==both # web never auto-enabled by topic
-    assert candidate('Calculate the total')==['github_read'] # Python already selected
+    assert candidate('Why is our build failing without GitHub?')==['run_python','search_web']
+    assert candidate('Latest news about interest rates')==both # discovery is independent of topic
+    assert candidate('Calculate the total')==['github_read','search_web'] # Python already selected
     assert candidate('Tell me more',file_ids=['f'])==both
     assert candidate("Don't use tools")==[]
     assert candidate('Hello',enabled=['python'])==['run_python']
@@ -65,6 +65,6 @@ def test_model_can_choose_or_skip_candidate(research_client,monkeypatch):
         out=[json.loads(line) for line in r.text.splitlines()]
         assert out[-1]['type']=='done',out
         saved=client.get('/api/conversations/'+out[-1]['conversation_id']).json()['messages'][-1]
-        assert saved['evidence']['semantic_routing']=={'candidates':['run_python'],'selected':selected}
+        assert saved['evidence']['semantic_routing']=={'candidates':['run_python','search_web'],'selected':selected}
     assert ran==['print(42)']
-    assert seen==[['run_python'],['run_python'],['run_python']]
+    assert seen==[['run_python','search_web'],['run_python','search_web'],['run_python','search_web']]

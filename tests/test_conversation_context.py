@@ -18,7 +18,7 @@ def test_native_candidates_are_permissions_not_topic_patterns():
     for prompt in ("What's in humanizer?", 'Hello', 'What does it do?', 'Can you expand on that?'):
         req=request(prompt)
         plan=routing.route(req,['github','python','web'])
-        assert set(routing.semantic_candidates(req,['github','python','web'],plan))=={'github_read','run_python'}
+        assert set(routing.semantic_candidates(req,['github','python','web'],plan))=={'github_read','run_python','search_web'}
         assert not plan['web_search']
     req=request("Don't use GitHub")
     assert routing.semantic_candidates(req,['github','python'],routing.route(req,['github','python']))==['run_python']
