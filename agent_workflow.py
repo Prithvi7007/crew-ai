@@ -94,6 +94,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     if not req.python or 'python' not in plan['enabled']:expected=[]
 
     native_runtime=plan.get('tool_runtime')==runtime_catalog.VERSION and plan.get('routing',{}).get('mode')=='auto'
+    strict_receipts=native_runtime and plan.get('source_contract')==source_contract.VERSION
     controller=plan.get('agent_controller')==agent_control.VERSION
     required=agent_control.required_tools(plan,schemas,expected) if controller else []
     candidates=plan.get('routing',{}).get('semantic_candidates',[])
@@ -133,7 +134,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         evidence['memory']=metadata;evidence['context']=allocation
         if native_runtime and req.web_search:
             initial=[s['label'] for s in evidence['sources'] if s.get('kind')=='web' and s.get('text')]
-            source_contract.record(evidence,'search_web',initial,'verified' if initial else 'failed')
+            if strict_receipts:
+                source_contract.record_sources(evidence,'search_web',[s for s in evidence['sources'] if s.get('kind')=='web'],initial)
+            else:source_contract.record(evidence,'search_web',initial,'verified' if initial else 'failed')
         budget=execution_policy.plan(req,schemas,expected,research_chat.MAX_CALLS)
         if req.web_search:budget['used']['web']=1
         evidence['execution']=execution_policy.public(budget)
@@ -278,7 +281,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             return {'pending':[],'execution_budget':budget,'tool_budget_exhausted':True}
         final=None;first=state['first']
         evidence=copy.deepcopy(state['evidence']); totals=dict(state['totals']); generation=state['generation']+1
-        grounded=source_contract.labels(evidence) if native_runtime and not repo_task and not expected else ()
+        grounded=source_contract.labels(evidence,strict=strict_receipts) if native_runtime and not repo_task and not expected else ()
         # An unverified draft must not be streamed or committed as an answer.
         withheld=bool(repo_task or agent_control.missing(required_for(state),state.get('verified_tools',[])))
         def progress(info):writer({'type':'model_progress',**info})
@@ -292,7 +295,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         for k in totals:totals[k]+=final['metrics'].get(k,0)
         if grounded and not withheld and not final['tool_calls']:
             draft=final['text']
-            passed=source_contract.valid(draft,grounded,evidence)
+            passed=source_contract.valid(draft,grounded,evidence,strict=strict_receipts)
             report={'status':'verified' if passed else 'repairing','labels':list(grounded),'repairs':0}
             if not passed and generation<budget['model_limit']:
                 prompt={'role':'user','content':'[Evidence controller: a tool completed and returned the following acknowledged source labels: '+', '.join(grounded)+'. Answer the original request using the actual current evidence. Cite at least one applicable source label, do not claim that the successful tool was unavailable, and disclose insufficient evidence. Do not call tools.]'}
@@ -306,7 +309,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                             if item['type']=='model_result':repaired=item
                         if repaired:
                             for k in totals:totals[k]+=repaired['metrics'].get(k,0)
-                            if not repaired['tool_calls'] and source_contract.valid(repaired['text'],grounded,evidence):
+                            if not repaired['tool_calls'] and source_contract.valid(repaired['text'],grounded,evidence,strict=strict_receipts):
                                 draft=repaired['text'];passed=True
                     except (model_backend.ModelFailure,ValueError):
                         pass
@@ -453,7 +456,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 evidence['sources'].append(source)
                 acknowledged=not result.get('error') and not summary.get('truncated') and not summary.get('error')
                 if acknowledged:verified.add(name)
-                if native_runtime:source_contract.record(evidence,name,[label] if acknowledged else [],'verified' if acknowledged else 'failed')
+                if strict_receipts:source_contract.record_sources(evidence,name,[source],[label] if acknowledged else [])
+                elif native_runtime:source_contract.record(evidence,name,[label] if acknowledged else [],'verified' if acknowledged else 'failed')
                 recovery=evidence.get('github_recovery')
                 if recovery and recovery.get('call_id') and recovery['call_id']==call.get('id'):
                     recovery['status']='verified' if acknowledged else 'failed'
@@ -467,9 +471,12 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 added=[]
                 for i,source in enumerate(receipt['sources']):added.append({**source,'label':'W'+str(last+i+1)})
                 evidence['sources']+=added;evidence['warnings']+=receipt['warnings'];summary={'sources':added,'warnings':receipt['warnings']}
-                if added:verified.add(name)
-                if native_runtime:source_contract.record(evidence,name,[s['label'] for s in added if s.get('text')],'verified' if added else 'failed')
-                if not added:
+                acknowledged=[s['label'] for s in added if source_contract.usable(s)] if strict_receipts else added
+                if acknowledged:verified.add(name)
+                if strict_receipts:source_contract.record_sources(evidence,name,added,acknowledged)
+                elif native_runtime:source_contract.record(evidence,name,[s['label'] for s in added if s.get('text')],'verified' if added else 'failed')
+                if not acknowledged:
+                    if strict_receipts and added:evidence['warnings'].append('Search returned no usable source excerpts.')
                     budget['fingerprints'][key]='failed'
                     execution_policy.repair(budget,name)
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})
@@ -661,6 +668,12 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     for k in totals:totals[k]+=final['metrics'].get(k,0)
             except (model_backend.ModelFailure,ValueError):
                 pass
+        grounded=source_contract.labels(evidence,strict=True) if strict_receipts and not repo_task and not expected else ()
+        if grounded:
+            passed=source_contract.valid(answer,grounded,evidence,strict=True)
+            evidence['source_grounding']={'status':'verified' if passed else 'source_fallback',
+                                          'labels':list(grounded),'repairs':0,'stage':'budget_synthesis'}
+            if not passed:answer=source_contract.fallback(evidence,grounded)
         text=(answer+'\n\n' if answer else '')+notice
         writer({'type':'delta','content':text})
         return {'answer':state['answer']+text,'evidence':evidence,'pending':[],
