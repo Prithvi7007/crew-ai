@@ -324,3 +324,34 @@ upstream schema drift and policy replacement. Real remote endpoint and
 Development Bridge integration, OAuth/session transports, generic UI URL
 registration, encryption at rest, and write workflows remain unverified
 or deferred. No production relay is started by this change.
+
+### v0.13 development: private Development Bridge compatibility (third vertical slice)
+
+The existing bridge source was reviewed at
+`Prithvi7007/crew-dev-bridge@26cacb229313053c116643fc74adb7092791c481`.
+Its FastMCP 1.x service publishes a stateless, JSON-response HTTP endpoint on
+host loopback port 8777; its functions do not supply read-only annotations.
+A live connector status request returned the isolated bridge checkout and a
+false production-access indicator. This verifies the existing ChatGPT
+connector, not the new adapter or the running image's exact source revision.
+
+The separate opt-in `mcp_bridge_adapter` process uses only that fixed upstream,
+negotiates the legacy MCP initialization/notification exchange, declines
+sessionful/SSE/redirect responses, checks bridge identity and the reviewed
+string-only argument signatures, and creates read-only descriptors only for
+four explicit reviewed source functions. One operator-selected repository is
+injected into all calls; callers cannot select another one. The existing
+Bridge does not support the crew-ai repository. The adapters' policy digest
+binds repository, selected tools, fixed upstream, reviewed revision and epoch;
+catalog changes revoke old grants. The upstream listener is unauthenticated
+and must remain private, as already configured; the new local ingress has
+its own bearer and requires the reviewed policy header. Writes, release/VPS
+tools, arbitrary legacy endpoints and general OAuth/session support are not
+implemented by this increment.
+
+Verification includes the legacy handshake, unknown tools/missing annotations,
+schema drift, repository injection, protected paths, tool failures and
+a full synthetic model-selected managed tool call with verified receipt and
+disconnect revocation. Real wire discovery against the deployed bridge,
+its image provenance, and actual Qwen4 staging acceptance require separate
+approved preflight. See [operator setup](mcp-development-bridge.md).
