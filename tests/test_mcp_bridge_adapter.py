@@ -154,13 +154,34 @@ def test_managed_bridge_model_dispatch_receipt_and_disconnect(config,research_cl
             yield {'type':'delta','content':'Checkout: feature/test [M1].'}
             yield {'type':'model_result','text':'Checkout: feature/test [M1].','tool_calls':[],'metrics':{},'done_reason':'stop'}
     monkeypatch.setattr(model_backend,'stream_turn',stream)
-    response=client.post('/api/chat',json={'model':'test','content':'What branch is the development checkout on?','tool_mode':'auto','context':8192})
+    # Repository vocabulary must not force GitHub or block a granted MCP.
+    response=client.post('/api/chat',json={'model':'test','content':'Use the enabled read-only Development Bridge repository status tool now, with no arguments. Retrieve the current branch and exact HEAD commit of the scoped development checkout.','tool_mode':'auto','context':8192})
     assert INGRESS not in response.text
     events=[json.loads(x) for x in response.text.splitlines()]
     assert events[-1]['type']=='done',events
     evidence=client.get('/api/conversations/'+events[-1]['conversation_id']).json()['messages'][-1]['evidence']
     assert evidence['runtime_receipts']==[{'tool':name,'status':'verified','source_labels':['M1']}]
     assert INGRESS not in json.dumps(evidence)
+    # Explicit GitHub requests still require their own permission. A generic
+    # MCP grant cannot authorize GitHub, and a negative MCP request stays blocked.
+    assert client.post('/api/chat',json={'model':'test','content':'List my GitHub repositories','tool_mode':'auto','context':8192}).status_code==403
+    assert client.post('/api/chat',json={'model':'test','content':'Read the repository status without MCP','tool_mode':'auto','context':8192}).status_code==403
+    # With both independently authorized, generic repository requests offer
+    # both native capabilities instead of forcing a GitHub evidence contract.
+    import github_tools
+    import workspace_api
+    from contextlib import closing
+    monkeypatch.setattr(github_tools,'configured',lambda project_id:True)
+    monkeypatch.setattr(github_tools,'allowed',lambda project_id:['owner/repo'])
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':[tool['key'],'github']}}).status_code==200
+    with closing(a.db()) as db:
+        plan=workspace_api.freeze(db,a.Chat(model='test',content='Retrieve repository status and HEAD commit',tool_mode='auto'))
+        assert not plan['routing']['github'] and 'repository_task' not in plan['routing']
+        assert {name,'github_read'} <= set(plan['routing']['semantic_candidates'])
+        assert plan['github_repos']==['owner/repo']
+        explicit=workspace_api.freeze(db,a.Chat(model='test',content='List my GitHub repositories',tool_mode='auto'))
+        assert explicit['routing']['github']
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':[tool['key']]}}).status_code==200
     target=asyncio.run(registry.prepare_call(tool,{}))
     assert client.delete('/api/mcp/connections/development-bridge').status_code==200
     with pytest.raises(registry.McpUnavailable):asyncio.run(registry.call(target,tool,{}))
