@@ -59,3 +59,22 @@ from conversation memory. The regression reproduces the successful repository
 list followed by “What's in humanizer?” with the model selecting the fresh read,
 then an unrelated greeting with no read. Source CI and live Qwen acceptance are
 separate from production deployment.
+
+
+## Required GitHub evidence recovery (v0.10.4)
+
+Live Qwen4 staging reproduced two successive native no-tool completions for
+an explicit, authorized GitHub request despite a valid OAuth grant. The
+controller had withheld both unsupported drafts but returned incomplete
+without attempting the connector. New frozen plans allow one bounded
+JSON-schema argument-selection pass only when GitHub is already explicitly
+required, both native selection and ordinary replan omitted the read, and
+the existing call/model/context budgets permit it. The model selects the
+read operation and target; no additional topic keyword match was introduced.
+The gateway validates the result against the frozen grant and executes the
+normal tool node with live permission checks, receipts and replay protection.
+Failed/ambiguous reads are not automatically replayed. Optional candidates
+and unrelated greetings retain native tool selection without this recovery.
+Old frozen runs retain their original behavior. The recovery is recorded in
+evidence and invalid structured choices fail closed. Live staging against
+the actual connector remains required after CI.
