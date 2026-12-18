@@ -41,3 +41,20 @@ class ReceiptTests(unittest.TestCase):
         self.assertTrue(valid('Result [A1, F1]',labels(evidence),evidence))
         self.assertFalse(valid('Result [Z9]',labels(evidence),evidence))
         self.assertFalse(valid('No access.',labels(evidence),evidence))
+
+class StrictReceiptTests(unittest.TestCase):
+    def test_verified_failed_empty_and_unreceipted_sources(self):
+        from source_contract import labels, record_sources, valid
+        evidence={'sources':[
+            {'kind':'web','label':'W1','text':'observed'},
+            {'kind':'web','label':'W2','text':'  '},
+            {'kind':'github','label':'G1','text':'connector error'},
+            {'kind':'github','label':'G2','text':'unreceipted connector output'},
+            {'kind':'file','label':'F1','text':'selected file'}]}
+        record_sources(evidence,'web',evidence['sources'][:2],['W1','W2'])
+        record_sources(evidence,'github',evidence['sources'][2:3],[])
+        self.assertEqual(labels(evidence,strict=True),('W1',))
+        self.assertTrue(valid('Result [W1, F1]',('W1',),evidence,strict=True))
+        for bad in ('[W1, W2]','[W1, G1]','[W1, G2]','[F1]','[Z9]'):
+            self.assertFalse(valid(bad,('W1',),evidence,strict=True),bad)
+        self.assertTrue(valid('[W1, G2]',('W1',),evidence), 'Legacy frozen plan behavior is unchanged')

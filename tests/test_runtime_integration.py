@@ -101,3 +101,67 @@ def test_explicit_search_receipt_is_reused_without_duplicate_retrieval(research_
     assert out[-1]['type']=='done',out
     assert ''.join(x['content'] for x in out if x['type']=='delta')=='Low of 52 F [W1].'
     assert calls==[prompt]
+
+
+def test_mixed_tool_answer_cannot_cite_failed_connector_as_evidence(research_client,monkeypatch):
+    import github_tools
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    monkeypatch.setenv('CREW_GITHUB_READ_TOKEN','fixture-token')
+    monkeypatch.setenv('CREW_GITHUB_PROJECT_REPOS',json.dumps({'personal':['owner/repo']}))
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['web','github']}}).status_code==200
+    calls=[]
+    async def find(endpoint,query):
+        calls.append('web')
+        return [{'kind':'web','name':'Official report','url':'https://example.org','locator':'search excerpt','text':'Status: stable.','retrieved':'fixture'}]
+    async def read(args,project,repos):
+        calls.append('github')
+        return {'error':'Connector unavailable.'}
+    async def stream(ollama,req,messages,**kwargs):
+        names=[t['function']['name'] for t in kwargs.get('tools') or []]
+        if names and not any(m.get('role')=='tool' for m in messages):
+            assert set(names)=={'search_web','github_read'}
+            yield {'type':'model_result','text':'','tool_calls':[
+                {'function':{'name':'search_web','arguments':{'query':'status update'}}},
+                {'function':{'name':'github_read','arguments':{'operation':'repositories'}}}], 'metrics':{},'done_reason':'stop'}
+            return
+        text='Fabricated repository evidence [W1, G1].' if names else 'Status is stable [W1]; repository access failed.'
+        yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(research_chat,'search',find);monkeypatch.setattr(github_tools,'execute',read)
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    out=[json.loads(x) for x in client.post('/api/chat',json={'model':'test','content':'Any updates today?','tool_mode':'auto','context':8192}).text.splitlines()]
+    assert out[-1]['type']=='done',out
+    answer=''.join(x['content'] for x in out if x['type']=='delta')
+    assert answer=='Status is stable [W1]; repository access failed.'
+    assert calls==['web','github']
+    evidence=client.get('/api/conversations/'+out[-1]['conversation_id']).json()['messages'][-1]['evidence']
+    assert evidence['runtime_receipts'][1]=={'tool':'github_read','status':'failed','source_labels':['G1']}
+    assert evidence['source_grounding']['repairs']==1
+
+
+def test_budget_synthesis_rejects_invented_source_citation(research_client,monkeypatch):
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    monkeypatch.setattr(research_chat,'MAX_CALLS',1)
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['web']}}).status_code==200
+    calls=[]
+    async def find(endpoint,query):
+        calls.append(query)
+        return [{'kind':'web','name':'Official report','url':'https://example.org','locator':'search excerpt','text':'Status: stable.','retrieved':'fixture'}]
+    async def stream(ollama,req,messages,**kwargs):
+        if kwargs.get('tools'):
+            yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'search_web','arguments':{'query':'status update'}}}], 'metrics':{},'done_reason':'stop'}
+            return
+        text='Fabricated result [W1, Z9].'
+        yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(research_chat,'search',find);monkeypatch.setattr(model_backend,'stream_turn',stream)
+    out=[json.loads(x) for x in client.post('/api/chat',json={'model':'test','content':'Any updates today?','tool_mode':'auto','context':8192}).text.splitlines()]
+    assert out[-1]['type']=='done',out
+    answer=''.join(x['content'] for x in out if x['type']=='delta')
+    assert 'Fabricated result' not in answer and 'Z9' not in answer
+    assert '[W1]' in answer and 'Status: stable.' in answer
+    assert calls==['status update']
+    evidence=client.get('/api/conversations/'+out[-1]['conversation_id']).json()['messages'][-1]['evidence']
+    assert evidence['source_grounding']=={'status':'source_fallback','labels':['W1'],'repairs':0,'stage':'budget_synthesis'}

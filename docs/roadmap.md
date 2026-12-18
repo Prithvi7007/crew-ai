@@ -113,3 +113,21 @@ move concrete adapter dispatch and receipt shaping out of the graph; add a
 generic structured capability/evidence evaluator for non-citation results and
 claim entailment; build versioned multi-tool live evaluations and latency
 benchmarks. The foundation is not yet a universal network-plugin runtime.
+
+
+## v0.11.1 — receipt provenance and exhausted-budget synthesis
+
+New frozen Auto plans use a separately versioned source-provenance contract.
+Every connector source label is attached to an acknowledged or failed receipt;
+only acknowledged excerpts and selected-file excerpts can substantiate a cited
+answer. Empty search excerpts do not acknowledge successful evidence. Mixed
+web/GitHub turns cannot use a failed connector's textual error as a citation.
+The exhausted-budget, tool-free synthesis path now uses the same provenance
+validator and falls back to observed excerpts without an extra model call.
+
+Old frozen plans retain their prior provenance contract. This is structural
+citation validation, not claim entailment or complete evidence coverage. No
+new grants, connector permissions, dispatch paths or replay behavior are added.
+Regression tests reproduce mixed successful/failed connector evidence and a
+fabricated citation emitted by budget-exhaustion synthesis. Live Qwen4 staging
+and release activation remain separate gates.
