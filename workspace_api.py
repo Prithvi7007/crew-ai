@@ -1,6 +1,7 @@
 """Authenticated project preferences, plugin catalog and immutable execution plans."""
 import hashlib
 import json
+import re
 import time
 from contextlib import closing
 from generation_budget import MAX_CONTEXT
@@ -104,12 +105,21 @@ def freeze(c, req):
         row = c.execute("SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 1",(req.conversation_id,)).fetchone()
         previous = row[0] if row else ''
         prior = prior_github_receipt(c,req.conversation_id)
-    task=repository_tasks.task(req.content,prior,github_tools.allowed(project['id'])) if getattr(req,'tool_mode','manual')=='auto' else None
+    # Repository terminology is not an exclusive GitHub capability. If the
+    # project offers a current authorized MCP tool, let native selection choose
+    # among eligible providers unless GitHub was explicitly requested or the
+    # user is continuing an evidenced GitHub task. No connector name matching.
+    explicit_github=bool(getattr(req,'github',False) or
+        (re.search(r'\bgithub\b',req.content,re.I) and not tool_routing.NO_GITHUB.search(req.content)))
+    github_continuation=bool(prior and tool_routing.github_followup(req.content,previous,True))
+    infer_repository_github=not (mcp_tools and not tool_routing.NO_MCP.search(req.content)
+        and not explicit_github and not github_continuation)
+    task=repository_tasks.task(req.content,prior,github_tools.allowed(project['id'])) if getattr(req,'tool_mode','manual')=='auto' and infer_repository_github else None
     diagnostic=bool(task and task['kind']=='diagnostic')
-    if getattr(req,'tool_mode','manual')=='auto' and 'github' not in enabled and not diagnostic:
+    if getattr(req,'tool_mode','manual')=='auto' and infer_repository_github and 'github' not in enabled and not diagnostic:
         if task or tool_routing.github_intent(req.content) or tool_routing.github_followup(req.content,previous,bool(prior)):
             raise HTTPException(403,'GitHub is disabled in this project. Enable it in workspace Plugins to retrieve repository data.')
-    routing = tool_routing.route(req, enabled, previous, prior_github=bool(prior))
+    routing = tool_routing.route(req, enabled, previous, prior_github=bool(prior),infer_repository_github=infer_repository_github)
     if diagnostic:
         routing['github']=False
         routing['repository_diagnostic']={'prior':prior,'enabled':'github' in enabled,
