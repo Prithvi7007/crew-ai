@@ -182,3 +182,133 @@ def test_github_followup_withholds_unverified_draft(research_client,configured,m
     answer=''.join(e['content'] for e in events if e['type']=='delta')
     assert 'Unable to verify' in answer and 'made up' not in answer
     assert events[-1]['metrics']['done_reason']=='unverified_execution'
+
+
+def test_required_github_evidence_recovers_after_two_native_declines(research_client,configured,monkeypatch):
+    """Reproduce real Qwen staging: two declines, then one constrained read."""
+    import app as a
+    import agent_control
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    monkeypatch.setenv('CREW_GITHUB_PROJECT_REPOS',json.dumps({'personal':['owner/crew-ai']}))
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['github'],'memory_mode':'off'}}).status_code==200
+    actions=[];native=[];structured=[]
+    original=github_tools.execute
+    async def execute_recorded(args,project,repos):
+        actions.append(dict(args))
+        return await original(args,project,repos)
+    async def request(endpoint,params,token):
+        assert endpoint=='/repos/owner/crew-ai/contents/' and token==TOKEN
+        return [{'name':'README.md','path':'README.md','type':'file','sha':'b'*40}]
+    async def model(ollama,req,messages,**kw):
+        schema=kw.get('format_schema')
+        names=[s['function']['name'] for s in kw.get('tools') or []]
+        if schema:
+            assert schema==agent_control.github_recovery_schema(['owner/crew-ai'])
+            assert req.content=='Can you connect to github?'
+            structured.append(req.content)
+            text=json.dumps(dict(operation='repositories',repository='',path='',ref=''))
+        else:
+            native.append((req.content,names))
+            received=any(m['role']=='tool' for m in messages)
+            if req.content=="What's in crew-ai?" and not received:
+                assert any(m['role']=='system' and 'owner/crew-ai' in m['content'] for m in messages)
+                yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'github_read','arguments':{'operation':'directory','repository':'owner/crew-ai'}}}],'metrics':{},'done_reason':'tool_calls'}
+                return
+            text='Verified [G1].' if received else 'Good morning!' if req.content=='Good morning' else 'I cannot access GitHub.'
+            yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(github_tools,'execute',execute_recorded)
+    monkeypatch.setattr(github_tools,'request',request)
+    monkeypatch.setattr(model_backend,'stream_turn',model)
+    body={'model':'test','tool_mode':'auto','context':8192}
+    def turn(text,cid=None):
+        response=client.post('/api/chat',json={**body,'content':text,**({'conversation_id':cid} if cid else {})})
+        events=[json.loads(line) for line in response.text.splitlines()]
+        assert events[-1]['type']=='done',events
+        cid=events[-1]['conversation_id']
+        msg=client.get('/api/conversations/'+cid).json()['messages'][-1]
+        return cid,msg,events
+    cid,first,events=turn('Can you connect to github?')
+    assert first['evidence']['controller']['status']=='verified'
+    assert first['evidence']['github_recovery']['status']=='verified'
+    assert first['evidence']['github_recovery']['operation']=='repositories'
+    assert actions==[{'operation':'repositories'}]
+    assert structured==['Can you connect to github?']
+    assert len(native)==3
+    assert all(names==['github_read'] for _,names in native)
+    assert 'I cannot access GitHub' not in ''.join(e.get('content','') for e in events if e['type']=='delta')
+    assert first['evidence']['sources'][0]['locator']=='repositories'
+    assert json.loads(first['evidence']['sources'][0]['text'])['result']['repositories']==['owner/crew-ai']
+    cid,second,_=turn("What's in crew-ai?",cid)
+    assert second['evidence']['semantic_routing']['selected']==['github_read']
+    assert second['evidence']['working_memory']['records'][0]['repositories']==['owner/crew-ai']
+    assert second['evidence']['sources'][0]['locator']=='directory'
+    assert 'github_recovery' not in second['evidence']
+    cid,third,_=turn('Good morning',cid)
+    assert third['content']=='Good morning!'
+    assert third['evidence']['semantic_routing']['selected']==[]
+    assert 'github_recovery' not in third['evidence']
+    assert actions==[{'operation':'repositories'},{'operation':'directory','repository':'owner/crew-ai'}]
+    assert structured==['Can you connect to github?']
+
+
+@pytest.mark.parametrize('mode',['unauthorized','malformed','failed_read','revoked'])
+def test_required_github_recovery_fails_closed(research_client,configured,monkeypatch,mode):
+    import app as a
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['github'],'memory_mode':'off'}}).status_code==200
+    calls=[];selections=[]
+    original=github_tools.execute
+    async def execute_recorded(args,project,repos):
+        calls.append(args)
+        if mode=='failed_read':return {'error':'GitHub connection unavailable.'}
+        return await original(args,project,repos)
+    async def model(ollama,req,messages,**kw):
+        if kw.get('format_schema'):
+            selections.append(1)
+            data=dict(operation='repositories',repository='',path='',ref='')
+            if mode=='unauthorized':data.update(operation='file',repository='owner/other',path='README.md')
+            if mode=='malformed':data={'operation':'repositories','url':'https://example.org'}
+            if mode=='revoked':monkeypatch.setenv('CREW_GITHUB_PROJECT_REPOS','{}')
+            text=json.dumps(data)
+        else:
+            text='Unverified claim.'
+            yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(github_tools,'execute',execute_recorded)
+    monkeypatch.setattr(model_backend,'stream_turn',model)
+    response=client.post('/api/chat',json={'model':'test','content':'Can you connect to github?','tool_mode':'auto','context':8192})
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]['type']=='done',events
+    assert events[-1]['metrics']['done_reason']=='unverified_execution'
+    answer=''.join(e.get('content','') for e in events if e['type']=='delta')
+    assert 'Unable to verify' in answer and 'Unverified claim' not in answer
+    assert len(selections)==1
+    saved=client.get('/api/conversations/'+events[-1]['conversation_id']).json()['messages'][-1]
+    if mode in ('unauthorized','malformed'):
+        assert calls==[] and saved['evidence']['github_recovery']['status']=='unavailable'
+    else:
+        assert calls==[{'operation':'repositories'}] and saved['evidence']['github_recovery']['status']=='failed'
+    assert saved['evidence']['controller']['status']=='incomplete'
+
+
+def test_recovery_policy_requires_new_explicit_unattempted_grant():
+    import agent_control as control
+    plan={'github_recovery':control.GITHUB_RECOVERY_VERSION,'routing':{'github':True},'github_repos':['owner/repo']}
+    budget={'used':{'github':0},'model_limit':10}
+    state={'replans':1,'generation':2,'evidence':{}}
+    def eligible(p=plan,b=budget,s=state,missing=['github_read'],available=['github_read']):
+        return control.github_recovery_eligible(p,missing,b,s,available)
+    assert eligible()
+    assert not eligible(p={**plan,'github_recovery':None})
+    assert not eligible(p={**plan,'routing':{'github':False}})
+    assert not eligible(p={**plan,'github_repos':[]})
+    assert not eligible(b={**budget,'used':{'github':1}})
+    assert not eligible(s={**state,'replans':0})
+    assert not eligible(s={**state,'generation':9})
+    assert not eligible(s={**state,'tool_budget_exhausted':True})
+    assert not eligible(s={**state,'evidence':{'github_recovery':{'status':'failed'}}})
+    assert not eligible(missing=[])
+    assert not eligible(available=[])
