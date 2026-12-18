@@ -35,10 +35,17 @@ def strict_json(data):
                       parse_constant=lambda _: finite('nan'))
 
 
-async def rpc(endpoint, token, method, params):
+async def rpc(endpoint, token, method, params, *, relay_policy=None):
     match = _ENDPOINT.fullmatch(endpoint) if isinstance(endpoint, str) else None
     if not match or not 1024 <= int(match.group(1)) <= 65535:
         raise McpTransportError('Invalid MCP endpoint')
+    if relay_policy is not None and (not isinstance(relay_policy,str) or not re.fullmatch(r'[0-9a-f]{64}',relay_policy)):
+        raise McpTransportError('Invalid MCP relay policy')
+    return await _rpc(endpoint,token,method,params,relay_policy=relay_policy)
+
+
+async def _rpc(endpoint, token, method, params, *, hostname=None, relay_policy=None):
+    """Private transport seam; only validated operator-owned relay targets may set hostname."""
     if not isinstance(token, str) or not token or len(token) > 4096 or any(not 33 <= ord(c) <= 126 for c in token):
         raise McpTransportError('Invalid MCP credential')
     if not isinstance(params, dict):
@@ -55,6 +62,8 @@ async def rpc(endpoint, token, method, params):
     headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
                'Accept': 'application/json, text/event-stream', 'Accept-Encoding': 'identity',
                'Mcp-Protocol-Version': PROTOCOL, 'Mcp-Method': method}
+    if hostname is not None:headers['Host']=hostname
+    if relay_policy is not None:headers['X-Crew-Mcp-Relay-Policy']=relay_policy
     if method == 'tools/call':
         headers['Mcp-Name'] = params['name']
     try:
@@ -67,7 +76,7 @@ async def rpc(endpoint, token, method, params):
             raise ValueError('Request limit')
         async with asyncio.timeout(12):
             async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
-                async with client.stream('POST', endpoint, headers=headers, content=body) as response:
+                async with client.stream('POST', endpoint, headers=headers, content=body, extensions={'sni_hostname':hostname} if hostname else {}) as response:
                     if response.status_code != 200 or response.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/json' or response.headers.get('content-encoding', 'identity').lower() != 'identity':
                         raise McpTransportError('Unsupported MCP HTTP response')
                     data = bytearray()

@@ -115,3 +115,10 @@ read-only bearer credential, connect, and explicitly enable the discovered
 versioned tools for the project. Replacing a credential or disconnecting
 revokes old tool grants. An operator must provision the approved connector;
 this screen does not accept arbitrary endpoint URLs.
+
+For a remote **2026-07-28 stateless JSON/HTTPS** MCP server, an operator can
+instead provision the optional [controlled loopback relay](docs/mcp-remote-relay.md).
+The relay pins the public IPv4 destination and verifies the reviewed HTTPS
+hostname. CREW AI still connects only to a local endpoint and receives no
+upstream credential. Older session-based transports, OAuth discovery and
+arbitrary URL registration remain outside this increment.
