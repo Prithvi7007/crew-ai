@@ -123,6 +123,8 @@
   }
   async function renderPlugins() {
     const catalog=await json('/api/plugins');$('plugin-list').replaceChildren();
+    for(const key of project.settings.plugins)if(key.startsWith('mcp:')&&!catalog.some(p=>p.key===key))
+      catalog.push({key,name:'Unavailable MCP grant',version:'stale',runtime:'mcp_read',description:'Refresh the connector or disable this outdated grant.',access:'No calls allowed'});
     for(const plugin of catalog) {
       const section=node('section');section.className='plugin-card';
       const label=node('label'), checkbox=node('input');checkbox.type='checkbox';checkbox.disabled=mutating;checkbox.checked=project.settings.plugins.includes(plugin.key);
@@ -140,9 +142,9 @@
         finally {grantsPending=false;mutation(false);await renderPlugins();}
       };
       label.append(checkbox,node('strong',plugin.name+' · '+plugin.version));section.append(label,node('p',plugin.description),node('small',plugin.access));
-      const details=node('details');details.append(node('summary',plugin.runtime==='builtin'?'Tool details':'Inspect code, schema and SHA-256'));
+      const details=node('details');details.append(node('summary',plugin.runtime==='builtin'?'Tool details':plugin.runtime==='mcp_read'?'Inspect pinned schema and SHA-256':'Inspect code, schema and SHA-256'));
       details.append(node('pre',JSON.stringify(plugin,null,2)));section.append(details);
-      if(plugin.runtime!=='builtin') {
+      if(plugin.runtime==='isolated_python') {
         const remove=node('button','Uninstall version');remove.type='button';remove.onclick=async()=>{
           if(!confirm('Uninstall '+plugin.key+'? Existing runs retain their frozen version.'))return;
           if(mutating)return;mutation(true);
@@ -157,6 +159,15 @@
   $('plugins-open').onclick=async()=>{
     $('plugin-error').textContent='';$('plugin-dialog').showModal();
     try {await renderPlugins();}catch(e){error('plugin-error',e);}
+  };
+  if($('mcp-refresh'))$('mcp-refresh').onclick=async()=>{
+    if(mutating)return;mutation(true);
+    try {
+      const servers=await json('/api/mcp/servers');
+      for(const server of servers)await json('/api/mcp/servers/'+encodeURIComponent(server.id)+'/discover',send('POST',{}));
+      await renderPlugins();
+      $('plugin-error').textContent=servers.length?'Discovered tools. Inspect and enable each tool for this project.':'No MCP servers configured by the operator.';
+    }catch(e){error('plugin-error',e);}finally{mutation(false);await renderPlugins();}
   };
   $('plugin-example').onclick=async()=>{
     if(mutating)return;mutation(true);
@@ -379,7 +390,7 @@
     } catch(e){if(own===epoch)ui.status(e.message+' · Your draft is kept. Retry uses the same request key.');}
     finally {ui.setBusy(false);}
   }
-  function estimate(){const s=settings();if(s.generation_mode==='auto'){$('context-notice').textContent='Full capacity: the server uses up to 125,000 context tokens, subject to verified model support and operator limits, reserving up to 16,384 output tokens. Edit a token setting to switch to Manual.';return;}$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
+  function estimate(){const s=settings();if(s.generation_mode==='auto'){$('context-notice').textContent='Full capacity: the server uses the verified provider context (up to 256K with Betelgeuse), subject to operator limits, sharing capacity between input, history and output. Edit a token setting to switch to Manual.';return;}$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
   for(const id of ['context','output-tokens'])$(id).addEventListener('input',()=>{if($('generation-mode'))$('generation-mode').value='manual';estimate();});$('prompt').addEventListener('input',estimate);$('generation-mode')?.addEventListener('change',estimate);estimate();
   globalThis.CrewWorkspace={url,settings,submit,submitChat,cancelChat,resumeChat,applyModel,background:()=>$('background-run').checked,
     get ready(){return ready;},get project(){return project;},

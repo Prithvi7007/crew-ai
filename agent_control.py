@@ -83,4 +83,4 @@ def github_recovery_eligible(plan, missing, budget, state, available):
             and not state.get('evidence',{}).get('github_recovery')
             and state.get('replans',0)>=MAX_REPLANS
             and budget['used']['github']==0
-            and state['generation']+1<budget['model_limit'])
+            and (budget['model_limit'] is None or state['generation']+1<budget['model_limit']))

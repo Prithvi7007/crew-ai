@@ -11,23 +11,29 @@ import httpx
 import model_policy
 import model_backend
 import betelgeuse_backend
+import generation_budget
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
-MAX_CONTEXT = betelgeuse_backend.MAX_CONTEXT if betelgeuse_backend.enabled() else 125000
+MAX_CONTEXT = generation_budget.MAX_CONTEXT
 
 
 class TaskRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=120)
     model: str = Field(default='qwen4:latest', min_length=1, max_length=150)
     content: str = Field(min_length=1)
-    context: int = Field(default=125000, ge=2048, le=MAX_CONTEXT, strict=True)
-    output_tokens: int = Field(default=16384, ge=1, strict=True)
+    context: int = Field(default_factory=generation_budget.server_cap, ge=2048, le=MAX_CONTEXT, strict=True, validate_default=True)
+    output_tokens: int | None = Field(default=None, ge=1, strict=True)
     think: bool = False
+    _automatic_output: bool = PrivateAttr(default=False)
 
     @model_validator(mode='after')
     def validate_content(self):
-        if not self.content.strip() or self.output_tokens >= self.context:
+        if self.output_tokens is None:
+            self._automatic_output=True
+            estimated_input=(len(self.content.encode())+512+2)//3
+            self.output_tokens=min(self.context//2,self.context-estimated_input)
+        if not self.content.strip() or not 0<self.output_tokens<self.context:
             raise ValueError('A nonempty task and output_tokens below context are required.')
         return self
 
@@ -125,8 +131,23 @@ class Tasks:
                 raise HTTPException(409, 'request_id already belongs to different task settings.')
             return self.get(prior['id'])
         info = await self.model_info(request.model)
-        if not info['model_context_limit'] or request.context > info['model_context_limit']:
+        limit=info.get('model_context_limit')
+        if type(limit) is not int or limit<2048:
             raise HTTPException(422, 'Requested context exceeds the model limit or its limit could not be verified.')
+        if request.context>limit:
+            # Omitted context follows actual capacity. Explicit settings are
+            # never silently reduced. Keep the original request fingerprint
+            # so retries reuse the very same resolved job.
+            if 'context' in request.model_fields_set:
+                raise HTTPException(422, 'Requested context exceeds the model limit or its limit could not be verified.')
+            settings=request.model_dump()
+            settings['context']=limit
+            if request._automatic_output:settings['output_tokens']=None
+            try:
+                request=TaskRequest.model_validate(settings)
+            except ValueError:
+                raise HTTPException(422,'Task input/output exceeds verified context') from None
+            body=request.model_dump_json()
         task_id, now = str(uuid4()), time.time()
         with closing(self.b['db']()) as db, db:
             # Another request with this key can finish metadata lookup concurrently.
@@ -298,8 +319,9 @@ def install(app, backend):
 
     @app.get('/api/dev/capabilities', dependencies=protected)
     async def capabilities():
+        default_context=generation_budget.server_cap()
         return {'api_version': 1, 'revision': backend['REVISION'], 'default_model': 'qwen4:latest',
-                'default_context': 125000, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 16384,
+                'default_context': default_context, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': default_context//2,
                 'persistent_jobs': True, 'serialized_inference': True, 'code_execution': False}
 
     @app.post('/api/dev/model-info', dependencies=protected)

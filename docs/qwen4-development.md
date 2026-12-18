@@ -4,7 +4,7 @@ Use Qwen4 to implement real CREW AI changes in feature branches. Supply relevant
 
 All development routes use existing authentication/origin checks: GET `/api/dev/capabilities`; POST `/api/dev/model-info` with model; POST `/api/dev/tasks`; GET `/api/dev/tasks/{id}`; POST `/api/dev/tasks/{id}/cancel`.
 
-Task fields: request_id, content, model (default qwen4:latest), context (default 65,536; maximum 125,000), output_tokens (default 8,192; below context), think (default false). Same key/settings reuse a job; changed settings with that key return 409. No input padding is added.
+Task fields: request_id, content, model (default qwen4:latest), context (defaults to the provider/operator ceiling, reduced to verified runtime when omitted; maximum 262,144 for Betelgeuse and 125,000 for Ollama), output_tokens (defaults to available capacity, up to half the request context; explicit values below context), think (default false). Same key/settings reuse a job; changed settings with that key return 409. No input padding is added.
 
 Check the installed model's declared limit before queuing and again before generation. Metrics distinguish requested context from allocated context reported by Ollama /api/ps, plus actual prompt tokens when available. A reported allocation below the request fails the job; missing allocation metadata is explicitly unverified. A model's declared limit does not establish enough desktop memory. Never silently shrink the requested window.
 
