@@ -3,7 +3,6 @@ import os
 import betelgeuse_backend
 
 MAX_CONTEXT=betelgeuse_backend.MAX_CONTEXT if betelgeuse_backend.enabled() else 125000
-OUTPUT_RESERVE=16384
 
 
 def server_cap():
@@ -21,9 +20,9 @@ def allocate(req,plan,*,history_bytes,model_limit=None,configured_cap=None):
     mandatory=len(req.content.encode())+len(plan['instructions'].encode())+context_reserve(req,plan)+512
     if mandatory>(context-256)*3:
         raise ValueError('Current message and required tools exceed verified context resources.')
-    output=min(OUTPUT_RESERVE,context//2,context-(mandatory+2)//3)
-    return {'mode':'auto','policy':'full-capacity','context':context,'output_tokens':output,
+    output=min(context//2,context-(mandatory+2)//3)
+    return {'mode':'auto','policy':'adaptive-capacity-v2','context':context,'output_tokens':output,
             'context_mode':'summary','model_context_limit':model_limit if verified else None,
             'auto_context_ceiling':context,'history_bytes':history_bytes,
-            'target_output_tokens':OUTPUT_RESERVE,'estimate_label':'UTF-8 byte estimate, not measured tokens',
+            'target_output_tokens':context//2,'estimate_label':'UTF-8 byte estimate, not measured tokens',
             'metadata_verified':verified}

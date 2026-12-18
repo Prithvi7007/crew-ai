@@ -57,3 +57,23 @@ def test_failure_hint_uses_tail():
     hint=p.failure_hint({'exit_code':1,'stderr':'A'*3000+'FileNotFoundError: output'})
     assert hint['failed'] and hint['exception_tail'].endswith('FileNotFoundError: output')
     assert len(hint['exception_tail'])==2000
+
+
+def test_auto_progress_policy_has_no_low_call_or_model_round_ceiling(monkeypatch):
+    monkeypatch.delenv('CREW_PYTHON_CALLS',raising=False)
+    monkeypatch.delenv('CREW_EXECUTION_POLICY',raising=False)
+    request=req('Research and analyze',True);request.tool_mode='auto'
+    b=p.plan(request,[schema('search_web'),schema('run_python')],[],3)
+    assert b['policy']=='progress' and b['model_limit'] is None
+    assert b['limits']=={'web':None,'python':None,'github':0,'plugin':0}
+    for i in range(40):
+        assert p.charge(b,'search_web')
+        assert p.model_available(b,i)
+        p.success(b,'search_web',str(i))
+    assert not p.charge(b,'github_read')
+    for i in range(10):
+        assert p.repair(b,'run_python')
+        p.success(b,'run_python','different'+str(i))
+    for i in range(b['repair_limit']):p.repair(b,'run_python')
+    assert not p.charge(b,'run_python') and p.charge(b,'search_web')
+    assert p.plan(request,[schema('run_python')],[],1)['limits']['python']==1

@@ -88,7 +88,7 @@ def test_large_context_job_returns_before_generation_and_reports_allocated_windo
     assert result['metrics']['prompt_tokens'] == 17
     request = next(r for r in state['requests'] if r.url.path == '/api/chat')
     payload = json.loads(request.content)
-    assert payload['options'] == {'num_ctx': context, 'num_predict': 16384}
+    assert payload['options'] == {'num_ctx': context, 'num_predict': context//2}
     assert payload['think'] is False
 
 
@@ -196,3 +196,9 @@ def test_completed_job_preserves_generation_revision_across_upgrades(engine, mon
     monkeypatch.setattr(a, 'REVISION', 'next-service-revision')
     a.app.state.developer_tasks.initialize()
     assert client.get('/api/dev/tasks/' + task_id).json()['application_revision'] == 'generation-revision'
+
+
+def test_developer_task_automatic_output_uses_context_not_fixed_cap():
+    req=TaskRequest(request_id='auto',content='Write a complete module',context=65536)
+    assert req.output_tokens==32768
+    assert TaskRequest(request_id='manual',content='Task',context=65536,output_tokens=60000).output_tokens==60000

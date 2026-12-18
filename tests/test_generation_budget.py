@@ -67,8 +67,8 @@ def test_both_retained_models_use_maximum_context(limit):
     for query in ('Hi','Create a PDF','Write a comprehensive report'):
         g=allocate(req(query),limit=limit,cap=125000)
         assert g['context']==125000
-        assert g['output_tokens']==16384
-        assert g['policy']=='full-capacity'
+        assert g['output_tokens']==62500
+        assert g['policy']=='adaptive-capacity-v2'
 
 
 class Chat(BaseModel):

@@ -197,3 +197,26 @@ application worker; rediscovery is required after restart or expiration. No
 legacy MCP handshake, SSE, redirects, server callbacks, remote URLs, write
 tools, or general-purpose execution is supported. No production change is
 authorized by this development work.
+
+### v0.12 development: progress-based Auto execution
+
+Auto mode no longer stops merely because it has made three tool calls or ten
+model rounds. Authorized categories have no fixed numerical call ceiling; the
+workflow continues while making progress and while the configured model context
+and execution resources permit it. Identical acknowledged or failed calls are
+not re-dispatched within a run. Consecutive failures block the failing category;
+successful calls reset its failure streak. Explicit operator overrides
+(`CREW_PYTHON_CALLS` or `CREW_EXECUTION_POLICY=bounded`) and Manual mode retain
+bounded legacy behavior. Existing persisted checkpoints keep their saved policy.
+Specialized recovery, provider timeouts, graph recursion safety, filesystem
+and connector limits remain in place.
+
+Automatic generation reserves output dynamically from verified context rather
+than imposing the former 16,384-token maximum: up to half of the context
+(e.g. 32,768 at 65,536 and 62,500 at 125,000), reduced when required inputs need
+more room. Continuations are governed by available context rather than the old
+two-continuation ceiling. Persistent Local LLM Lab tasks default to half the
+requested context when omitted; callers can request a larger explicit output
+allocation below the context size. Use persistent tasks rather than the legacy
+synchronous lab connector path, which may impose an external response limit.
+No live provider or production acceptance is implied by local tests.

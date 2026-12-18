@@ -22,11 +22,13 @@ class TaskRequest(BaseModel):
     model: str = Field(default='qwen4:latest', min_length=1, max_length=150)
     content: str = Field(min_length=1)
     context: int = Field(default=125000, ge=2048, le=MAX_CONTEXT, strict=True)
-    output_tokens: int = Field(default=16384, ge=1, strict=True)
+    output_tokens: int | None = Field(default=None, ge=1, strict=True)
     think: bool = False
 
     @model_validator(mode='after')
     def validate_content(self):
+        if self.output_tokens is None:
+            self.output_tokens=self.context//2
         if not self.content.strip() or self.output_tokens >= self.context:
             raise ValueError('A nonempty task and output_tokens below context are required.')
         return self
@@ -299,7 +301,7 @@ def install(app, backend):
     @app.get('/api/dev/capabilities', dependencies=protected)
     async def capabilities():
         return {'api_version': 1, 'revision': backend['REVISION'], 'default_model': 'qwen4:latest',
-                'default_context': 125000, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': 16384,
+                'default_context': 125000, 'maximum_context': MAX_CONTEXT, 'default_output_tokens': MAX_CONTEXT//2,
                 'persistent_jobs': True, 'serialized_inference': True, 'code_execution': False}
 
     @app.post('/api/dev/model-info', dependencies=protected)
