@@ -122,3 +122,13 @@ The relay pins the public IPv4 destination and verifies the reviewed HTTPS
 hostname. CREW AI still connects only to a local endpoint and receives no
 upstream credential. Older session-based transports, OAuth discovery and
 arbitrary URL registration remain outside this increment.
+
+### CREW Development Bridge (read-only adapter)
+
+For the existing private Development Bridge on host loopback port 8777, use the
+optional [Development Bridge compatibility adapter](docs/mcp-development-bridge.md).
+It translates the legacy FastMCP initialization and JSON-only tool calls to the
+managed MCP profile. Select a single reviewed repository and only the four
+source-reviewed read operations (status, source file, diff and test-job status).
+The existing Bridge's write, VPS, maintenance and release tools are never
+offered by this adapter. No service is started or configured automatically.

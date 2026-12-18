@@ -94,7 +94,23 @@ def failure(status):
     return JSONResponse({'error':'MCP relay request rejected' if status<500 else 'MCP upstream unavailable or policy mismatch'},status_code=status)
 
 
+def reviewed_tools(approved):
+    return {'tools':[{'name':t['tool_name'],'description':t['description'],'inputSchema':t['parameters'],'annotations':{'readOnlyHint':True}} for t in approved]}
+
+
+async def execute_remote(config,method,params,tool):
+    approved=await discover(config)
+    if method=='tools/list':return reviewed_tools(approved)
+    if tool not in approved:raise transport.McpTransportError('MCP tool policy mismatch')
+    return await remote_rpc(config,method,params)
+
+
 def create_app(config):
+    return create_gateway(config,execute_remote,(config.ingress_token,config.upstream_token))
+
+
+def create_gateway(config,execute,secret_values,validate=None):
+    """Shared authenticated, policy-bound loopback ingress for reviewed adapters."""
     capacity=asyncio.Semaphore(4)
 
     async def handle(request: Request):
@@ -124,6 +140,7 @@ def create_app(config):
                         if not isinstance(rid,str) or not re.fullmatch(r'[0-9a-f]{32}',rid) or method not in ('tools/list','tools/call') or request.headers.get('mcp-method')!=method or not isinstance(params,dict):raise ValueError()
                         meta=params.pop('_meta',None)
                         if not isinstance(meta,dict) or meta.get('io.modelcontextprotocol/protocolVersion')!=transport.PROTOCOL:raise ValueError()
+                        tool=None
                         if method=='tools/list':
                             if params or 'mcp-name' in request.headers:raise ValueError()
                         else:
@@ -131,16 +148,12 @@ def create_app(config):
                             tool=next((t for t in config.server.tools if t['tool_name']==params['name']),None)
                             if tool is None:raise ValueError()
                             registry.validated_arguments(tool,params['arguments'])
-                            if contains_secret(params['arguments'],(config.ingress_token,config.upstream_token)):raise ValueError()
+                            if contains_secret(params['arguments'],secret_values):raise ValueError()
+                            if validate:validate(config,tool,params['arguments'])
                     except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
                         return failure(400)
-                    approved=await discover(config)
-                    if method=='tools/list':
-                        result={'tools':[{'name':t['tool_name'],'description':t['description'],'inputSchema':t['parameters'],'annotations':{'readOnlyHint':True}} for t in approved]}
-                    else:
-                        if tool not in approved:return failure(502)
-                        result=await remote_rpc(config,method,params)
-                    if contains_secret(result,(config.ingress_token,config.upstream_token)):return failure(502)
+                    result=await execute(config,method,params,tool)
+                    if contains_secret(result,secret_values):return failure(502)
                     data={'jsonrpc':'2.0','id':rid,'result':result}
                     if len(registry.canonical(data))>transport.MAX_RESPONSE:return failure(502)
                     return JSONResponse(data)
