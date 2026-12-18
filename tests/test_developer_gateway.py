@@ -35,7 +35,7 @@ def engine(tmp_path, monkeypatch):
         if request.url.path == '/api/tags':
             return httpx.Response(200, json={'models': [{'name': 'qwen4:latest'}]})
         if request.url.path == '/api/show':
-            return httpx.Response(200, json={'model_info': {'general.architecture': 'qwen4', 'qwen4.context_length': 262144}, 'parameters': 'num_ctx 65536'})
+            return httpx.Response(200, json={'model_info': {'general.architecture': 'qwen4', 'qwen4.context_length': state.get('model_limit',262144)}, 'parameters': 'num_ctx 65536'})
         if request.url.path == '/api/ps':
             return httpx.Response(200, json={'models': [{'name': 'qwen4:latest', 'context_length': state['observed'] or state['context']}]})
         body = json.loads(request.content)
@@ -202,3 +202,31 @@ def test_developer_task_automatic_output_uses_context_not_fixed_cap():
     req=TaskRequest(request_id='auto',content='Write a complete module',context=65536)
     assert req.output_tokens==32768
     assert TaskRequest(request_id='manual',content='Task',context=65536,output_tokens=60000).output_tokens==60000
+
+
+def test_omitted_context_clamps_to_verified_capacity_and_retry_reuses_resolved_job(engine,monkeypatch):
+    client,state=engine
+    monkeypatch.delenv('CREW_AUTO_CONTEXT_MAX',raising=False)
+    state['model_limit']=65536
+    request={'request_id':'runtime-default','content':'Implement a real feature'}
+    first=client.post('/api/dev/tasks',json=request)
+    assert first.status_code==202,first.text
+    assert first.json()['requested_context']==65536
+    assert first.json()['output_tokens']==32768
+    retry=client.post('/api/dev/tasks',json=request)
+    assert retry.json()['task_id']==first.json()['task_id']
+    assert client.post('/api/dev/tasks',json={**request,'request_id':'bad-explicit','context':125000}).status_code==422
+    assert client.post('/api/dev/tasks',json={**request,'request_id':'bad-output','output_tokens':70000}).status_code==422
+    state['release'].set()
+    result=wait_for(client,first.json()['task_id'],{'completed','failed'})
+    assert result['state']=='completed' and result['metrics']['observed_context']==65536
+    assert sum(r.url.path=='/api/chat' for r in state['requests'])==1
+
+
+def test_operator_cap_controls_developer_default(engine,monkeypatch):
+    client,_=engine
+    monkeypatch.setenv('CREW_AUTO_CONTEXT_MAX','32768')
+    cap=client.get('/api/dev/capabilities').json()
+    assert cap['default_context']==32768 and cap['default_output_tokens']==16384
+    req=TaskRequest(request_id='capped',content='Implement a feature')
+    assert req.context==32768 and req.output_tokens==16384

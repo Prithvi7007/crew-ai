@@ -92,3 +92,33 @@ def test_effective_frozen_allocation_preserves_original():
     assert original.output_tokens==1024
     assert original.context_mode=='strict'
     assert tool_routing.effective(original,{}) is original
+
+
+def test_context_shares_space_with_long_history(monkeypatch):
+    monkeypatch.setattr(budget,'MAX_CONTEXT',262144)
+    monkeypatch.delenv('CREW_AUTO_CONTEXT_MAX',raising=False)
+    short=budget.allocate(req(),PLAN,history_bytes=0,model_limit=262144)
+    long=budget.allocate(req(),PLAN,history_bytes=600000,model_limit=262144)
+    assert short['context']==long['context']==262144
+    assert short['output_tokens']==131072
+    assert 16384<=long['output_tokens']<short['output_tokens']
+    assert (long['context']-long['output_tokens'])*3>=600000
+    smaller=budget.allocate(req(),PLAN,history_bytes=0,model_limit=65536)
+    assert smaller['context']==65536 and smaller['output_tokens']==32768
+    monkeypatch.setenv('CREW_AUTO_CONTEXT_MAX','125000')
+    assert budget.allocate(req(),PLAN,history_bytes=0,model_limit=262144)['context']==125000
+
+
+def test_provider_specific_defaults_at_actual_module_startup():
+    import os,subprocess,sys
+    code="""import generation_budget as g
+from developer_gateway import TaskRequest
+from app import Chat
+req=TaskRequest(request_id='test',content='Review repository')
+assert g.MAX_CONTEXT==262144 and g.server_cap()==262144
+assert req.context==262144 and req.output_tokens==131072
+assert Chat(model='qwen4:latest',content='hello',context=262144).context==262144
+"""
+    env={**os.environ,'CREW_INFERENCE_PROVIDER':'betelgeuse'}
+    env.pop('CREW_AUTO_CONTEXT_MAX',None)
+    subprocess.run([sys.executable,'-c',code],env=env,check=True,timeout=30)

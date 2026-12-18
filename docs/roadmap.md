@@ -220,3 +220,19 @@ requested context when omitted; callers can request a larger explicit output
 allocation below the context size. Use persistent tasks rather than the legacy
 synchronous lab connector path, which may impose an external response limit.
 No live provider or production acceptance is implied by local tests.
+
+### v0.12 development: verified 256K Betelgeuse capacity
+
+With Betelgeuse selected, chat Auto and omitted persistent developer-job context
+default to the provider ceiling of 262,144 tokens, constrained by verified
+runtime context and the optional operator override. Ollama retains its prior
+125,000 ceiling. Large conversation histories reduce the automatic output
+reservation so more recent history can fit; the short-input allocation at
+262,144 is 131,072 output tokens. Estimates use UTF-8 bytes, not exact tokenizer
+counts. An explicitly requested context that exceeds runtime capacity is
+rejected; an omitted developer context adapts to the observed limit. Explicit
+output budgets are not silently lowered. The existing external Local LLM Lab
+connector schema may still limit its requests to 125,000 until refreshed
+separately. A production activation must verify the effective environment
+(in particular `CREW_AUTO_CONTEXT_MAX` and `CREW_PYTHON_CALLS`) and live
+256K request/observed-context metrics. No production modification is made here.
