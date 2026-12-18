@@ -70,7 +70,7 @@ See [Windows task recovery](deploy/windows/README.md) for the reviewed installer
 
 ## Local-model development
 
-The private Local LLM Lab plugin uses persistent developer jobs on Qwen4 at65,536 context by default, with requests supported up to125,000. It polls rather than holding a plugin call open during generation. [Development workflow](docs/qwen4-development.md) covers cancellation, model limits and measured allocation. [Conversation development evidence](docs/qwen4/conversation-management-evidence.md) records the real Qwen-authored feature, original proposals, repairs and independent checks. These developer jobs have separate output/context settings from browser chat.
+The authenticated developer API uses persistent Qwen4 jobs with provider-aware default context, up to 262,144 on Betelgeuse or 125,000 on Ollama; older Local LLM Lab connector versions may still restrict their request schema to 125,000. It polls rather than holding a plugin call open during generation. [Development workflow](docs/qwen4-development.md) covers cancellation, model limits and measured allocation. [Conversation development evidence](docs/qwen4/conversation-management-evidence.md) records the real Qwen-authored feature, original proposals, repairs and independent checks. These developer jobs have separate output/context settings from browser chat.
 
 ## Projects, background runs and plugins (v0.6)
 

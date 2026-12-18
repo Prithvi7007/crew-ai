@@ -26,6 +26,11 @@ def category(name):
     return {'search_web':'web', 'run_python':'python', 'github_read':'github'}.get(name, 'plugin')
 
 
+def progress_enabled(mode,legacy_limit):
+    return (mode=='auto' and legacy_limit==DEFAULT_SHARED
+            and 'CREW_PYTHON_CALLS' not in os.environ and os.getenv('CREW_EXECUTION_POLICY','progress')=='progress')
+
+
 def plan(req, schemas, expected, legacy_limit):
     # Explicit old deployment overrides remain honored for compatibility.
     # A legacy limit changed in tests is likewise a real limit, not a signal
@@ -38,19 +43,22 @@ def plan(req, schemas, expected, legacy_limit):
     caps = {'web':10,'python':8,'github':6 if review else 4,'plugin':3} if complex_task else dict.fromkeys(CATEGORIES,3)
     if legacy_limit != DEFAULT_SHARED:
         caps = {k:min(v,max(0,legacy_limit)) for k,v in caps.items()}
-    caps = {k:v if k in allowed else 0 for k,v in caps.items()}
+    progress = progress_enabled(getattr(req,'tool_mode','manual'),legacy_limit)
+    caps = {k:(None if progress else v) if k in allowed else 0 for k,v in caps.items()}
     # Initial authorized search in prepare consumes one web call too.
-    caps['web'] = max(caps['web'], int(bool(getattr(req,'web_search',False))))
+    if caps['web'] is not None: caps['web'] = max(caps['web'], int(bool(getattr(req,'web_search',False))))
     return {'tier':'complex' if complex_task else 'standard',
             'limits':caps,'used':dict.fromkeys(CATEGORIES,0),
             'repair_limit':4 if complex_task else 2,'repairs':0,
-            'model_limit':MAX_MODEL_ROUNDS if complex_task else 10,
+            'model_limit':None if progress else MAX_MODEL_ROUNDS if complex_task else 10,
+            'policy':'progress' if progress else 'bounded','failure_streak':dict.fromkeys(CATEGORIES,0),
             'stop_reason':None,'fingerprints':{},'blocked':[]}
 
 
 def available(budget, schema):
     key = category(schema['function']['name'])
-    return key not in budget['blocked'] and budget['used'][key] < budget['limits'][key]
+    limit=budget['limits'][key]
+    return key not in budget['blocked'] and (limit is None or budget['used'][key] < limit)
 
 
 def fingerprint(name, args, workspace):
@@ -62,13 +70,34 @@ def fingerprint(name, args, workspace):
 
 def charge(budget, name):
     key = category(name)
-    if key in budget['blocked'] or budget['used'][key] >= budget['limits'][key]:
+    limit=budget['limits'][key]
+    if key in budget['blocked'] or (limit is not None and budget['used'][key] >= limit):
         return False
     budget['used'][key] += 1
     return True
 
 
+def model_available(budget, generation):
+    limit=budget['model_limit']
+    return limit is None or generation<limit
+
+
+def success(budget,name,key):
+    if budget.get('policy')=='progress':
+        budget['failure_streak'][category(name)]=0
+        budget['fingerprints'][key]='verified'
+
+
 def repair(budget, name):
+    if budget.get('policy')=='progress':
+        key=category(name)
+        budget['repairs']+=1
+        streak=budget['failure_streak']
+        streak[key]+=1
+        if streak[key]>=budget['repair_limit']:
+            if key not in budget['blocked']:budget['blocked'].append(key)
+            budget['stop_reason']='Repeated failures without progress for '+key
+        return key not in budget['blocked']
     budget['repairs']=min(budget['repairs']+1,budget['repair_limit'])
     if budget['repairs']>=budget['repair_limit']:
         key=category(name)

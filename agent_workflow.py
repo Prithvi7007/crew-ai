@@ -163,7 +163,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             messages[-1]['content']+='\n\n[Execution requirement: use the authorized run_python tool to create '+', '.join(expected)+' in /work/output. A real verified download is required, not instructions.]'
             evidence['document_request']={'expected':expected}
         if budget['tier']=='complex' and schemas:
-            guidance={'role':'system','content':'Plan the task in stages: gather only authorized evidence, compute or create files, inspect tool results, repair actual failures, then answer. Avoid duplicate searches and repeated failed code. Do not invent forecast values or claim unverified files. Tools have independent bounded budgets: '+json.dumps(budget['limits'])+'. Prior successful Python outputs may be passed to later calls under the listed generated input paths; all containers remain isolated.'}
+            guidance={'role':'system','content':'Plan the task in stages: gather only authorized evidence, compute or create files, inspect tool results, repair actual failures, then answer. Avoid duplicate searches and repeated failed code. Do not invent forecast values or claim unverified files. Tool limits (null means no fixed call ceiling; stop when done or no progress): '+json.dumps(budget['limits'])+'. Prior successful Python outputs may be passed to later calls under the listed generated input paths; all containers remain isolated.'}
             if request_size([guidance]+messages,schemas)<=capacity:messages.insert(0,guidance)
             writer({'type':'workflow','step':'Planning bounded research and execution'})
         writer({'type':'context','allocation':allocation})
@@ -225,7 +225,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             report=repository_tasks.coverage(repo_task,state['messages'])
             if not report['sufficient']:
                 args=repository_tasks.next_read(repo_task,state['messages'],plan.get('github_repos',[]))
-                if args and state['generation']<budget['model_limit'] and any(s['function']['name']=='github_read' for s in active):
+                if args and execution_policy.model_available(budget,state['generation']) and any(s['function']['name']=='github_read' for s in active):
                     call=repository_tasks.planned_call(run_id,state['generation']+1,args)
                     messages=state['messages']+[{'role':'assistant','content':'','tool_calls':[call]}]
                     if request_size(messages,schemas)<=capacity:
@@ -244,7 +244,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 schema=repository_tasks.synthesis_schema(report)
                 validation={'valid':False,'errors':[],'cited_labels':[],'mode':'structured'}
                 totals=dict(state['totals']);draft='';done='stop'
-                if state['generation']>=budget['model_limit']:
+                if not execution_policy.model_available(budget,state['generation']):
                     validation.update(errors=[{'code':'model_budget_exhausted'}],retryable=False)
                 elif request_size(messages,[schema])>capacity:
                     validation.update(errors=[{'code':'synthesis_context_exhausted'}],retryable=False)
@@ -276,7 +276,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             # Evidence is sufficient: synthesize rather than burn another read.
             # Other independently authorized tools retain their existing budget.
             active=[s for s in active if s['function']['name']!='github_read']
-        if state['generation']>=budget['model_limit'] or (schemas and not active and not repo_task):
+        if not execution_policy.model_available(budget,state['generation']) or (schemas and not active and not repo_task):
             budget['stop_reason']=budget.get('stop_reason') or 'Configured tool-call budget reached'
             return {'pending':[],'execution_budget':budget,'tool_budget_exhausted':True}
         if request_size(state['messages'],active)>capacity:
@@ -301,7 +301,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             draft=final['text']
             passed=source_contract.valid(draft,grounded,evidence,strict=strict_receipts)
             report={'status':'verified' if passed else 'repairing','labels':list(grounded),'repairs':0}
-            if not passed and generation<budget['model_limit']:
+            if not passed and execution_policy.model_available(budget,generation):
                 prompt={'role':'user','content':'[Evidence controller: a tool completed and returned the following acknowledged source labels: '+', '.join(grounded)+'. Answer the original request using the actual current evidence. Cite at least one applicable source label, do not claim that the successful tool was unavailable, and disclose insufficient evidence. Do not call tools.]'}
                 repair_messages=state['messages']+[prompt]
                 if request_size(repair_messages,[])<=capacity:
@@ -400,6 +400,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 key=execution_policy.fingerprint(name,args,manifest)
                 if budget['fingerprints'].get(key)=='failed':
                     raise ValueError('Identical previously failed tool call; change the code or query before retrying')
+                if budget.get('policy')=='progress' and budget['fingerprints'].get(key)=='verified':
+                    raise ValueError('Identical acknowledged tool call; reuse the prior receipt or request new evidence')
                 # Python readiness can await; refresh the grant before claiming a
                 # durable operation. A denied call must not leave an ambiguous intent.
                 if permission_version==runtime_permissions.VERSION:
@@ -427,6 +429,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 if persistent:
                     with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
             runtime_adapters.validate_receipt(adapter,receipt)
+            progressed=False
             if receipt['kind']=='python':
                 result=receipt['result']
                 if expected:
@@ -434,7 +437,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     result=await artifact_contract.inspect_result(result,expected)
                 evidence['python'].append(result);writer({'type':'tool_result','result':result})
                 summary={**result,'artifacts':[{k:v for k,v in x.items() if k!='data'} for x in result['artifacts']]}
-                if not execution_policy.failed_python(result) and (name=='run_python' or advanced):verified.add(name)
+                succeeded=not execution_policy.failed_python(result)
+                progressed=succeeded and (not expected or not artifact_contract.missing(expected,evidence))
+                if succeeded and (name=='run_python' or advanced):verified.add(name)
                 if native_runtime:source_contract.record(evidence,name,(), 'failed' if execution_policy.failed_python(result) else 'verified')
                 if execution_policy.failed_python(result):
                     budget['fingerprints'][key]='failed'
@@ -457,6 +462,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 source={'kind':'github','label':label,'name':str(result.get('repository','GitHub')),'locator':str(args.get('operation','read')),'text':json.dumps(summary,ensure_ascii=False),'url':''}
                 evidence['sources'].append(source)
                 acknowledged=not result.get('error') and not summary.get('truncated') and not summary.get('error')
+                progressed=bool(acknowledged)
                 if acknowledged:verified.add(name)
                 if strict_receipts:source_contract.record_sources(evidence,name,[source],[label] if acknowledged else [])
                 elif native_runtime:source_contract.record(evidence,name,[label] if acknowledged else [],'verified' if acknowledged else 'failed')
@@ -471,6 +477,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             elif receipt['kind']=='mcp':
                 result=receipt['result']
                 acknowledged=not result.get('error')
+                progressed=bool(acknowledged)
                 if acknowledged:
                     label='M'+str(1+sum(s.get('kind')=='mcp' for s in evidence['sources']))
                     source={'kind':'mcp','label':label,'name':mcp_tool['name'],'locator':mcp_tool['tool_name'],'text':result['text'],'url':''}
@@ -491,6 +498,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 for i,source in enumerate(receipt['sources']):added.append({**source,'label':'W'+str(last+i+1)})
                 evidence['sources']+=added;evidence['warnings']+=receipt['warnings'];summary={'sources':added,'warnings':receipt['warnings']}
                 acknowledged=[s['label'] for s in added if source_contract.usable(s)] if strict_receipts else added
+                progressed=bool(acknowledged)
                 if acknowledged:verified.add(name)
                 if strict_receipts:source_contract.record_sources(evidence,name,added,acknowledged)
                 elif native_runtime:source_contract.record(evidence,name,[s['label'] for s in added if s.get('text')],'verified' if added else 'failed')
@@ -499,6 +507,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     budget['fingerprints'][key]='failed'
                     execution_policy.repair(budget,name)
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})
+            if progressed:execution_policy.success(budget,name,key)
             messages.append({'role':'tool','tool_name':name,'content':json.dumps(summary,ensure_ascii=False)})
             if compact_tools:
                 messages,change=tool_context.fit(messages,schemas,capacity,req.content)
@@ -518,7 +527,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     messages.append({'role':'tool','tool_name':skipped_name,'content':json.dumps({'executed':False,'error':'Context limit reached'})})
                 break
         no_tools=bool(schemas) and not any(execution_policy.available(budget,t) for t in schemas)
-        terminal=no_tools or budget['stop_reason']=='Available context exhausted after tool execution' or state['generation']>=budget['model_limit']
+        terminal=no_tools or budget['stop_reason']=='Available context exhausted after tool execution' or not execution_policy.model_available(budget,state['generation'])
         if terminal:budget['stop_reason']=budget.get('stop_reason') or 'Configured tool-call budget reached'
         if exhausted and not terminal:
             evidence['warnings'].append('A tool budget was reached; remaining authorized tools may still be used.')
@@ -561,7 +570,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     return {'answer':text,'evidence':evidence,'replan':False,'tool_budget_exhausted':False,
                             'done_reason':'stop','first':state['first'] or time.time()-state['started']}
                 if (stage=='synthesis' and not direct_retrieval and validation.get('retryable',True)
-                        and count<repository_tasks.MAX_SYNTHESIS_REPAIRS and state['generation']<budget['model_limit']):
+                        and count<repository_tasks.MAX_SYNTHESIS_REPAIRS and execution_policy.model_available(budget,state['generation'])):
                     report.update(replans=count+1,status='replanning');evidence['controller']=report
                     writer({'type':'workflow','step':'Correcting structured repository answer'})
                     # Reuse acknowledged messages; only bounded validation codes are
@@ -585,7 +594,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 writer({'type':'delta','content':text})
                 return {'answer':text,'evidence':evidence,'replan':False,'tool_budget_exhausted':False,
                         'done_reason':'stop','first':state['first'] or time.time()-state['started']}
-            if coverage['sufficient'] and not missing and count<agent_control.MAX_REPLANS and state['generation']<budget['model_limit']:
+            if coverage['sufficient'] and not missing and count<agent_control.MAX_REPLANS and execution_policy.model_available(budget,state['generation']):
                 correction={'role':'user','content':'[Evidence controller: revise the answer using only the actual source excerpts. Cite every required label: '+', '.join(coverage['labels'])+'. Do not invent other citations or deny verified access.]'}
                 if request_size(state['messages']+[correction],[])<=capacity:
                     report.update(replans=count+1,status='replanning')
@@ -610,7 +619,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         correction={'role':'user','content':agent_control.correction(missing)}
         available=[schema['function']['name'] for schema in schemas if execution_policy.available(budget,schema)]
         if (count<agent_control.MAX_REPLANS and not state.get('tool_budget_exhausted')
-                and state['generation']<budget['model_limit'] and all(name in available for name in missing)
+                and execution_policy.model_available(budget,state['generation']) and all(name in available for name in missing)
                 and request_size(messages+[correction],schemas)<=capacity):
             report.update(replans=count+1,status='replanning');evidence['controller']=report
             if advanced and 'task_plan' in evidence:
@@ -707,7 +716,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             writer({'type':'delta','content':answer})
             return {'answer':answer,'pending':[],'artifact_repairs':artifact_contract.MAX_REPAIRS,'first':time.time()-state['started']}
         budget=copy.deepcopy(state['execution_budget'])
-        if not absent or state.get('tool_budget_exhausted') or repairs+budget['repairs']>=budget['repair_limit'] or not any(execution_policy.available(budget,t) and t['function']['name']=='run_python' for t in schemas):
+        if not absent or state.get('tool_budget_exhausted') or repairs+(budget.get('failure_streak',{}).get('python',0) if budget.get('policy')=='progress' else budget['repairs'])>=budget['repair_limit'] or not any(execution_policy.available(budget,t) and t['function']['name']=='run_python' for t in schemas):
             return finish()
         # Complete outstanding tool-call protocol before another model call. If the
         # previous batch was interrupted by resource bounds, finish truthfully instead.
@@ -724,7 +733,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         if state.get('done_reason')!='length':return {'continue_generation':False}
         writer=get_stream_writer();messages=copy.deepcopy(state['messages']);count=state.get('continuations',0)
         prompt={'role':'user','content':'Continue exactly where your previous answer ended. Do not repeat prior text. Complete the remaining response.'}
-        if plan.get('generation',{}).get('mode')=='auto' and count<2 and not state.get('tool_budget_exhausted') and request_size(messages+[prompt],schemas)<=capacity:
+        if plan.get('generation',{}).get('mode')=='auto' and (plan.get('generation',{}).get('policy')=='adaptive-capacity-v2' or count<2) and not state.get('tool_budget_exhausted') and request_size(messages+[prompt],schemas)<=capacity:
             writer({'type':'workflow','step':'Continuing response after output limit'})
             return {'messages':messages+[prompt],'continuations':count+1,'continue_generation':True}
         notice='\n\n[Response reached the available output or context limit.]'

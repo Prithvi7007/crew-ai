@@ -100,7 +100,7 @@
       if(restore)selected=new Set(restore);
       byId('research-notice').textContent = `PDF, text, Markdown, CSV and code · ${Math.floor(capabilities.upload_bytes / 1048576)} MB per file. ` +
         (capabilities.search ? 'Web sends your message to search engines. ' : 'Web search is not connected. ') +
-        (capabilities.python ? `Python runs offline in a disposable container (${capabilities.runner?.seconds ?? 'server-defined'} seconds/run, ${capabilities.python_calls} calls/turn).` : 'Python runner is not ready.');
+        (capabilities.python ? `Python runs offline in a disposable container (${capabilities.runner?.seconds ?? 'server-defined'} seconds/run,  ${capabilities.auto_progress ? 'Auto: progress-based calls; Manual: bounded calls' : capabilities.python_calls+' default calls/turn'}).` : 'Python runner is not ready.');
       byId('tools-error').hidden=true;
       renderFiles(); feedback('');
     } catch (error) { if(own===refreshSeq){

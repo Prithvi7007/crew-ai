@@ -281,3 +281,32 @@ def test_explicit_prefetch_rejects_revoked_or_missing_frozen_grant(research_clie
             assert error.value.status_code==403
     client.portal.call(check)
     assert attempted==[]
+
+
+def test_auto_progress_continues_beyond_old_round_and_tool_budgets(research_client,monkeypatch):
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    monkeypatch.delenv('CREW_PYTHON_CALLS',raising=False)
+    monkeypatch.delenv('CREW_EXECUTION_POLICY',raising=False)
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['web']}}).status_code==200
+    calls=[]
+    async def find(endpoint,query):
+        calls.append(query)
+        return [{'kind':'web','name':'Fixture','url':'https://example.org','locator':'excerpt','text':'Result '+query}]
+    async def stream(ollama,req,messages,**kwargs):
+        if len(calls)<12 and kwargs.get('tools'):
+            yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':'search_web','arguments':{'query':'distinct query '+str(len(calls))}}}],'metrics':{},'done_reason':'stop'}
+            return
+        text='Completed research [W1].'
+        yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(research_chat,'search',find)
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    response=client.post('/api/chat',json={'model':'test','content':'Find relevant results','tool_mode':'auto','context':8192})
+    events=[json.loads(x) for x in response.text.splitlines()]
+    assert events[-1].get('type')=='done',events
+    assert len(calls)==12
+    result=client.get('/api/conversations/'+events[-1]['conversation_id']).json()['messages'][-1]
+    budget=result['evidence']['execution']
+    assert budget['model_limit'] is None and budget['limits']['web'] is None
+    assert budget['used']['web']==12

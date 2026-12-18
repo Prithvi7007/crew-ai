@@ -9,6 +9,7 @@ from fastapi.responses import Response
 import python_tools
 import github_tools
 import research_chat
+import execution_policy
 import research_store
 import workspace_store
 
@@ -27,7 +28,7 @@ def install(app, gateway):
                 'retrieval_bytes': research_store.MAX_RETRIEVAL,
                 'python_input_bytes': int(os.getenv('CREW_PYTHON_INPUT_BYTES', 32 * 1024 * 1024)),
                 'search': bool(research_chat.SEARCH_URL), 'python': runner.get('ready') is True,
-                'python_calls': research_chat.MAX_CALLS, 'runner': runner, 'github':github_ready}
+                'python_calls': research_chat.MAX_CALLS, 'auto_progress': execution_policy.progress_enabled('auto',research_chat.MAX_CALLS), 'runner': runner, 'github':github_ready}
 
     @app.get('/api/files', dependencies=dependencies)
     async def files(project_id: str | None = None):

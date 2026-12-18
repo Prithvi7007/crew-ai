@@ -197,3 +197,42 @@ application worker; rediscovery is required after restart or expiration. No
 legacy MCP handshake, SSE, redirects, server callbacks, remote URLs, write
 tools, or general-purpose execution is supported. No production change is
 authorized by this development work.
+
+### v0.12 development: progress-based Auto execution
+
+Auto mode no longer stops merely because it has made three tool calls or ten
+model rounds. Authorized categories have no fixed numerical call ceiling; the
+workflow continues while making progress and while the configured model context
+and execution resources permit it. Identical acknowledged or failed calls are
+not re-dispatched within a run. Consecutive failures block the failing category;
+successful calls reset its failure streak. Explicit operator overrides
+(`CREW_PYTHON_CALLS` or `CREW_EXECUTION_POLICY=bounded`) and Manual mode retain
+bounded legacy behavior. Existing persisted checkpoints keep their saved policy.
+Specialized recovery, provider timeouts, graph recursion safety, filesystem
+and connector limits remain in place.
+
+Automatic generation reserves output dynamically from verified context rather
+than imposing the former 16,384-token maximum: up to half of the context
+(e.g. 32,768 at 65,536 and 62,500 at 125,000), reduced when required inputs need
+more room. Continuations are governed by available context rather than the old
+two-continuation ceiling. Persistent Local LLM Lab tasks default to half the
+requested context when omitted; callers can request a larger explicit output
+allocation below the context size. Use persistent tasks rather than the legacy
+synchronous lab connector path, which may impose an external response limit.
+No live provider or production acceptance is implied by local tests.
+
+### v0.12 development: verified 256K Betelgeuse capacity
+
+With Betelgeuse selected, chat Auto and omitted persistent developer-job context
+default to the provider ceiling of 262,144 tokens, constrained by verified
+runtime context and the optional operator override. Ollama retains its prior
+125,000 ceiling. Large conversation histories reduce the automatic output
+reservation so more recent history can fit; the short-input allocation at
+262,144 is 131,072 output tokens. Estimates use UTF-8 bytes, not exact tokenizer
+counts. An explicitly requested context that exceeds runtime capacity is
+rejected; an omitted developer context adapts to the observed limit. Explicit
+output budgets are not silently lowered. The existing external Local LLM Lab
+connector schema may still limit its requests to 125,000 until refreshed
+separately. A production activation must verify the effective environment
+(in particular `CREW_AUTO_CONTEXT_MAX` and `CREW_PYTHON_CALLS`) and live
+256K request/observed-context metrics. No production modification is made here.

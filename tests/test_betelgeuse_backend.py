@@ -166,3 +166,17 @@ def test_gateway_planned_reads_roundtrip_through_real_transport(monkeypatch, ena
     messages[1]['tool_calls'][0].pop('id')
     with pytest.raises(ValueError,match='no provider ID'):
         bel.convert_messages(messages)
+
+
+def test_full_capacity_auto_allocation_reaches_real_adapter(monkeypatch,enabled):
+    import generation_budget
+    monkeypatch.setattr(generation_budget,'MAX_CONTEXT',262144)
+    monkeypatch.delenv('CREW_AUTO_CONTEXT_MAX',raising=False)
+    query=SimpleNamespace(content='hello',python=False,web_search=False,file_ids=[])
+    plan={'instructions':'','enabled':[],'plugins':[]}
+    allocation=generation_budget.allocate(query,plan,history_bytes=0,model_limit=262144)
+    request=SimpleNamespace(model='qwen4:latest',think=False,context=allocation['context'],output_tokens=allocation['output_tokens'])
+    requests=transport(monkeypatch,[chunk({'content':'ok'},'stop')],runtime=262144)
+    assert run(req=request)[-1]['text']=='ok'
+    assert request.context==262144
+    assert json.loads(requests[-1].content)['max_tokens']==131072
