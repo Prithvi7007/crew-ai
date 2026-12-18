@@ -81,3 +81,59 @@ is the current approval authority; this is not a multi-user approval system.
 - Live isolated acceptance, reconciliation for uncertain outcomes, and
   production roll-out approval. Keep existing read tools and credentials
   unchanged.
+
+## Scoped Development Bridge provider (next increment)
+
+The dedicated `mcp_bridge_write_adapter` process provides the first reviewed
+write implementation. Do not register it as a read connector or expose it
+externally. The companion `crew-dev-bridge` change must be merged and its exact
+source revision independently verified before staging.
+
+Configure a dedicated relay instance with the following operator-owned fields
+in `CREW_MCP_BRIDGE_WRITE_CONFIG_JSON`:
+
+- `grant_key`, `project_id`: one explicit CREW AI write grant and workspace.
+- `port`: unused loopback port, different from all read relays and 8777.
+- `token_env`: separate high-entropy `CREW_MCP_WRITE_*_TOKEN` variable.
+- `repository`: fixed Bridge repository selector.
+- `branch`: exact disposable `feature/*` branch, not main.
+- `path`: exact regular UTF-8 source file (or new file in an existing folder).
+- `reviewed_bridge_revision`: actual source-reviewed Bridge deployment commit.
+- `policy_epoch`: fresh 32-character lowercase hexadecimal policy epoch.
+
+Set the matching exact repository/branch/path scope in the private Bridge's
+`CREW_SCOPED_WRITE_TARGETS_JSON` operator allowlist. Leave both sides
+unconfigured until an isolated staging plan has been explicitly approved.
+The relay verifies the upstream protocol and schema from its fixed private
+loopback target, while the Bridge independently enforces the exact scope,
+branch, HEAD and old file hash under its workspace lock. The operator must
+ensure the upstream deployed revision matches the reviewed revision; the
+legacy MCP handshake does not attest the Git commit.
+
+Generate the nonsecret write catalog with
+`python -m mcp_bridge_write_adapter --catalog`. Use that exact output as
+`CREW_MCP_WRITE_CATALOG_JSON` in the CREW AI service environment. The
+`python -m mcp_bridge_write_adapter` process binds only to loopback and
+requires the dedicated bearer and exact policy digest. No public URL,
+arbitrary network target, credential forwarding or alternate tool selection
+is supported. The generated catalog is distinct from the read catalog.
+
+The only exposed mutation is `crew_write_file_scoped` with the exact
+`repository`, `branch`, `head`, `path`, `content` and
+`expected_sha256` arguments. Repository, branch and path are fixed by the
+operator. Before dispatch, the relay independently invokes the scoped
+verification operation to check the old hash. The provider repeats these
+checks under its shared lock before publication. After one mutation call,
+the relay makes a second, separate verification read and requires the
+observed hash, repository, path, branch and HEAD to match. It returns a
+sanitized receipt only on a match. Any ambiguous/failing response is treated
+conservatively as unknown, and the exact operation must not be retried
+without reconciling the actual target. The app stores the receipt digest and
+retains its conservative `acknowledged` status; a user-facing verified
+receipt display and reconciliation UI are still future work.
+
+No commits, pushes, branch creation, PR creation, release, production or
+general shell access is implemented by this relay. The existing 32 KiB
+serialized write-argument transport boundary applies; this is not a model
+token budget. Large source changes require a separate reviewed patch/upload
+design. Never split a single edit into unreviewed mutations.

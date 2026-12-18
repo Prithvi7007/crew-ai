@@ -287,9 +287,9 @@ def check_selection(enabled, previous=()):
         raise McpUnavailable('Discover and review the current version of this MCP tool before enabling it')
 
 
-def validated_arguments(tool,args):
+def validated_arguments(tool,args,*,max_bytes=8192):
     plugin_registry.validate_arguments(tool['parameters'],args)
-    if len(canonical(args))>8192:
+    if len(canonical(args))>max_bytes:
         raise ValueError('MCP arguments exceed resource policy')
 
 
