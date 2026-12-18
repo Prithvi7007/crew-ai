@@ -14,6 +14,7 @@ import research_chat
 import research_store
 import workspace_store
 import workspace_api
+import mcp_write
 import tool_routing
 import generation_budget
 import betelgeuse_backend
@@ -76,6 +77,7 @@ def db():
     plugin_registry.schema(c)
     memory_store.schema(c)
     agent_ledger.schema(c)
+    mcp_write.schema(c)
     memory_queue.schema(c)
     c.create_function('contains_ci', 2,
         lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,
@@ -480,6 +482,7 @@ import research_api
 research_api.install(app, globals())
 
 workspace_api.install(app, globals())
+mcp_write.install(app, globals())
 github_connection.install(app, globals())
 import analysis_runs
 analysis_runs.install(app, globals())
