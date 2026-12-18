@@ -1,0 +1,355 @@
+"""Explicit, one-shot writes. Never registered as model-callable tools.
+
+Only operator-reviewed, project-bound write relays are eligible. A provider
+acknowledgement is not independent verification of an external mutation.
+"""
+from contextlib import closing
+from dataclasses import dataclass, field
+import asyncio
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+
+from fastapi import Depends, HTTPException, Request
+
+import mcp_connections
+import mcp_registry
+import mcp_transport
+import plugin_registry
+import workspace_store
+
+CATALOG_ENV = 'CREW_MCP_WRITE_CATALOG_JSON'
+TTL = 600
+MAX_ARGS = 32768
+KEY = re.compile(r'[a-z][a-z0-9_-]{0,63}')
+HEX = re.compile(r'[0-9a-f]{64}')
+TOKEN_ENV = re.compile(r'CREW_MCP_WRITE_[A-Z0-9_]{1,64}_TOKEN')
+
+
+class Denied(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Grant:
+    key: str
+    project_id: str
+    endpoint: str
+    relay_policy: str
+    tool_name: str
+    description: str
+    parameters: dict
+    fixed_arguments: dict
+    revision: str
+    token: str = field(repr=False)
+
+
+def grants():
+    """No user, model, or remote endpoint can contribute write policies."""
+    raw = os.getenv(CATALOG_ENV, '')
+    if not raw:
+        return {}
+    try:
+        if len(raw.encode()) > 65536:
+            raise ValueError()
+        catalog = mcp_transport.strict_json(raw)
+        if not isinstance(catalog, dict) or set(catalog) != {'grants'} or not isinstance(catalog['grants'], list) or len(catalog['grants']) > 32:
+            raise ValueError()
+        # A write relay must not share a configured read relay address or token reference.
+        read = [s for group in mcp_registry.catalogs() for s in group.values()]
+        out, seen = {}, set()
+        for g in catalog['grants']:
+            if not isinstance(g, dict) or set(g) != {
+                'key', 'project_id', 'endpoint', 'token_env', 'relay_policy',
+                'tool_name', 'description', 'input_schema', 'fixed_arguments',
+            }:
+                raise ValueError()
+            key, project, endpoint, token_ref, policy, tool, desc, schema, fixed = (
+                g[k] for k in ('key', 'project_id', 'endpoint', 'token_env', 'relay_policy',
+                               'tool_name', 'description', 'input_schema', 'fixed_arguments'))
+            if not isinstance(key, str) or not KEY.fullmatch(key) or key in seen:
+                raise ValueError()
+            seen.add(key)
+            if not isinstance(project, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', project):
+                raise ValueError()
+            match = mcp_registry.ENDPOINT.fullmatch(endpoint) if isinstance(endpoint, str) else None
+            if not match or not 1024 <= int(match.group(1)) <= 65535:
+                raise ValueError()
+            if not isinstance(token_ref, str) or not TOKEN_ENV.fullmatch(token_ref):
+                raise ValueError()
+            if any(s.endpoint == endpoint or s.token_env == token_ref for s in read):
+                raise ValueError()
+            if not isinstance(policy, str) or not HEX.fullmatch(policy):
+                raise ValueError()
+            if not isinstance(tool, str) or not mcp_registry.TOOL_NAME.fullmatch(tool):
+                raise ValueError()
+            if not isinstance(desc, str) or not desc.strip() or len(desc) > 512:
+                raise ValueError()
+            if not isinstance(schema, dict) or schema.get('additionalProperties') is not False or len(mcp_registry.canonical(schema)) > 8192:
+                raise ValueError()
+            plugin_registry.validate_schema(schema)
+            if not isinstance(fixed, dict) or not fixed:
+                raise ValueError()
+            # Every configured scope anchor must be a required argument.
+            if not set(fixed) <= set(schema.get('required', [])):
+                raise ValueError()
+            partial = {**schema, 'required': list(fixed)}
+            plugin_registry.validate_arguments(partial, fixed)
+            token = os.getenv(token_ref, '')
+            # Missing or rotated credentials cannot authorize any old proposal.
+            if not mcp_connections.valid_token(token) or len(token) < 32:
+                continue
+            if token in desc or any(isinstance(v, str) and token in v for v in fixed.values()) or any(token == os.getenv(s.token_env, '') for s in read):
+                raise ValueError()
+            # Store only the grant revision, not the credential or its standalone hash.
+            revision = hashlib.sha256(mcp_registry.canonical(g) + b'\x00' + token.encode()).hexdigest()
+            out[key] = Grant(key, project, endpoint, policy, tool, desc, schema, fixed, revision, token)
+        return out
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        raise Denied('Write catalog unavailable') from None
+
+
+def authorized(project, key):
+    grant = grants().get(key)
+    if not grant or grant.project_id != project:
+        raise Denied('Write grant is not available in this project')
+    return grant
+
+
+def validate(grant, args):
+    try:
+        plugin_registry.validate_arguments(grant.parameters, args)
+        payload = mcp_registry.canonical(args)
+        if len(payload) > MAX_ARGS or any(isinstance(v, str) and grant.token in v for v in args.values()):
+            raise ValueError()
+        if any(mcp_registry.canonical(args[k]) != mcp_registry.canonical(v)
+               for k, v in grant.fixed_arguments.items()):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raise Denied('Write arguments do not match the reviewed schema and project scope') from None
+
+
+async def rpc(grant, method, params):
+    return await mcp_transport.rpc(grant.endpoint, grant.token, method, params, relay_policy=grant.relay_policy)
+
+
+async def discover(grant):
+    """Fresh authenticated discovery. No calls on mismatched or ambiguous contracts."""
+    cursor, seen = None, {}
+    try:
+        for _ in range(4):
+            page = await rpc(grant, 'tools/list', {} if cursor is None else {'cursor': cursor})
+            tools = page.get('tools')
+            if not isinstance(tools, list) or len(tools) + len(seen) > 128:
+                raise ValueError()
+            for tool in tools:
+                if not isinstance(tool, dict) or not isinstance(tool.get('name'), str) or tool['name'] in seen:
+                    raise ValueError()
+                seen[tool['name']] = tool
+            cursor = page.get('nextCursor')
+            if cursor is None:
+                break
+            if not isinstance(cursor, str) or not cursor or len(cursor) > 512:
+                raise ValueError()
+        else:
+            raise ValueError()
+        target = seen[grant.tool_name]
+        if target.get('annotations', {}).get('readOnlyHint') is not False:
+            raise ValueError()
+        if mcp_registry.canonical(target.get('inputSchema')) != mcp_registry.canonical(grant.parameters):
+            raise ValueError()
+        if authorized(grant.project_id, grant.key) != grant:
+            raise ValueError()
+    except (mcp_transport.McpTransportError, ValueError, TypeError, KeyError, AttributeError,
+            OverflowError, RecursionError):
+        raise Denied('Write relay discovery failed or reviewed policy changed') from None
+
+
+def schema(c):
+    # Retain receipts even if the project is removed. New calls always require a live project.
+    c.execute("""CREATE TABLE IF NOT EXISTS mcp_write_proposals (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, grant_key TEXT NOT NULL,
+        revision TEXT NOT NULL, tool_name TEXT NOT NULL, description TEXT NOT NULL,
+        arguments TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+        created REAL NOT NULL, expires REAL NOT NULL, updated REAL NOT NULL,
+        result_digest TEXT)""")
+
+
+def record_digest(row):
+    return mcp_registry.digest({
+        'version': 1, 'id': row['id'], 'project_id': row['project_id'],
+        'grant_key': row['grant_key'], 'revision': row['revision'],
+        'tool_name': row['tool_name'], 'arguments': json.loads(row['arguments']),
+        'expires': row['expires'],
+    })
+
+
+def get(c, project, identifier):
+    row = c.execute('SELECT * FROM mcp_write_proposals WHERE project_id=? AND id=?',
+                    (project, identifier)).fetchone()
+    if row is None:
+        raise HTTPException(404, 'Write proposal not found')
+    return row
+
+
+def view(row):
+    state = row['state']
+    if state == 'pending' and row['expires'] <= time.time():
+        state = 'expired'
+    # A process interruption after claiming is never eligible for retry.
+    if state == 'dispatching':
+        state = 'dispatching_or_unknown'
+    return {'id': row['id'], 'project_id': row['project_id'], 'grant_key': row['grant_key'],
+            'tool_name': row['tool_name'], 'description': row['description'],
+            'arguments': json.loads(row['arguments']), 'digest': row['digest'],
+            'state': state, 'created': row['created'], 'expires': row['expires'],
+            'updated': row['updated'], 'result_digest': row['result_digest']}
+
+
+def prepared(c, project, identifier, digest):
+    row = get(c, project, identifier)
+    if row['state'] != 'pending' or row['expires'] <= time.time():
+        raise HTTPException(409, 'Proposal is expired, used or unavailable; never retry an unresolved write')
+    if not secrets.compare_digest(row['digest'], digest) or not secrets.compare_digest(row['digest'], record_digest(row)):
+        raise HTTPException(409, 'Exact operation digest does not match')
+    grant = authorized(project, row['grant_key'])
+    if grant.revision != row['revision'] or grant.tool_name != row['tool_name']:
+        raise Denied('Write grant changed; review a new proposal')
+    args = json.loads(row['arguments'])
+    validate(grant, args)
+    return grant, args
+
+
+async def read_body(request, keys):
+    try:
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > 65536:
+                raise ValueError()
+            data.extend(chunk)
+        obj = mcp_transport.strict_json(data)
+        if not isinstance(obj, dict) or set(obj) != keys:
+            raise ValueError()
+        return obj
+    except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+        raise HTTPException(422, 'Invalid write approval request') from None
+
+
+def install(app, gateway):
+    protected = [Depends(gateway['auth'])]
+
+    def same_origin(request):
+        origin = gateway['ORIGIN'] or str(request.base_url).rstrip('/')
+        if not origin or request.headers.get('origin') != origin:
+            raise HTTPException(403, 'Write proposals and approvals require same-origin access')
+
+    def project(c, pid):
+        if not pid:
+            raise HTTPException(422, 'An explicit project is required')
+        return workspace_store.project(c, pid)['id']
+
+    @app.get('/api/mcp/write/grants', dependencies=protected)
+    async def list_grants(project_id: str):
+        with closing(gateway['db']()) as c:
+            pid = project(c, project_id)
+        try:
+            return [{'key': g.key, 'tool_name': g.tool_name, 'description': g.description,
+                     'parameters': g.parameters, 'fixed_arguments': g.fixed_arguments}
+                    for g in grants().values() if g.project_id == pid]
+        except Denied as exc:
+            raise HTTPException(503, str(exc)) from None
+
+    @app.post('/api/mcp/write/proposals', dependencies=protected)
+    async def propose(request: Request, project_id: str):
+        same_origin(request)
+        body = await read_body(request, {'grant_key', 'arguments'})
+        if not isinstance(body['grant_key'], str):
+            raise HTTPException(422, 'Invalid grant key')
+        with closing(gateway['db']()) as c:
+            pid = project(c, project_id)
+        try:
+            grant = authorized(pid, body['grant_key'])
+            validate(grant, body['arguments'])
+            await discover(grant)
+            now = time.time()
+            row = {'id': secrets.token_hex(24), 'project_id': pid, 'grant_key': grant.key,
+                   'revision': grant.revision, 'tool_name': grant.tool_name, 'description': grant.description,
+                   'arguments': mcp_registry.canonical(body['arguments']).decode(), 'state': 'pending',
+                   'created': now, 'expires': now + TTL, 'updated': now, 'result_digest': None}
+            row['digest'] = record_digest(row)
+            with closing(gateway['db']()) as c, c:
+                c.execute('BEGIN IMMEDIATE')
+                project(c, pid)
+                if c.execute("""SELECT 1 FROM mcp_write_proposals WHERE project_id=? AND grant_key=?
+                    AND arguments=? AND (state IN ('unknown','dispatching') OR (state='pending' AND expires>?))""",
+                    (pid, grant.key, row['arguments'], now)).fetchone():
+                    raise HTTPException(409, 'Matching write is pending or unresolved; reconcile before proceeding')
+                if authorized(pid, grant.key) != grant:
+                    raise Denied('Write grant changed')
+                c.execute("""INSERT INTO mcp_write_proposals
+                    (id,project_id,grant_key,revision,tool_name,description,arguments,digest,state,created,expires,updated,result_digest)
+                    VALUES (:id,:project_id,:grant_key,:revision,:tool_name,:description,:arguments,:digest,:state,:created,:expires,:updated,:result_digest)""", row)
+                return view(row)
+        except Denied as exc:
+            raise HTTPException(403, str(exc)) from None
+
+    @app.get('/api/mcp/write/proposals/{identifier}', dependencies=protected)
+    async def receipt(identifier: str, project_id: str):
+        with closing(gateway['db']()) as c:
+            return view(get(c, project(c, project_id), identifier))
+
+    @app.post('/api/mcp/write/proposals/{identifier}/approve', dependencies=protected)
+    async def approve(identifier: str, request: Request, project_id: str):
+        same_origin(request)
+        body = await read_body(request, {'digest'})
+        digest = body['digest']
+        if not isinstance(digest, str) or not HEX.fullmatch(digest):
+            raise HTTPException(422, 'Exact SHA-256 digest required')
+        try:
+            with closing(gateway['db']()) as c:
+                pid = project(c, project_id)
+                grant, args = prepared(c, pid, identifier, digest)
+            await discover(grant)
+            with closing(gateway['db']()) as c, c:
+                # Atomic claim across process/worker boundaries, before any mutation.
+                c.execute('BEGIN IMMEDIATE')
+                project(c, pid)
+                latest, checked = prepared(c, pid, identifier, digest)
+                if latest != grant or checked != args:
+                    raise Denied('Write policy or proposal changed')
+                changed = c.execute("""UPDATE mcp_write_proposals SET state='dispatching',updated=?
+                    WHERE id=? AND project_id=? AND state='pending' AND digest=? AND expires>?""",
+                    (time.time(), identifier, pid, digest, time.time())).rowcount
+                if changed != 1:
+                    raise HTTPException(409, 'Proposal is already claimed or expired')
+        except Denied as exc:
+            raise HTTPException(403, str(exc)) from None
+
+        state, result_digest = 'unknown', None
+        try:
+            result = await rpc(grant, 'tools/call', {'name': grant.tool_name, 'arguments': args})
+            # Even a provider-declared error might follow a mutation. Never assume
+            # it did not happen; never retry. Only explicit valid acknowledgements count.
+            content = result.get('content')
+            if result.get('isError') is False and isinstance(content, list) and content and all(
+                isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str)
+                and p['text'].strip() for p in content
+            ):
+                result_digest = mcp_registry.digest(result)
+                state = 'acknowledged'
+        except (mcp_transport.McpTransportError, ValueError, TypeError, AttributeError, KeyError,
+                OverflowError, RecursionError):
+            pass
+        except asyncio.CancelledError:
+            raise
+        finally:
+            # No external response text (or potential echoed secret) enters receipts.
+            with closing(gateway['db']()) as c, c:
+                c.execute("""UPDATE mcp_write_proposals SET state=?,result_digest=?,updated=?
+                    WHERE id=? AND project_id=? AND state='dispatching'""",
+                    (state, result_digest, time.time(), identifier, pid))
+        with closing(gateway['db']()) as c:
+            return view(get(c, pid, identifier))
