@@ -8,10 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence, Mapping
 
+import runtime_adapter_policy
+
 VERSION = 1
 
-_SUPPORTED_ADAPTERS = frozenset({"isolated_python", "github_read", "search"})
-_BUILTIN_ADAPTERS = {"python": "isolated_python", "github": "github_read", "web": "search"}
+_BUILTIN_ADAPTERS = runtime_adapter_policy.BUILTIN_ADAPTERS
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,8 @@ def decide(
         return _deny("empty_grant")
 
     # --- 2. Adapter must be supported -------------------------------------
-    if decl_adapter not in _SUPPORTED_ADAPTERS:
+    policy = runtime_adapter_policy.policy(decl_adapter)
+    if policy is None:
         return _deny("unsupported_adapter")
 
     # A malformed grant/container must not accidentally authorize substrings.
@@ -101,9 +103,9 @@ def decide(
     if decl_grant in _BUILTIN_ADAPTERS:
         if decl_adapter != _BUILTIN_ADAPTERS[decl_grant]:
             return _deny("adapter_grant_mismatch")
-    elif decl_adapter != "isolated_python":
+    elif not policy.custom_plugins:
         return _deny("adapter_grant_mismatch")
-    if decl_adapter == "github_read" and decl_scope != "github_repos":
+    if decl_scope != policy.frozen_scope:
         return _deny("malformed_declaration")
     if decl_scope:
         if not _strings(frozen_scope):

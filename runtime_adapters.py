@@ -1,0 +1,115 @@
+"""Narrow extraction of current adapter dispatch bodies into isolated runtime adapters."""
+
+from contextlib import closing
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Awaitable, Callable, Mapping
+
+import agent_ledger
+import github_tools
+import httpx
+import python_tools
+import research_chat
+import workspace_store
+
+import runtime_adapter_policy
+from web_research import SearchUnavailable
+
+@dataclass(frozen=True)
+class DispatchRequest:
+    args: dict
+    project_id: str | None
+    frozen_repos: tuple
+    code: str | None = None
+    inputs: tuple = ()
+    provenance: dict | None = None
+
+
+async def _handle_search(request: DispatchRequest, *, writer, db) -> dict:
+    writer({'type': 'workflow', 'step': 'Searching the web'})
+    try:
+        results = await research_chat.search(
+            research_chat.SEARCH_URL, request.args['query']
+        )
+        return {'kind': 'search', 'sources': results, 'warnings': []}
+    except SearchUnavailable as error:
+        return {'kind': 'search', 'sources': [], 'warnings': [str(error)]}
+
+
+async def _handle_github_read(request: DispatchRequest, *, writer, db) -> dict:
+    writer({'type': 'workflow', 'step': 'Reading authorized GitHub repository'})
+    with closing(db()) as c:
+        project = workspace_store.project(c, request.project_id)
+    if 'github' not in project['settings']['plugins']:
+        result = {'error': 'GitHub permission was revoked for this project.'}
+    else:
+        result = await github_tools.execute(
+            request.args, project['id'], list(request.frozen_repos)
+        )
+    return {'kind': 'github', 'result': result}
+
+
+async def _handle_isolated_python(request: DispatchRequest, *, writer, db) -> dict:
+    code = request.code
+    provenance = request.provenance
+    writer({'type': 'workflow', 'step': 'Executing Python in the offline sandbox'})
+    writer({'type': 'tool_start', 'code': code, 'plugin': provenance})
+    try:
+        result = await python_tools.run(code, list(request.inputs))
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        # A lost response is ambiguous. Never replay it; durable runs retain
+        # the unresolved intent.
+        raise agent_ledger.UnknownToolOutcome(
+            'Python dispatch result was not acknowledged. '
+            'It will not be retried automatically; inspect before retrying.'
+        ) from None
+    if not isinstance(result,dict):
+        raise agent_ledger.UnknownToolOutcome('Python dispatch returned a malformed receipt. Inspect before retrying.')
+    if provenance:
+        result['plugin'] = provenance
+    return {'kind': 'python', 'result': result}
+
+
+_REGISTRY: Mapping[str, Callable[..., Awaitable[dict]]] = MappingProxyType({
+    'search': _handle_search,
+    'github_read': _handle_github_read,
+    'isolated_python': _handle_isolated_python,
+})
+
+
+def supported_adapter_names() -> frozenset[str]:
+    """Return the immutable set of supported adapter names."""
+    return frozenset(_REGISTRY)
+
+
+async def dispatch(adapter: str, request: DispatchRequest, *, writer, db) -> dict:
+    """Dispatch a single tool call to the named adapter handler.
+
+    The caller is responsible for permission checks and ledger claim/complete
+    before and after this call.  Unknown adapters raise ``ValueError`` before
+    any I/O.  No default or fallback path exists.
+    """
+    policy = runtime_adapter_policy.policy(adapter)
+    if policy is None or adapter not in _REGISTRY:
+        raise ValueError("No registered execution adapter for this tool")
+    receipt = await _REGISTRY[adapter](request, writer=writer, db=db)
+    validate_receipt(adapter, receipt)
+    return receipt
+
+
+def validate_receipt(adapter: str, receipt: dict) -> None:
+    """Do not reinterpret a corrupt or mismatched persisted receipt."""
+    policy = runtime_adapter_policy.policy(adapter)
+    valid = policy is not None and isinstance(receipt,dict) and receipt.get('kind') == policy.receipt_kind
+    if valid and policy.receipt_kind == 'search':
+        valid = isinstance(receipt.get('sources'),list) and isinstance(receipt.get('warnings'),list)
+    elif valid:
+        valid = isinstance(receipt.get('result'),dict)
+        if valid and policy.receipt_kind == 'python':
+            valid = isinstance(receipt['result'].get('artifacts'),list)
+    if not valid:
+        raise agent_ledger.UnknownToolOutcome('Tool receipt does not match its registered adapter. Inspect before retrying.')
+
+
+if supported_adapter_names() != runtime_adapter_policy.supported_adapter_names():
+    raise RuntimeError("Adapter implementations do not match server policy")

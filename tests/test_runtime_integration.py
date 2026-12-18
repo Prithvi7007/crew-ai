@@ -202,3 +202,82 @@ def test_v1_permission_contract_rechecks_live_project_grant(research_client,monk
     assert attempted==[]
     msg=client.get('/api/conversations/'+events[-1]['conversation_id']).json()['messages'][-1]
     assert any('grant_revoked' in w for w in msg['evidence']['warnings'])
+
+
+def test_python_grant_revoked_during_readiness_never_dispatches(research_client,monkeypatch):
+    from contextlib import closing
+    import python_tools
+    import workspace_store
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['python']}}).status_code==200
+    calls=[]
+    async def ready():
+        # The first authorization check has succeeded. Revocation occurs
+        # while the asynchronous readiness check yields to the scheduler.
+        await asyncio.sleep(0)
+        with closing(a.db()) as c,c:
+            settings=workspace_store.project(c,'personal')['settings']
+            settings['plugins']=[]
+            c.execute('UPDATE projects SET settings=? WHERE id=?',(json.dumps(settings),'personal'))
+        calls.append('ready')
+        return True
+    async def run(*args):
+        calls.append('run')
+        raise AssertionError('Revoked Python must not execute')
+    async def stream(ollama,req,messages,**kwargs):
+        if not any(m.get('tool_name')=='run_python' for m in messages):
+            assert not req.python
+            assert 'run_python' in [s['function']['name'] for s in kwargs['tools']]
+            yield {'type':'model_result','text':'','tool_calls':[{'function':{
+                'name':'run_python','arguments':{'code':'print(7)'}}}],'metrics':{},'done_reason':'stop'}
+            return
+        text='I could not execute that calculation.'
+        yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(python_tools,'ready',ready)
+    monkeypatch.setattr(python_tools,'run',run)
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    response=client.post('/api/chat',json={'model':'test','content':'Tell me something interesting.',
+                                          'tool_mode':'auto','context':8192})
+    events=[json.loads(x) for x in response.text.splitlines()]
+    assert events[-1]['type']=='done',events
+    assert calls==['ready']
+    msg=client.get('/api/conversations/'+events[-1]['conversation_id']).json()['messages'][-1]
+    assert any('grant_revoked' in warning for warning in msg['evidence']['warnings'])
+    assert not msg['evidence']['python']
+
+
+def test_explicit_prefetch_rejects_revoked_or_missing_frozen_grant(research_client,monkeypatch):
+    from contextlib import closing
+    from fastapi import HTTPException
+    import pytest
+    import workspace_store
+    client,_=research_client
+    attempted=[]
+    async def search(*args):
+        attempted.append(args)
+        raise AssertionError('Unauthorized explicit prefetch must not dispatch')
+    monkeypatch.setattr(research_chat,'search',search)
+    async def check():
+        for revoke in (False,True):
+            with closing(a.db()) as c,c:
+                settings=workspace_store.project(c,'personal')['settings']
+                settings['plugins']=['web']
+                c.execute('UPDATE projects SET settings=? WHERE id=?',(json.dumps(settings),'personal'))
+            req=a.Chat(model='test',content='Search the web for Orlando weather',web_search=True,context=8192)
+            plan=await a.validate_chat(req)
+            assert 'web' in plan['enabled'] and plan['permission_contract']==1
+            req._plan=plan
+            if revoke:
+                with closing(a.db()) as c,c:
+                    settings=workspace_store.project(c,'personal')['settings']
+                    settings['plugins']=[]
+                    c.execute('UPDATE projects SET settings=? WHERE id=?',(json.dumps(settings),'personal'))
+            else:
+                plan['enabled']=[]
+            with closing(a.db()) as c,pytest.raises(HTTPException) as error:
+                await research_chat.prepare(req,c,[])
+            assert error.value.status_code==403
+    client.portal.call(check)
+    assert attempted==[]
