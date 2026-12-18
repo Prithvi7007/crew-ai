@@ -17,6 +17,7 @@ import tool_context
 import memory_queue
 import github_connection
 import tool_routing
+import runtime_catalog
 import repository_tasks
 import conversation_context
 import workspace_store as store
@@ -114,9 +115,9 @@ def freeze(c, req):
         routing['reasons'].append('Contextual repository evidence contract: '+task['kind'])
         if prior:
             routing['github_followup']=True
-    candidates=tool_routing.semantic_candidates(req,enabled,routing)
+    candidates=tool_routing.semantic_candidates(req,enabled,routing,custom)
     req = tool_routing.effective(req, {'routing':routing})
-    if routing['auto_python'] or routing['mode']=='off':custom=[]
+    if routing['mode']=='off':custom=[]
     if req.web_search and 'web' not in enabled:
         raise HTTPException(403,'Web search is disabled in this project')
     if req.file_ids and 'files' not in enabled:
@@ -160,7 +161,7 @@ def freeze(c, req):
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
     working=conversation_context.snapshot(c,req.conversation_id,enabled,github_repos) if routing.get('selection_policy')=='native-context-v2' else None
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'agent_controller':agent_control.VERSION,'github_recovery':agent_control.GITHUB_RECOVERY_VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
+            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'tool_runtime':runtime_catalog.VERSION,'agent_controller':agent_control.VERSION,'github_recovery':agent_control.GITHUB_RECOVERY_VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
 
 
 def install(app,gateway):

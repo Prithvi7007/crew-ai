@@ -6,6 +6,7 @@ conversation and current request; historical receipts never confer permissions.
 """
 import re
 from artifact_contract import formats
+import runtime_catalog
 
 ARTIFACT = re.compile(r'\b(?:pdf|docx|xlsx|pptx|png|spreadsheet|excel|powerpoint|word document|chart|plot|downloadable file)\b', re.I)
 ACTION = re.compile(r'\b(?:create|generate|make|build|export|convert|save|produce|give|send|download|render|write|prepare)\b', re.I)
@@ -90,17 +91,16 @@ def route(req, enabled, previous_user='', prior_github=False):
 # Auto mode offers authorized native functions even when the current message is
 # a pronoun, a short follow-up, or has no recognized topic keywords. Explicit
 # negative consent, Manual/Chat only, project grants and resource checks still apply.
-# Web and custom plugins retain their explicit authorization boundaries.
-def semantic_candidates(req, enabled, routing):
-    if routing.get('mode') != 'auto':
-        return []
+# Enabled web and installed custom plugins can also be offered without dispatch.
+def semantic_candidates(req, enabled, routing, plugins=()):
+    # Negative consent stays a separate authorization decision, never topic routing.
     text = req.content
-    candidates = []
-    if ('python' in enabled and not routing.get('python') and not NO_PYTHON.search(text)):
-        candidates.append('run_python')
-    if ('github' in enabled and not routing.get('github') and not NO_GITHUB.search(text)):
-        candidates.append('github_read')
-    return candidates
+    blocked = {grant for grant, pattern in (
+        ('python', NO_PYTHON), ('github', NO_GITHUB), ('web', NO_WEB))
+        if pattern.search(text)}
+    if NO_PYTHON.search(text):
+        blocked.update(p['key'] for p in plugins)
+    return runtime_catalog.optional(enabled, routing, blocked, plugins)
 
 
 def effective(req, plan):
