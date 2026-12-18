@@ -236,3 +236,21 @@ connector schema may still limit its requests to 125,000 until refreshed
 separately. A production activation must verify the effective environment
 (in particular `CREW_AUTO_CONTEXT_MAX` and `CREW_PYTHON_CALLS`) and live
 256K request/observed-context metrics. No production modification is made here.
+
+## v0.12.0 first agentic execution release candidate
+
+Release scope: permission-bound dynamic connector catalog, versioned adapter
+registry, authenticated operator-pinned read-only MCP, progress-based Auto
+execution, and provider-verified 256K Betelgeuse context. This is not yet the
+full generalized execution engine: GitHub writes, arbitrary third-party MCP
+registration, remote MCP transports and write approvals remain out of scope.
+
+Acceptance gates before production: merged-main CI and source checksum;
+isolated copied/fresh SQLite and independent checkpoint database; synthetic
+read-only MCP discovery and actual model selection/receipt, revocation and
+schema-change checks; Auto execution beyond former call ceilings; live
+Betelgeuse completion at an allocated 262,144 context with observed usage
+reported (progressively larger inputs, not merely requesting a large window);
+existing GitHub, Python and web behavior; production service/DB integrity and
+rollback readiness. Do not enable real MCP connectors or change the running
+provider/environment without separate reviewed approval.
