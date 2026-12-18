@@ -23,12 +23,13 @@ def main():
     version = git('show', f'{revision}:VERSION').decode().strip()
     files = git('ls-tree', '-r', '--name-only', '-z', revision).decode().split('\0')
     manifest = {'app': 'CREW AI', 'version': version, 'revision': revision, 'files': {}}
+    for name in filter(None, files):
+        if name == '.env' or name.startswith(('.venv/', 'data/', 'output/')) or 'mcp-connections' in Path(name).parts or name.endswith(('.db', '.sqlite', '.sqlite3')):
+            raise SystemExit('Private runtime file tracked in Git: ' + name)
     args.output.mkdir(parents=True, exist_ok=True)
     dest = args.output / f'crew-ai-{version}-{revision[:12]}.zip'
     with ZipFile(dest, 'w', compression=ZIP_DEFLATED) as z:
         for name in sorted(filter(None, files)):
-            if name == '.env' or name.startswith(('.venv/', 'data/', 'output/')) or name.endswith(('.db', '.sqlite', '.sqlite3')):
-                raise SystemExit('Private runtime file tracked in Git: ' + name)
             data = git('show', f'{revision}:{name}')
             manifest['files'][name] = hashlib.sha256(data).hexdigest()
             z.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
