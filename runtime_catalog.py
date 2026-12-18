@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import github_tools
 import python_tools
 import plugin_registry
+import mcp_registry
 
 VERSION = 1
 
@@ -30,30 +31,34 @@ BUILTINS = (
     Capability('search_web', 'web', 'web_search', 'search', SEARCH_TOOL),
 )
 
-def capabilities(plugins=()):
+def capabilities(plugins=(), mcp_tools=()):
     customs=tuple(Capability(plugin_registry.tool_name(p),p['key'],None,'isolated_python',
                              plugin_registry.tools([p])[0]) for p in plugins)
-    return (*BUILTINS,*customs)
+    connectors=tuple(Capability(mcp_registry.alias(t),t['key'],None,'mcp_read',
+       {'type':'function','function':{'name':mcp_registry.alias(t),'description':t['description'],'parameters':t['parameters']}},'mcp_scope') for t in mcp_tools)
+    return (*BUILTINS,*customs,*connectors)
 
 def schemas(req,plan):
     selected=set(plan.get('routing',{}).get('semantic_candidates',[]))
     result=[]
-    for item in capabilities(plan.get('plugins',[])):
+    for item in capabilities(plan.get('plugins',[]),plan.get('mcp_tools',[])):
         if item.grant not in plan['enabled']:
             continue
-        if item.frozen_scope:
+        if item.adapter=='mcp_read':
+            if item.name not in selected or item.grant not in plan.get('mcp_scope',[]):continue
+        elif item.frozen_scope:
             if not plan.get(item.frozen_scope):continue
         elif not (item.name in selected or getattr(req,item.explicit_flag or 'python',False)):
             continue
         result.append(item.schema)
     return result
 
-def optional(enabled, routing, blocked=(), plugins=()):
+def optional(enabled, routing, blocked=(), plugins=(), mcp_tools=()):
     if routing.get('mode') != 'auto':
         return []
-    return [item.name for item in capabilities(plugins)
+    return [item.name for item in capabilities(plugins,mcp_tools)
             if item.grant in enabled and item.grant not in blocked
             and not (item.explicit_flag and routing.get(item.explicit_flag))]
 
-def declaration(name, plugins=()):
-    return next((item for item in capabilities(plugins) if item.name == name), None)
+def declaration(name, plugins=(), mcp_tools=()):
+    return next((item for item in capabilities(plugins,mcp_tools) if item.name == name), None)

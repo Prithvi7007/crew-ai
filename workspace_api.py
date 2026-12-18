@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 import plugin_registry
+import mcp_registry
 import github_tools
 import agent_control
 import task_planning
@@ -93,7 +94,8 @@ def freeze(c, req):
     if req.conversation_id:
         store.owns(c,'conversation',req.conversation_id,req.project_id)
     enabled = project['settings']['plugins']
-    custom = plugin_registry.resolve(c,enabled)
+    custom = plugin_registry.resolve(c,[k for k in enabled if not mcp_registry.is_grant(k)])
+    mcp_tools=mcp_registry.snapshot(enabled) if getattr(req,'tool_mode','manual')=='auto' else []
     previous = ''
     prior = None
     if req.conversation_id and getattr(req,'tool_mode','manual') == 'auto':
@@ -117,7 +119,8 @@ def freeze(c, req):
         routing['reasons'].append('Contextual repository evidence contract: '+task['kind'])
         if prior:
             routing['github_followup']=True
-    candidates=tool_routing.semantic_candidates(req,enabled,routing,custom)
+    candidates=tool_routing.semantic_candidates(req,enabled,routing,custom,mcp_tools)
+    mcp_tools=[t for t in mcp_tools if mcp_registry.alias(t) in candidates]
     req = tool_routing.effective(req, {'routing':routing})
     if routing['mode']=='off':custom=[]
     if req.web_search and 'web' not in enabled:
@@ -163,7 +166,7 @@ def freeze(c, req):
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
     working=conversation_context.snapshot(c,req.conversation_id,enabled,github_repos) if routing.get('selection_policy')=='native-context-v2' else None
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'tool_runtime':runtime_catalog.VERSION,'permission_contract':runtime_permissions.VERSION,'source_contract':source_contract.VERSION,'agent_controller':agent_control.VERSION,'github_recovery':agent_control.GITHUB_RECOVERY_VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
+            'enabled':list(enabled),'plugins':custom,'mcp_tools':mcp_tools,'mcp_scope':[t['key'] for t in mcp_tools],'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'tool_runtime':runtime_catalog.VERSION,'permission_contract':runtime_permissions.VERSION,'source_contract':source_contract.VERSION,'agent_controller':agent_control.VERSION,'github_recovery':agent_control.GITHUB_RECOVERY_VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
 
 
 def install(app,gateway):
@@ -191,7 +194,10 @@ def install(app,gateway):
                 try:
                     settings=Settings.model_validate({**settings,**req.settings}).model_dump()
                     if settings['output_tokens']>=settings['context']:raise ValueError('Output must be smaller than context')
-                    plugin_registry.resolve(c,settings['plugins'])
+                    grants=settings['plugins']
+                    if len(grants)!=len(set(grants)):raise ValueError('Duplicate plugin grants')
+                    mcp_registry.check_selection(grants,current['settings']['plugins'])
+                    plugin_registry.resolve(c,[k for k in grants if not mcp_registry.is_grant(k)])
                 except ValueError as error:raise HTTPException(422,str(error)) from None
                 for fid in settings['file_ids']:store.owns(c,'file',fid,identifier)
             if settings.get('memory_mode')!=current['settings'].get('memory_mode'):
@@ -226,7 +232,17 @@ def install(app,gateway):
     async def plugins():
         with closing(gateway['db']()) as c:
             return [{**b,'key':b['id'],'installed':True,'runtime':'builtin'} for b in plugin_registry.BUILTINS]+[
-                plugin_registry.descriptor(r) for r in c.execute('SELECT * FROM tool_plugins WHERE installed=1 ORDER BY id,version')]
+                plugin_registry.descriptor(r) for r in c.execute('SELECT * FROM tool_plugins WHERE installed=1 ORDER BY id,version')]+mcp_registry.snapshot()
+
+    @app.get('/api/mcp/servers',dependencies=protected)
+    async def mcp_servers():
+        try:return mcp_registry.servers()
+        except mcp_registry.McpUnavailable as error:raise HTTPException(503,str(error)) from None
+
+    @app.post('/api/mcp/servers/{server_id}/discover',dependencies=protected)
+    async def mcp_discover(server_id:str):
+        try:return await mcp_registry.discover(server_id)
+        except mcp_registry.McpUnavailable as error:raise HTTPException(503,str(error)) from None
 
     @app.post('/api/plugins',dependencies=protected)
     async def add_plugin(req:plugin_registry.Manifest):

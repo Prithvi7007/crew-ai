@@ -6,6 +6,8 @@ from types import MappingProxyType
 from typing import Awaitable, Callable, Mapping
 
 import agent_ledger
+import mcp_registry
+import mcp_transport
 import github_tools
 import httpx
 import python_tools
@@ -23,6 +25,7 @@ class DispatchRequest:
     code: str | None = None
     inputs: tuple = ()
     provenance: dict | None = None
+    mcp_tool: dict | None = None
 
 
 async def _handle_search(request: DispatchRequest, *, writer, db) -> dict:
@@ -70,8 +73,32 @@ async def _handle_isolated_python(request: DispatchRequest, *, writer, db) -> di
     return {'kind': 'python', 'result': result}
 
 
+async def _handle_mcp(request: DispatchRequest, *, writer, db) -> dict:
+    writer({'type':'workflow','step':'Verifying authorized MCP tool schema'})
+    frozen=request.mcp_tool
+    if not frozen:
+        return {'kind':'mcp','result':{'error':'Missing pinned MCP tool'}}
+    try:
+        server=await mcp_registry.prepare_call(frozen,request.args)
+    except (ValueError,TypeError):
+        return {'kind':'mcp','result':{'error':'MCP tool unavailable or schema changed'}}
+    with closing(db()) as c:
+        grants=workspace_store.project(c,request.project_id)['settings']['plugins']
+    if frozen['key'] not in grants:
+        return {'kind':'mcp','result':{'error':'MCP grant revoked'}}
+    writer({'type':'workflow','step':'Calling authorized MCP connector'})
+    try:
+        result=await mcp_registry.call(server,frozen,request.args)
+    except mcp_registry.McpUnavailable:
+        result={'error':'MCP configuration or credential changed'}
+    except mcp_transport.McpTransportError:
+        raise agent_ledger.UnknownToolOutcome('MCP result not acknowledged; inspect before retrying.') from None
+    return {'kind':'mcp','result':result}
+
+
 _REGISTRY: Mapping[str, Callable[..., Awaitable[dict]]] = MappingProxyType({
     'search': _handle_search,
+    'mcp_read': _handle_mcp,
     'github_read': _handle_github_read,
     'isolated_python': _handle_isolated_python,
 })
@@ -107,6 +134,9 @@ def validate_receipt(adapter: str, receipt: dict) -> None:
         valid = isinstance(receipt.get('result'),dict)
         if valid and policy.receipt_kind == 'python':
             valid = isinstance(receipt['result'].get('artifacts'),list)
+        if valid and policy.receipt_kind == 'mcp':
+            result=receipt['result']
+            valid=set(result) in ({'text'},{'error'}) and all(isinstance(v,str) and bool(v.strip()) for v in result.values())
     if not valid:
         raise agent_ledger.UnknownToolOutcome('Tool receipt does not match its registered adapter. Inspect before retrying.')
 

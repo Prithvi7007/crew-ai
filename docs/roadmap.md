@@ -169,3 +169,31 @@ The registry deliberately contains no MCP adapter, remote endpoint or new grants
 The next increment is authenticated, explicitly allowlisted MCP discovery and a
 read-only adapter with pinned tool schemas, scoped grants and receipt validation,
 followed by live tests. No server registration may be inferred from model output.
+
+### v0.12 development: operator-pinned read-only MCP
+
+The initial MCP adapter supports stateless JSON responses over authenticated
+literal loopback HTTP addresses. Operators configure servers and exact reviewed
+flat argument schemas in `CREW_MCP_REGISTRY_JSON` (no server configuration is
+installed by default). Example shape:
+
+```json
+{"servers":[{"id":"warehouse","endpoint":"http://127.0.0.1:18091/mcp","token_env":"CREW_MCP_WAREHOUSE_TOKEN","tools":[{"name":"stock","description":"Read stock by SKU","input_schema":{"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"],"additionalProperties":false},"read_only":true}]}]}
+```
+
+Set the referenced token privately in the service environment; scope the
+credential to the reviewed read-only operation. Discovery in the Plugins dialog
+lists only tools matching the pinned schema and a read-only annotation.
+Discovery does not grant access: enable each versioned tool per project.
+Auto mode selects enabled tools from their schemas, without topic keywords.
+A fresh discovery and live project grant check precede dispatch. A changed
+schema/configuration or expired discovery fails closed. Successful text results
+become MCP evidence labels (M1, etc.); ambiguous dispatches are not replayed.
+
+The server's read-only annotation is not proof of absence of side effects;
+operators must review the connector itself and restrict credentials. Do not
+configure arbitrary servers. The process-local discovery cache assumes a single
+application worker; rediscovery is required after restart or expiration. No
+legacy MCP handshake, SSE, redirects, server callbacks, remote URLs, write
+tools, or general-purpose execution is supported. No production change is
+authorized by this development work.

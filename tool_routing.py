@@ -92,7 +92,9 @@ def route(req, enabled, previous_user='', prior_github=False):
 # a pronoun, a short follow-up, or has no recognized topic keywords. Explicit
 # negative consent, Manual/Chat only, project grants and resource checks still apply.
 # Enabled web and installed custom plugins can also be offered without dispatch.
-def semantic_candidates(req, enabled, routing, plugins=()):
+NO_MCP = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+)?(?:mcp|external\s+tools|remote\s+tools|tools?)\b", re.I)
+
+def semantic_candidates(req, enabled, routing, plugins=(), mcp_tools=()):
     # Negative consent stays a separate authorization decision, never topic routing.
     text = req.content
     blocked = {grant for grant, pattern in (
@@ -100,7 +102,8 @@ def semantic_candidates(req, enabled, routing, plugins=()):
         if pattern.search(text)}
     if NO_PYTHON.search(text):
         blocked.update(p['key'] for p in plugins)
-    return runtime_catalog.optional(enabled, routing, blocked, plugins)
+    if NO_MCP.search(text):blocked.update(t['key'] for t in mcp_tools)
+    return runtime_catalog.optional(enabled, routing, blocked, plugins, mcp_tools)
 
 
 def effective(req, plan):

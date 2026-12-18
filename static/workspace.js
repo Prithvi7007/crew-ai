@@ -123,6 +123,8 @@
   }
   async function renderPlugins() {
     const catalog=await json('/api/plugins');$('plugin-list').replaceChildren();
+    for(const key of project.settings.plugins)if(key.startsWith('mcp:')&&!catalog.some(p=>p.key===key))
+      catalog.push({key,name:'Unavailable MCP grant',version:'stale',runtime:'mcp_read',description:'Refresh the connector or disable this outdated grant.',access:'No calls allowed'});
     for(const plugin of catalog) {
       const section=node('section');section.className='plugin-card';
       const label=node('label'), checkbox=node('input');checkbox.type='checkbox';checkbox.disabled=mutating;checkbox.checked=project.settings.plugins.includes(plugin.key);
@@ -140,9 +142,9 @@
         finally {grantsPending=false;mutation(false);await renderPlugins();}
       };
       label.append(checkbox,node('strong',plugin.name+' · '+plugin.version));section.append(label,node('p',plugin.description),node('small',plugin.access));
-      const details=node('details');details.append(node('summary',plugin.runtime==='builtin'?'Tool details':'Inspect code, schema and SHA-256'));
+      const details=node('details');details.append(node('summary',plugin.runtime==='builtin'?'Tool details':plugin.runtime==='mcp_read'?'Inspect pinned schema and SHA-256':'Inspect code, schema and SHA-256'));
       details.append(node('pre',JSON.stringify(plugin,null,2)));section.append(details);
-      if(plugin.runtime!=='builtin') {
+      if(plugin.runtime==='isolated_python') {
         const remove=node('button','Uninstall version');remove.type='button';remove.onclick=async()=>{
           if(!confirm('Uninstall '+plugin.key+'? Existing runs retain their frozen version.'))return;
           if(mutating)return;mutation(true);
@@ -157,6 +159,15 @@
   $('plugins-open').onclick=async()=>{
     $('plugin-error').textContent='';$('plugin-dialog').showModal();
     try {await renderPlugins();}catch(e){error('plugin-error',e);}
+  };
+  if($('mcp-refresh'))$('mcp-refresh').onclick=async()=>{
+    if(mutating)return;mutation(true);
+    try {
+      const servers=await json('/api/mcp/servers');
+      for(const server of servers)await json('/api/mcp/servers/'+encodeURIComponent(server.id)+'/discover',send('POST',{}));
+      await renderPlugins();
+      $('plugin-error').textContent=servers.length?'Discovered tools. Inspect and enable each tool for this project.':'No MCP servers configured by the operator.';
+    }catch(e){error('plugin-error',e);}finally{mutation(false);await renderPlugins();}
   };
   $('plugin-example').onclick=async()=>{
     if(mutating)return;mutation(true);

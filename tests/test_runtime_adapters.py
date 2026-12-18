@@ -31,14 +31,14 @@ def test_server_catalog_dispatch_and_permission_policies_agree():
         assert spec.frozen_scope==declaration.frozen_scope
     with pytest.raises(TypeError):
         policy.BUILTIN_ADAPTERS['mcp']='network'
-    assert policy.policy('mcp_read') is None
+    assert policy.policy('mcp_read').frozen_scope=='mcp_scope'
     decision=runtime_permissions.decide('mcp_untrusted',offered_names=['mcp_untrusted'],
         frozen_grants=['mcp'],live_grants=['mcp'],
         declaration=runtime_catalog.Capability('mcp_untrusted','mcp',None,'mcp_read',{}))
-    assert decision.reason=='unsupported_adapter' and not decision.allowed
+    assert decision.reason=='adapter_grant_mismatch' and not decision.allowed
 
 
-@pytest.mark.parametrize('bad',['mcp_read','remote','unknown',None,[]])
+@pytest.mark.parametrize('bad',['remote','unknown',None,[]])
 def test_unknown_adapter_never_dispatches(bad):
     with pytest.raises(ValueError,match='No registered'):
         dispatch(bad,request())

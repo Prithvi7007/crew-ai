@@ -26,6 +26,7 @@ import memory_store
 import memory_queue
 import model_backend
 import plugin_registry
+import mcp_registry
 import runtime_catalog
 import runtime_permissions
 import runtime_authorization
@@ -347,8 +348,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 messages.append({'role':'tool','tool_name':name,'content':json.dumps({'executed':False,'error':'Tool budget reached for '+execution_policy.category(name)})})
                 continue
             count+=1
-            plugin=None;code=None;inputs=[];provenance=None;manifest=[];key=None
-            declaration=runtime_catalog.declaration(name,plan['plugins'])
+            plugin=None;code=None;inputs=[];provenance=None;manifest=[];key=None;mcp_tool=None
+            declaration=runtime_catalog.declaration(name,plan['plugins'],plan.get('mcp_tools',[]))
             adapter=declaration.adapter if declaration else None
             try:
                 if not declaration:raise ValueError('No registered execution adapter for this tool')
@@ -379,6 +380,10 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     if not isinstance(query,str) or not query.strip() or set(args)!={'query'}:raise ValueError('Invalid search query')
                 elif adapter=='github_read':
                     if not plan.get('github_repos'):raise ValueError('GitHub is not authorized for this request')
+                elif adapter=='mcp_read':
+                    mcp_tool=next((t for t in plan.get('mcp_tools',[]) if t['key']==declaration.grant and mcp_registry.alias(t)==name),None)
+                    if not mcp_tool:raise ValueError('MCP tool is not pinned')
+                    mcp_registry.validated_arguments(mcp_tool,args)
                 else:
                     plugin=custom.get(name)
                     if plugin:plugin_registry.validate_arguments(plugin['parameters'],args);code=plugin['code']
@@ -411,13 +416,14 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 continue
             operation=f"{state['generation']}:{index}"
             payload={'name':name,'arguments':args,'files':plan['files'],'plugins':[{'key':p['key'],'digest':p['digest']} for p in plan['plugins']],'workspace':manifest}
+            if mcp_tool:payload['mcp_tool']={'key':mcp_tool['key'],'digest':mcp_tool['digest']}
             receipt=None
             if persistent:
                 with closing(gateway['db']()) as c,c:receipt=agent_ledger.claim(c,run_id,operation,payload)
             if receipt is None:
                 receipt=await runtime_adapters.dispatch(adapter,runtime_adapters.DispatchRequest(
                     args=args,project_id=req.project_id,frozen_repos=tuple(plan.get('github_repos',())),
-                    code=code,inputs=tuple(inputs),provenance=provenance),writer=writer,db=gateway['db'])
+                    code=code,inputs=tuple(inputs),provenance=provenance,mcp_tool=mcp_tool),writer=writer,db=gateway['db'])
                 if persistent:
                     with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
             runtime_adapters.validate_receipt(adapter,receipt)
@@ -459,6 +465,23 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     recovery['status']='verified' if acknowledged else 'failed'
                 if result.get('error'):
                     evidence['warnings'].append(str(result['error']))
+                    budget['fingerprints'][key]='failed'
+                    execution_policy.repair(budget,name)
+                writer({'type':'sources','evidence':copy.deepcopy(evidence)})
+            elif receipt['kind']=='mcp':
+                result=receipt['result']
+                acknowledged=not result.get('error')
+                if acknowledged:
+                    label='M'+str(1+sum(s.get('kind')=='mcp' for s in evidence['sources']))
+                    source={'kind':'mcp','label':label,'name':mcp_tool['name'],'locator':mcp_tool['tool_name'],'text':result['text'],'url':''}
+                    evidence['sources'].append(source)
+                    summary={'label':label,'result':result}
+                    verified.add(name)
+                    if native_runtime:source_contract.record_sources(evidence,name,[source],[label])
+                else:
+                    summary={'error':result['error']}
+                    evidence['warnings'].append(result['error'])
+                    if native_runtime:source_contract.record_sources(evidence,name,[],[])
                     budget['fingerprints'][key]='failed'
                     execution_policy.repair(budget,name)
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})

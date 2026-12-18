@@ -2,8 +2,7 @@
 
 Adding an adapter requires reviewed server code and an explicit associated policy.
 A tool schema, user-installed plugin or model response cannot register an adapter.
-No network MCP adapter is registered; future connectors must define their own
-resource scope, authorization and acknowledgement semantics before activation.
+The read-only MCP adapter requires operator-pinned and project-enabled grants.
 """
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -13,7 +12,7 @@ from types import MappingProxyType
 class AdapterPolicy:
     key: str
     receipt_kind: str
-    builtin_grant: str
+    builtin_grant: str | None
     frozen_scope: str | None = None
     custom_plugins: bool = False
 
@@ -22,9 +21,10 @@ _POLICIES = MappingProxyType({
     'isolated_python': AdapterPolicy('isolated_python','python','python',custom_plugins=True),
     'github_read': AdapterPolicy('github_read','github','github','github_repos'),
     'search': AdapterPolicy('search','search','web'),
+    'mcp_read': AdapterPolicy('mcp_read','mcp',None,'mcp_scope',custom_plugins=True),
 })
 
-BUILTIN_ADAPTERS = MappingProxyType({p.builtin_grant: p.key for p in _POLICIES.values()})
+BUILTIN_ADAPTERS = MappingProxyType({p.builtin_grant: p.key for p in _POLICIES.values() if p.builtin_grant is not None})
 
 
 def policy(key: str) -> AdapterPolicy | None:
