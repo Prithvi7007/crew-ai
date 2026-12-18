@@ -28,6 +28,7 @@ import memory_queue
 import model_backend
 import plugin_registry
 import runtime_catalog
+import runtime_permissions
 import source_contract
 import python_tools
 import research_chat
@@ -95,6 +96,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
 
     native_runtime=plan.get('tool_runtime')==runtime_catalog.VERSION and plan.get('routing',{}).get('mode')=='auto'
     strict_receipts=native_runtime and plan.get('source_contract')==source_contract.VERSION
+    permission_version=plan.get('permission_contract')
+    if permission_version not in (None,runtime_permissions.VERSION):raise ValueError('Unsupported frozen permission contract')
     controller=plan.get('agent_controller')==agent_control.VERSION
     required=agent_control.required_tools(plan,schemas,expected) if controller else []
     candidates=plan.get('routing',{}).get('semantic_candidates',[])
@@ -353,12 +356,24 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     with closing(gateway['db']()) as c:
                         project=workspace_store.project(c,req.project_id)
                         grants=project['settings']['plugins']
-                        if declaration.grant not in grants:
-                            raise ValueError('Tool permission was revoked for this project.')
-                        if name in custom:
-                            live=plugin_registry.resolve(c,[declaration.grant])
-                            if not live or live[0]['digest']!=custom[name]['digest']:
-                                raise ValueError('Plugin version is no longer authorized.')
+                        if permission_version==runtime_permissions.VERSION:
+                            # The frozen plan supplies eligibility, never permanent permission.
+                            # Re-read current grants and resolve the immutable plugin immediately
+                            # before dispatch; existing adapters still enforce resource scope.
+                            live=plugin_registry.resolve(c,[declaration.grant]) if name in custom and declaration.grant in grants else []
+                            decision=runtime_permissions.decide(name,offered_names=enabled,
+                                frozen_grants=plan['enabled'],live_grants=grants,declaration=declaration,
+                                frozen_plugins=plan['plugins'],live_plugins=live,
+                                frozen_scope=plan.get(declaration.frozen_scope,()) if declaration.frozen_scope else ())
+                            if not decision.allowed:raise ValueError('Tool authorization denied: '+decision.reason)
+                        else:
+                            # Old persisted checkpoints retain their original contract.
+                            if declaration.grant not in grants:
+                                raise ValueError('Tool permission was revoked for this project.')
+                            if name in custom:
+                                live=plugin_registry.resolve(c,[declaration.grant])
+                                if not live or live[0]['digest']!=custom[name]['digest']:
+                                    raise ValueError('Plugin version is no longer authorized.')
                     if declaration.adapter=='isolated_python' and not await python_tools.ready():
                         raise ValueError('Python runner is unavailable; answer without claiming execution.')
                 if name in candidates:

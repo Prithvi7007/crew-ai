@@ -165,3 +165,40 @@ def test_budget_synthesis_rejects_invented_source_citation(research_client,monke
     assert calls==['status update']
     evidence=client.get('/api/conversations/'+out[-1]['conversation_id']).json()['messages'][-1]['evidence']
     assert evidence['source_grounding']=={'status':'source_fallback','labels':['W1'],'repairs':0,'stage':'budget_synthesis'}
+
+
+def test_v1_permission_contract_rechecks_live_project_grant(research_client,monkeypatch):
+    from contextlib import closing
+    import runtime_permissions
+    import workspace_store
+    client,_=research_client
+    monkeypatch.setattr(a,'lock',asyncio.Lock())
+    assert client.patch('/api/projects/personal',json={'settings':{'plugins':['web']}}).status_code==200
+    attempted=[]
+    async def find(endpoint,query):
+        attempted.append(query)
+        raise AssertionError('Revoked grant must never dispatch')
+    async def stream(ollama,req,messages,**kwargs):
+        assert req._plan['permission_contract']==runtime_permissions.VERSION
+        if not any(m.get('tool_name')=='search_web' for m in messages):
+            assert 'search_web' in [s['function']['name'] for s in kwargs['tools']]
+            with closing(a.db()) as c,c:
+                settings=workspace_store.project(c,'personal')['settings']
+                settings['plugins']=[]
+                c.execute('UPDATE projects SET settings=? WHERE id=?',(json.dumps(settings),'personal'))
+            yield {'type':'model_result','text':'','tool_calls':[{'function':{
+                'name':'search_web','arguments':{'query':'Orlando weather'}}}],
+                'metrics':{},'done_reason':'stop'}
+            return
+        text='I could not retrieve verified weather information.'
+        yield {'type':'delta','content':text}
+        yield {'type':'model_result','text':text,'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(research_chat,'search',find)
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    response=client.post('/api/chat',json={'model':'test','content':'What is the weather today in Orlando?',
+                                          'tool_mode':'auto','context':8192})
+    events=[json.loads(x) for x in response.text.splitlines()]
+    assert events[-1]['type']=='done',events
+    assert attempted==[]
+    msg=client.get('/api/conversations/'+events[-1]['conversation_id']).json()['messages'][-1]
+    assert any('grant_revoked' in w for w in msg['evidence']['warnings'])

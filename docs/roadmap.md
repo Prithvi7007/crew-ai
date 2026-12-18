@@ -131,3 +131,17 @@ new grants, connector permissions, dispatch paths or replay behavior are added.
 Regression tests reproduce mixed successful/failed connector evidence and a
 fabricated citation emitted by budget-exhaustion synthesis. Live Qwen4 staging
 and release activation remain separate gates.
+
+## v0.12 groundwork — versioned dispatch permission contract (in development)
+
+Move the model-selected tool dispatch authorization decision into a pure,
+deterministic engine. A new frozen plan records permission contract v1. The
+decision combines the actually offered function, declared adapter, frozen
+project grant, current project grant, immutable custom plugin digest and
+required frozen scope. An unsupported adapter, revoked grant or ambiguous
+plugin record cannot authorize dispatch. GitHub's adapter still intersects
+frozen repositories with the live connection scope; the Python runner and
+search adapter retain their existing controls. Previously frozen plans retain
+their existing dispatch contract. This is a first increment; explicit
+pre-retrieval and subsequent adapter generalization remain separate work.
+There is no new permission, network plugin, write operation or release bump.
