@@ -131,3 +131,41 @@ new grants, connector permissions, dispatch paths or replay behavior are added.
 Regression tests reproduce mixed successful/failed connector evidence and a
 fabricated citation emitted by budget-exhaustion synthesis. Live Qwen4 staging
 and release activation remain separate gates.
+
+## v0.12 groundwork — versioned dispatch permission contract (in development)
+
+Move the model-selected tool dispatch authorization decision into a pure,
+deterministic engine. A new frozen plan records permission contract v1. The
+decision combines the actually offered function, declared adapter, frozen
+project grant, current project grant, immutable custom plugin digest and
+required frozen scope. An unsupported adapter, revoked grant or ambiguous
+plugin record cannot authorize dispatch. GitHub's adapter still intersects
+frozen repositories with the live connection scope; the Python runner and
+search adapter retain their existing controls. Previously frozen plans retain
+their existing dispatch contract. This is a first increment; explicit
+pre-retrieval and subsequent adapter generalization remain separate work.
+There is no new permission, network plugin, write operation or release bump.
+
+### Adapter contract and MCP boundary (v0.12 groundwork)
+
+The server-owned, immutable adapter policy table is the shared authority for
+supported adapter keys, built-in grants, custom plugin eligibility, required
+frozen scope and expected receipt type. Model-selected calls dispatch through an
+immutable handler registry, not a graph-level default-to-Python branch. Handler
+and policy registration must agree; unknown or malformed adapters and mismatched
+receipts fail closed. Search, read-only GitHub and isolated Python preserve their
+existing I/O and receipt formats, and durable ledger claim/complete remains in the
+graph. A missing acknowledgement is never automatically replayed.
+
+The shared live authorization boundary now covers explicit search prefetch as
+well as model-selected dispatch. A second model-selected check immediately
+before claiming an operation covers revocations during the asynchronous runner
+readiness check. This is not a distributed atomic authorization guarantee.
+Existing valid receipts remain replay-compatible. Tests exercise all three
+adapters, unknown/MCP adapter denial, malformed receipts, runner ambiguity,
+explicit prefetch denial and post-readiness revocation.
+
+The registry deliberately contains no MCP adapter, remote endpoint or new grants.
+The next increment is authenticated, explicitly allowlisted MCP discovery and a
+read-only adapter with pinned tool schemas, scoped grants and receipt validation,
+followed by live tests. No server registration may be inferred from model output.

@@ -11,7 +11,6 @@ from fastapi import HTTPException
 from langgraph.graph import StateGraph,START,END
 from langgraph.config import get_stream_writer
 from langsmith.run_helpers import tracing_context
-import httpx
 
 import agent_ledger
 import agent_control
@@ -28,13 +27,15 @@ import memory_queue
 import model_backend
 import plugin_registry
 import runtime_catalog
+import runtime_permissions
+import runtime_authorization
+import runtime_adapters
 import source_contract
 import python_tools
 import research_chat
 import tool_routing
 import research_store
 import workspace_store
-from web_research import SearchUnavailable
 
 VERSION=1
 class State(TypedDict,total=False):
@@ -95,6 +96,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
 
     native_runtime=plan.get('tool_runtime')==runtime_catalog.VERSION and plan.get('routing',{}).get('mode')=='auto'
     strict_receipts=native_runtime and plan.get('source_contract')==source_contract.VERSION
+    permission_version=plan.get('permission_contract')
+    if permission_version not in (None,runtime_permissions.VERSION):raise ValueError('Unsupported frozen permission contract')
     controller=plan.get('agent_controller')==agent_control.VERSION
     required=agent_control.required_tools(plan,schemas,expected) if controller else []
     candidates=plan.get('routing',{}).get('semantic_candidates',[])
@@ -351,14 +354,19 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 if not declaration:raise ValueError('No registered execution adapter for this tool')
                 if declaration:
                     with closing(gateway['db']()) as c:
-                        project=workspace_store.project(c,req.project_id)
-                        grants=project['settings']['plugins']
-                        if declaration.grant not in grants:
-                            raise ValueError('Tool permission was revoked for this project.')
-                        if name in custom:
-                            live=plugin_registry.resolve(c,[declaration.grant])
-                            if not live or live[0]['digest']!=custom[name]['digest']:
-                                raise ValueError('Plugin version is no longer authorized.')
+                        if permission_version==runtime_permissions.VERSION:
+                            decision=runtime_authorization.current_decision(c,name=name,project_id=req.project_id,
+                                plan=plan,offered_names=enabled,declaration=declaration)
+                            if not decision.allowed:raise ValueError('Tool authorization denied: '+decision.reason)
+                        else:
+                            # Old persisted checkpoints retain their original contract.
+                            grants=workspace_store.project(c,req.project_id)['settings']['plugins']
+                            if declaration.grant not in grants:
+                                raise ValueError('Tool permission was revoked for this project.')
+                            if name in custom:
+                                live=plugin_registry.resolve(c,[declaration.grant])
+                                if not live or live[0]['digest']!=custom[name]['digest']:
+                                    raise ValueError('Plugin version is no longer authorized.')
                     if declaration.adapter=='isolated_python' and not await python_tools.ready():
                         raise ValueError('Python runner is unavailable; answer without claiming execution.')
                 if name in candidates:
@@ -387,6 +395,13 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 key=execution_policy.fingerprint(name,args,manifest)
                 if budget['fingerprints'].get(key)=='failed':
                     raise ValueError('Identical previously failed tool call; change the code or query before retrying')
+                # Python readiness can await; refresh the grant before claiming a
+                # durable operation. A denied call must not leave an ambiguous intent.
+                if permission_version==runtime_permissions.VERSION:
+                    with closing(gateway['db']()) as c:
+                        decision=runtime_authorization.current_decision(c,name=name,project_id=req.project_id,
+                            plan=plan,offered_names=enabled,declaration=declaration)
+                    if not decision.allowed:raise ValueError('Tool authorization denied: '+decision.reason)
             except (ValueError,TypeError) as error:
                 execution_policy.repair(budget,name)
                 summary={'error':str(error),'executed':False}
@@ -400,31 +415,12 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if persistent:
                 with closing(gateway['db']()) as c,c:receipt=agent_ledger.claim(c,run_id,operation,payload)
             if receipt is None:
-                if adapter=='search':
-                    writer({'type':'workflow','step':'Searching the web'})
-                    try:
-                        results=await research_chat.search(research_chat.SEARCH_URL,query)
-                        receipt={'kind':'search','sources':results,'warnings':[]}
-                    except SearchUnavailable as error:receipt={'kind':'search','sources':[],'warnings':[str(error)]}
-                elif adapter=='github_read':
-                    writer({'type':'workflow','step':'Reading authorized GitHub repository'})
-                    with closing(gateway['db']()) as c:
-                        project=workspace_store.project(c,req.project_id)
-                    if 'github' not in project['settings']['plugins']:
-                        result={'error':'GitHub permission was revoked for this project.'}
-                    else:result=await github_tools.execute(args,project['id'],plan['github_repos'])
-                    receipt={'kind':'github','result':result}
-                else:
-                    writer({'type':'workflow','step':'Executing Python in the offline sandbox'})
-                    writer({'type':'tool_start','code':code,'plugin':provenance})
-                    try:result=await python_tools.run(code,inputs)
-                    except (httpx.HTTPError,ValueError,KeyError,TypeError):
-                        # A lost response is ambiguous. Never replay it; durable runs retain the unresolved intent.
-                        raise agent_ledger.UnknownToolOutcome('Python dispatch result was not acknowledged. It will not be retried automatically; inspect before retrying.') from None
-                    if provenance:result['plugin']=provenance
-                    receipt={'kind':'python','result':result}
+                receipt=await runtime_adapters.dispatch(adapter,runtime_adapters.DispatchRequest(
+                    args=args,project_id=req.project_id,frozen_repos=tuple(plan.get('github_repos',())),
+                    code=code,inputs=tuple(inputs),provenance=provenance),writer=writer,db=gateway['db'])
                 if persistent:
                     with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
+            runtime_adapters.validate_receipt(adapter,receipt)
             if receipt['kind']=='python':
                 result=receipt['result']
                 if expected:

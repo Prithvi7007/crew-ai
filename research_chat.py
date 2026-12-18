@@ -4,6 +4,8 @@ import os
 
 import plugin_registry
 import runtime_catalog
+import runtime_authorization
+import runtime_permissions
 import github_tools
 import workspace_store
 import conversation_context
@@ -72,7 +74,14 @@ async def prepare(req, connection, previous):
         raise HTTPException(413, 'Not enough context for research tools. Increase context or start a new chat.')
     web = []
     if req.web_search:
-        if plan.get('tool_runtime')==runtime_catalog.VERSION and 'web' not in workspace_store.project(connection,getattr(req,'project_id',None))['settings']['plugins']:
+        if plan.get('permission_contract')==runtime_permissions.VERSION:
+            decision=runtime_authorization.current_decision(connection,name='search_web',project_id=getattr(req,'project_id',None),
+                plan=plan,offered_names={s['function']['name'] for s in tool_schemas(req,plan)},
+                declaration=runtime_catalog.declaration('search_web',plan['plugins']))
+            if not decision.allowed:raise HTTPException(403,'Web search authorization denied: '+decision.reason)
+        elif plan.get('permission_contract') is not None:
+            raise HTTPException(403,'Unsupported frozen permission contract')
+        elif plan.get('tool_runtime')==runtime_catalog.VERSION and 'web' not in workspace_store.project(connection,getattr(req,'project_id',None))['settings']['plugins']:
             raise HTTPException(403,'Web search permission was revoked for this project')
         try:
             web = await search(SEARCH_URL, req.content)
