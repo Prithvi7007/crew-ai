@@ -50,7 +50,7 @@ def github_followup(text, previous_user='', prior_verified=False):
     return bool((github_intent(previous_user) or prior_verified)
                 and (GITHUB_FOLLOWUP.fullmatch(text) or GITHUB_CONTEXT_FOLLOWUP.fullmatch(text)))
 
-def route(req, enabled, previous_user='', prior_github=False):
+def route(req, enabled, previous_user='', prior_github=False, *, infer_repository_github=True):
     mode = getattr(req, 'tool_mode', 'manual')
     python = bool(req.python)
     web = bool(req.web_search)
@@ -65,7 +65,7 @@ def route(req, enabled, previous_user='', prior_github=False):
     target = previous_user if mode == 'auto' and FOLLOWUP.fullmatch(text) else text
     if mode == 'auto':
         continuation = github_followup(text, previous_user, prior_github)
-        if not github and 'github' in enabled and (github_intent(text) or continuation):
+        if infer_repository_github and not github and 'github' in enabled and (github_intent(text) or continuation):
             github = True
             reasons.append('GitHub selected for an authorized repository follow-up' if continuation else 'GitHub selected for an authorized repository request')
         if not python and 'python' in enabled and not NO_PYTHON.search(text) and not NO_PYTHON.search(target):
