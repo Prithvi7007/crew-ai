@@ -42,6 +42,7 @@ class Server:
     tools: tuple
     epoch: str | None = None
     catalog_digest: str | None = None
+    relay_policy: str | None = None
 
 
 def canonical(value):
@@ -72,8 +73,10 @@ def parse_config(raw):
         if not isinstance(servers,list) or len(servers)>MAX_SERVERS:raise ValueError()
         result={};count=0
         for item in servers:
-            if not isinstance(item,dict) or set(item)!={'id','endpoint','token_env','tools'}:raise ValueError()
+            if not isinstance(item,dict) or set(item)-{'id','endpoint','token_env','tools','relay_policy'} or not {'id','endpoint','token_env','tools'}<=set(item):raise ValueError()
             sid,endpoint,token_env,tools=(item[k] for k in ('id','endpoint','token_env','tools'))
+            policy=item.get('relay_policy')
+            if 'relay_policy' in item and (not isinstance(policy,str) or not re.fullmatch(r'[0-9a-f]{64}',policy)):raise ValueError()
             if not isinstance(sid,str) or not SERVER_ID.fullmatch(sid) or sid in result:raise ValueError()
             m=ENDPOINT.fullmatch(endpoint) if isinstance(endpoint,str) else None
             if not m or not 1024<=int(m.group(1))<=65535:raise ValueError()
@@ -92,13 +95,13 @@ def parse_config(raw):
                 count+=1
                 if count>MAX_TOOLS:raise ValueError()
                 seen.add(name)
-                fingerprint=digest({'server':sid,'endpoint':endpoint,'credential_ref':token_env,'tool':t,'contract':VERSION})
+                fingerprint=digest({'server':sid,'endpoint':endpoint,'credential_ref':token_env,'tool':t,'contract':VERSION,**({'relay_policy':policy} if policy else {})})
                 approved.append({'key':f'mcp:{sid}:{name}:{fingerprint[:20]}','digest':fingerprint,
                     'id':name,'name':f'{sid}: {name}','version':fingerprint[:12],'runtime':'mcp_read',
                     'server_id':sid,'tool_name':name,'description':desc,'parameters':deepcopy(schema),
                     'access':'Operator-allowlisted read-only MCP tool; arguments sent to configured connector',
                     'installed':True})
-            result[sid]=Server(sid,endpoint,token_env,tuple(approved))
+            result[sid]=Server(sid,endpoint,token_env,tuple(approved),relay_policy=policy)
         if len({alias(t) for s in result.values() for t in s.tools})!=count:raise ValueError()
         return result
     except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
@@ -127,7 +130,7 @@ def bound(server,epoch,policy):
         tool.update(key=f"mcp:{server.id}:{tool['tool_name']}:{fingerprint[:20]}",
                     digest=fingerprint,version=fingerprint[:12])
         tools.append(tool)
-    return Server(server.id,server.endpoint,server.token_env,tuple(tools),epoch,policy)
+    return Server(server.id,server.endpoint,server.token_env,tuple(tools),epoch,policy,server.relay_policy)
 
 
 def config():
@@ -231,10 +234,16 @@ def credential(server):
     return token
 
 
-async def _discover(server,token):
+async def _server_rpc(server,token,method,params):
+    kwargs={'relay_policy':server.relay_policy} if server.relay_policy else {}
+    return await mcp_transport.rpc(server.endpoint,token,method,params,**kwargs)
+
+
+async def _discover(server,token,*,rpc=None):
+    rpc=rpc or _server_rpc
     seen={};cursor=None
     for _ in range(4):
-        page=await mcp_transport.rpc(server.endpoint,token,'tools/list',{} if cursor is None else {'cursor':cursor})
+        page=await rpc(server,token,'tools/list',{} if cursor is None else {'cursor':cursor})
         tools=page.get('tools')
         if not isinstance(tools,list) or len(tools)+len(seen)>128:raise McpUnavailable('Invalid MCP discovery response')
         for remote in tools:
@@ -299,7 +308,7 @@ async def call(server,frozen,args):
     if config().get(server.id)!=server or frozen not in server.tools:
         raise McpUnavailable('MCP tool policy was revoked or changed')
     token=credential(server)
-    result=await mcp_transport.rpc(server.endpoint,token,'tools/call',{'name':frozen['tool_name'],'arguments':args})
+    result=await _server_rpc(server,token,'tools/call',{'name':frozen['tool_name'],'arguments':args})
     if 'isError' in result and not isinstance(result['isError'],bool):
         raise mcp_transport.McpTransportError('Malformed MCP acknowledgement')
     if result.get('isError') is True:

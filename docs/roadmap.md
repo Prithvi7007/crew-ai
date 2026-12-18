@@ -293,3 +293,34 @@ storage failure, changed catalog and mobile browser connector workflow. No
 real endpoint, credential, production release or service restart is part of
 this PR. Subsequent increments: controlled remote relay, actual Development
 Bridge compatibility and integration, then separately approved write workflows.
+
+### v0.13 development: controlled remote MCP relay (second vertical slice)
+
+A separately launched loopback-only process, `python -m mcp_remote_relay`,
+relays one reviewed server via HTTPS on port 443 to an operator-pinned public
+IPv4 address. The DNS hostname remains the TLS SNI/certificate verification
+name and HTTP Host; no DNS resolution of the target, redirects, proxy
+environment or arbitrary URLs are allowed. Explicit IP pinning requires
+operator review when the upstream changes address. Relay and upstream bearer
+credentials are separate; only the relay's bearer credential is entered in
+CREW AI. Use a distinct nonprivileged service account and operator-controlled
+egress firewall.
+
+The relay validates the existing stateless JSON-only protocol, exact
+read-only tool schemas and argument constraints. It lists only matching
+operator-approved tools, repeats schema discovery before dispatch to reject
+drift, and makes no automatic tool retries. The relay's nonsecret policy
+digest is part of the CREW catalog and grant fingerprints; the relay rejects
+requests carrying a different digest. A replaced policy requires a new
+connection and explicit grant. Rotate the policy epoch whenever upstream
+credential identity or permissions change, and restart only the relay with
+the reviewed configuration. Read requests already dispatched cannot be recalled.
+See [operator setup and limitations](mcp-remote-relay.md).
+
+Verification includes actual local TLS hostname/SNI checking using a synthetic
+certificate, numeric destination pin assertions, rejection of private/malformed
+targets, credential separation, discovery and dispatch through a test relay,
+upstream schema drift and policy replacement. Real remote endpoint and
+Development Bridge integration, OAuth/session transports, generic UI URL
+registration, encryption at rest, and write workflows remain unverified
+or deferred. No production relay is started by this change.
