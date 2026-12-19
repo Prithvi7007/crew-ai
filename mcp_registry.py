@@ -293,6 +293,53 @@ def validated_arguments(tool,args,*,max_bytes=8192):
         raise ValueError('MCP arguments exceed resource policy')
 
 
+async def refresh_granted(enabled):
+    """Refresh expired/missing discovery only for already-approved project grants.
+
+    Discovery performs no tools/call and never creates or expands grants.
+    One failed connector must not hide healthy connectors.
+    """
+    selected={k for k in enabled if is_grant(k)}
+    if not selected:return
+    try:configured=config()
+    except McpUnavailable:return
+    ready={t['key'] for t in snapshot(selected)}
+    async def refresh(server):
+        try:await discover(server.id)
+        except McpUnavailable:pass
+    # A fresh but partial discovery may indicate genuine schema drift; do not
+    # hammer the provider on every turn in that case.
+    targets=[]
+    for server in configured.values():
+        if not any(t['key'] in selected and t['key'] not in ready for t in server.tools):continue
+        cached=_CACHE.get(server.id)
+        if cached and cached[0]>time.monotonic() and cached[2]==server:continue
+        targets.append(server)
+    await asyncio.gather(*(refresh(server) for server in targets))
+
+
+def availability(enabled):
+    """Sanitized project-scoped counts, not proof of a successful tool call."""
+    selected={k for k in enabled if is_grant(k)}
+    result={'granted':len(selected),'configured':0,'connected':0,'available':0,'state':'not_configured'}
+    try:
+        legacy,managed=catalogs()
+        result['configured']=len(legacy)+len(managed)
+        result['available']=len(snapshot(selected))
+        if not result['configured']:return result
+        for server in config().values():
+            try:credential(server)
+            except McpUnavailable:continue
+            result['connected']+=1
+        if not result['connected']:result['state']='not_connected'
+        elif not selected:result['state']='not_granted'
+        elif result['available']==len(selected):result['state']='ready'
+        elif result['available']:result['state']='partial'
+        else:result['state']='unavailable'
+    except McpUnavailable:result['state']='invalid_configuration'
+    return result
+
+
 async def prepare_call(frozen,args):
     """Authenticated fresh discovery before calling, then return pinned target."""
     validated_arguments(frozen,args)
