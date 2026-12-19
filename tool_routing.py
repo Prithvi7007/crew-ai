@@ -96,6 +96,21 @@ NO_MCP = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+)?(?:mcp|ex
 
 NO_WRITE = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:make\s+|propose\s+|perform\s+)?(?:write|edit|change|mutat)",re.I)
 
+# An evidence obligation is different from optional tool eligibility. Require
+# a pending record only for an explicit positive proposal request; never infer
+# an authorization to write, or choose a particular connector.
+PROPOSAL_REQUEST = re.compile(
+    r'\b(?:prepare|create|draft|generate|make|use|call|invoke)\b[^.!?]{0,100}\b(?:mcp\s+)?(?:write|edit|change|mutation)\s+proposal\b', re.I)
+NO_PROPOSAL = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:prepare|create|draft|generate|make|use|call|invoke|submit)\s+(?:a\s+|an\s+|the\s+|any\s+)?(?:pending\s+)?(?:mcp\s+)?(?:write|edit|change|mutation)?\s*proposal", re.I)
+
+def write_proposal_requested(req):
+    text = req.content
+    return bool(getattr(req, 'tool_mode', 'manual') == 'auto'
+                and PROPOSAL_REQUEST.search(text) and not INSTRUCTIONAL.search(text)
+                and not NO_MCP.search(text) and not NO_WRITE.search(text)
+                and not NO_PROPOSAL.search(text))
+
+
 def semantic_candidates(req, enabled, routing, plugins=(), mcp_tools=(), write_proposals=()):
     # Negative consent stays a separate authorization decision, never topic routing.
     text = req.content
@@ -105,7 +120,7 @@ def semantic_candidates(req, enabled, routing, plugins=(), mcp_tools=(), write_p
     if NO_PYTHON.search(text):
         blocked.update(p['key'] for p in plugins)
     if NO_MCP.search(text):blocked.update(t['key'] for t in mcp_tools)
-    if NO_MCP.search(text) or NO_WRITE.search(text):blocked.update(t['key'] for t in write_proposals)
+    if NO_MCP.search(text) or NO_WRITE.search(text) or NO_PROPOSAL.search(text):blocked.update(t['key'] for t in write_proposals)
     return runtime_catalog.optional(enabled, routing, blocked, plugins, mcp_tools, write_proposals)
 
 
