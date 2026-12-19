@@ -175,13 +175,15 @@
     async function update(action,message){
       if(mutating)return;
       mutation(true);status.textContent='Working…';
-      try{await action();status.textContent=message;await renderDirectMcp();await renderPlugins();if(!$('mcp-write-panel').hidden)await renderWriteApprovals();await globalThis.CrewResearch.refresh();}
-      catch(e){error('plugin-error',e);}finally{mutation(false);}
+      let confirmed=false;
+      try{await action();confirmed=true;await renderDirectMcp();await renderPlugins();if(!$('mcp-write-panel').hidden)await renderWriteApprovals();await globalThis.CrewResearch.refresh();status.textContent=message;}
+      catch(e){if(confirmed)status.textContent=message+' Refresh failed; reopen Plugins.';else error('plugin-error',e);}finally{mutation(false);}
     }
     form.onsubmit=async e=>{
       e.preventDefault();if(mutating)return;
-      const body={endpoint:endpoint.value.trim(),token:token.value};token.value='';
-      await update(()=>json('/api/mcp/direct',{...send('POST',body),signal:AbortSignal.timeout(50000)}),'Connected. Review and enable individual tools.');
+      const payload=send('POST',{endpoint:endpoint.value.trim(),token:token.value});token.value='';
+      try{await update(()=>json('/api/mcp/direct',{...payload,signal:AbortSignal.timeout(50000)}),'Connected. Review and enable individual tools.');}
+      finally{payload.body='';}
     };
     const connectors=await json('/api/mcp/direct');
     for(const connector of connectors){
@@ -221,7 +223,10 @@
     }
   }
   async function renderMcpConnections() {
-    await renderDirectMcp();
+    // The direct and legacy catalogs are independent. An unavailable direct
+    // endpoint must not hide or block existing managed connectors.
+    try{await renderDirectMcp();}
+    catch(e){$('mcp-direct-list')?.append(node('p','Direct server catalog unavailable. Existing managed connectors can still be used.'));}
     const list=$('mcp-connection-list');
     list.replaceChildren();
     const connections=await json('/api/mcp/connections');
