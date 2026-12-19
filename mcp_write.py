@@ -215,6 +215,9 @@ def prepared(c, project, identifier, digest):
         raise HTTPException(409, 'Proposal is expired, used or unavailable; never retry an unresolved write')
     if not secrets.compare_digest(row['digest'], digest) or not secrets.compare_digest(row['digest'], record_digest(row)):
         raise HTTPException(409, 'Exact operation digest does not match')
+    if c.execute("SELECT 1 FROM mcp_write_proposals WHERE project_id=? AND grant_key=? AND id<>? AND state IN ('unknown','dispatching')",
+                 (project,row['grant_key'],identifier)).fetchone():
+        raise HTTPException(409, 'Unresolved operation on this grant; reconcile before proceeding')
     grant = authorized(project, row['grant_key'])
     if grant.revision != row['revision'] or grant.tool_name != row['tool_name']:
         raise Denied('Write grant changed; review a new proposal')
@@ -236,6 +239,51 @@ async def read_body(request, keys):
         return obj
     except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
         raise HTTPException(422, 'Invalid write approval request') from None
+
+
+PROPOSAL_PREFIX = 'write-proposal:'
+
+def proposal_snapshot(project_id):
+    """Nonsecret exact operator-granted proposal descriptors; never executable writes."""
+    try:
+        return [{'key': PROPOSAL_PREFIX+g.key, 'grant_key':g.key, 'digest':g.revision,
+                 'name':g.tool_name, 'description':g.description, 'parameters':g.parameters,
+                 'fixed_arguments':g.fixed_arguments}
+                for g in grants().values() if g.project_id==project_id]
+    except Denied:
+        return []
+
+def proposal_alias(descriptor):
+    return 'propose_write_'+hashlib.sha256(descriptor['key'].encode()).hexdigest()[:24]
+
+async def create_proposal(db, pid, key, arguments, *, expected_revision=None):
+    """Only discovery and durable pending recording. Never calls tools/call."""
+    with closing(db()) as c:
+        workspace_store.project(c, pid)
+    grant = authorized(pid, key)
+    if expected_revision is not None and grant.revision != expected_revision:
+        raise Denied('Write grant changed; prepare a new turn')
+    validate(grant, arguments)
+    await discover(grant)
+    now = time.time()
+    row = {'id': secrets.token_hex(24), 'project_id': pid, 'grant_key': grant.key,
+           'revision': grant.revision, 'tool_name': grant.tool_name, 'description': grant.description,
+           'arguments': mcp_registry.canonical(arguments).decode(), 'state': 'pending',
+           'created': now, 'expires': now + TTL, 'updated': now, 'result_digest': None}
+    row['digest'] = record_digest(row)
+    with closing(db()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        workspace_store.project(c, pid)
+        if c.execute("""SELECT 1 FROM mcp_write_proposals WHERE project_id=? AND grant_key=?
+            AND (state IN ('unknown','dispatching') OR (arguments=? AND state='pending' AND expires>?))""",
+            (pid, grant.key, row['arguments'], now)).fetchone():
+            raise HTTPException(409, 'Matching write is pending or unresolved; reconcile before proceeding')
+        if authorized(pid, grant.key) != grant:
+            raise Denied('Write grant changed')
+        c.execute("""INSERT INTO mcp_write_proposals
+            (id,project_id,grant_key,revision,tool_name,description,arguments,digest,state,created,expires,updated,result_digest)
+            VALUES (:id,:project_id,:grant_key,:revision,:tool_name,:description,:arguments,:digest,:state,:created,:expires,:updated,:result_digest)""", row)
+        return view(row)
 
 
 def install(app, gateway):
@@ -271,30 +319,16 @@ def install(app, gateway):
         with closing(gateway['db']()) as c:
             pid = project(c, project_id)
         try:
-            grant = authorized(pid, body['grant_key'])
-            validate(grant, body['arguments'])
-            await discover(grant)
-            now = time.time()
-            row = {'id': secrets.token_hex(24), 'project_id': pid, 'grant_key': grant.key,
-                   'revision': grant.revision, 'tool_name': grant.tool_name, 'description': grant.description,
-                   'arguments': mcp_registry.canonical(body['arguments']).decode(), 'state': 'pending',
-                   'created': now, 'expires': now + TTL, 'updated': now, 'result_digest': None}
-            row['digest'] = record_digest(row)
-            with closing(gateway['db']()) as c, c:
-                c.execute('BEGIN IMMEDIATE')
-                project(c, pid)
-                if c.execute("""SELECT 1 FROM mcp_write_proposals WHERE project_id=? AND grant_key=?
-                    AND arguments=? AND (state IN ('unknown','dispatching') OR (state='pending' AND expires>?))""",
-                    (pid, grant.key, row['arguments'], now)).fetchone():
-                    raise HTTPException(409, 'Matching write is pending or unresolved; reconcile before proceeding')
-                if authorized(pid, grant.key) != grant:
-                    raise Denied('Write grant changed')
-                c.execute("""INSERT INTO mcp_write_proposals
-                    (id,project_id,grant_key,revision,tool_name,description,arguments,digest,state,created,expires,updated,result_digest)
-                    VALUES (:id,:project_id,:grant_key,:revision,:tool_name,:description,:arguments,:digest,:state,:created,:expires,:updated,:result_digest)""", row)
-                return view(row)
+            return await create_proposal(gateway['db'], pid, body['grant_key'], body['arguments'])
         except Denied as exc:
             raise HTTPException(403, str(exc)) from None
+
+    @app.get('/api/mcp/write/proposals', dependencies=protected)
+    async def list_proposals(project_id: str):
+        with closing(gateway['db']()) as c:
+            pid = project(c, project_id)
+            return [view(row) for row in c.execute(
+                "SELECT * FROM mcp_write_proposals WHERE project_id=? ORDER BY created DESC LIMIT 50", (pid,))]
 
     @app.get('/api/mcp/write/proposals/{identifier}', dependencies=protected)
     async def receipt(identifier: str, project_id: str):

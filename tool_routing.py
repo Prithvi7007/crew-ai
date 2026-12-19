@@ -94,7 +94,9 @@ def route(req, enabled, previous_user='', prior_github=False, *, infer_repositor
 # Enabled web and installed custom plugins can also be offered without dispatch.
 NO_MCP = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:use\s+)?(?:mcp|external\s+tools|remote\s+tools|tools?)\b", re.I)
 
-def semantic_candidates(req, enabled, routing, plugins=(), mcp_tools=()):
+NO_WRITE = re.compile(r"\b(?:do not|don't|never|without|no)\s+(?:make\s+|propose\s+|perform\s+)?(?:write|edit|change|mutat)",re.I)
+
+def semantic_candidates(req, enabled, routing, plugins=(), mcp_tools=(), write_proposals=()):
     # Negative consent stays a separate authorization decision, never topic routing.
     text = req.content
     blocked = {grant for grant, pattern in (
@@ -103,7 +105,8 @@ def semantic_candidates(req, enabled, routing, plugins=(), mcp_tools=()):
     if NO_PYTHON.search(text):
         blocked.update(p['key'] for p in plugins)
     if NO_MCP.search(text):blocked.update(t['key'] for t in mcp_tools)
-    return runtime_catalog.optional(enabled, routing, blocked, plugins, mcp_tools)
+    if NO_MCP.search(text) or NO_WRITE.search(text):blocked.update(t['key'] for t in write_proposals)
+    return runtime_catalog.optional(enabled, routing, blocked, plugins, mcp_tools, write_proposals)
 
 
 def effective(req, plan):

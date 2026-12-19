@@ -21,6 +21,7 @@ _POLICIES = MappingProxyType({
     'isolated_python': AdapterPolicy('isolated_python','python','python',custom_plugins=True),
     'github_read': AdapterPolicy('github_read','github','github','github_repos'),
     'search': AdapterPolicy('search','search','web'),
+    'mcp_proposal': AdapterPolicy('mcp_proposal','mcp_proposal',None,'write_scope',custom_plugins=True),
     'mcp_read': AdapterPolicy('mcp_read','mcp',None,'mcp_scope',custom_plugins=True),
 })
 

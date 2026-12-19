@@ -24,7 +24,7 @@ class Element {
 async function client(search=''){
   const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   // Preserve the real dialog ancestry so mutation() reaches plugin controls.
-  element('plugin-dialog').append(element('plugin-list'),element('mcp-manager'));element('mcp-manager').append(element('mcp-connection-list'));element('mcp-manager').hidden=true;
+  element('plugin-dialog').append(element('plugin-list'),element('mcp-manager'));element('mcp-manager').append(element('mcp-connection-list'));element('mcp-manager').hidden=true;element('plugin-dialog').append(element('mcp-write-panel'));element('mcp-write-panel').append(element('mcp-write-list'));element('mcp-write-panel').hidden=true;
   const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
   const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
   const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();
@@ -248,4 +248,27 @@ test('managed MCP mutation acknowledgement survives a failed refresh',async()=>{
   await section.children.find(x=>x.textContent==='Disconnect').onclick();
   assert.match(lab.element('plugin-error').textContent,/^Disconnected\. Refresh failed/);
   assert.equal(mutations,2);
+});
+
+
+test('write proposals show exact arguments and require a separate explicit approval',async()=>{
+  const lab=await client(),digest='a'.repeat(64);
+  let proposal={id:'1'.repeat(48),state:'pending',description:'Scoped edit',tool_name:'crew_write_file_scoped',arguments:{path:'notes.md',content:'<script>untrusted</script>'},digest,expires:2000};
+  const approved=[];
+  lab.intercept=(path,opts)=>{
+    if(path==='/api/mcp/write/grants?project_id=personal')return Promise.resolve(response([{key:'scoped'}]));
+    if(path==='/api/mcp/write/proposals?project_id=personal')return Promise.resolve(response([proposal]));
+    if(path==='/api/mcp/write/proposals/'+proposal.id+'/approve?project_id=personal'){
+      approved.push(JSON.parse(opts.body));proposal={...proposal,state:'acknowledged',result_digest:'b'.repeat(64)};return Promise.resolve(response(proposal));
+    }
+  };
+  await lab.element('mcp-writes').onclick();
+  const card=lab.element('mcp-write-list').children[0];
+  const detail=card.children.find(e=>e.tag==='details'),button=card.children.find(e=>e.tag==='button');
+  assert.equal(button.disabled,true);
+  assert.match(detail.children.find(e=>e.tag==='pre').textContent,/<script>untrusted<\/script>/);
+  assert.equal(approved.length,0);
+  detail.open=true;detail.listeners.toggle();assert.equal(button.disabled,false);
+  await button.click();assert.deepEqual(approved,[{digest}]);
+  assert.equal(lab.element('mcp-write-list').children[0].children.some(e=>e.tag==='button'),false);
 });

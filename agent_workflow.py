@@ -27,6 +27,7 @@ import memory_queue
 import model_backend
 import plugin_registry
 import mcp_registry
+import mcp_write
 import runtime_catalog
 import runtime_permissions
 import runtime_authorization
@@ -368,8 +369,8 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 messages.append({'role':'tool','tool_name':name,'content':json.dumps({'executed':False,'error':'Tool budget reached for '+execution_policy.category(name)})})
                 continue
             count+=1
-            plugin=None;code=None;inputs=[];provenance=None;manifest=[];key=None;mcp_tool=None
-            declaration=runtime_catalog.declaration(name,plan['plugins'],plan.get('mcp_tools',[]))
+            plugin=None;code=None;inputs=[];provenance=None;manifest=[];key=None;mcp_tool=None;write_proposal=None
+            declaration=runtime_catalog.declaration(name,plan['plugins'],plan.get('mcp_tools',[]),plan.get('write_proposals',[]))
             adapter=declaration.adapter if declaration else None
             try:
                 if not declaration:raise ValueError('No registered execution adapter for this tool')
@@ -407,6 +408,10 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     if not isinstance(query,str) or not query.strip() or set(args)!={'query'}:raise ValueError('Invalid search query')
                 elif adapter=='github_read':
                     if not plan.get('github_repos'):raise ValueError('GitHub is not authorized for this request')
+                elif adapter=='mcp_proposal':
+                    write_proposal=next((t for t in plan.get('write_proposals',[]) if t['key']==declaration.grant and mcp_write.proposal_alias(t)==name),None)
+                    if not write_proposal:raise ValueError('Write proposal grant is not pinned')
+                    plugin_registry.validate_arguments(write_proposal['parameters'],args)
                 elif adapter=='mcp_read':
                     mcp_tool=next((t for t in plan.get('mcp_tools',[]) if t['key']==declaration.grant and mcp_registry.alias(t)==name),None)
                     if not mcp_tool:raise ValueError('MCP tool is not pinned')
@@ -446,13 +451,14 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             operation=f"{state['generation']}:{index}"
             payload={'name':name,'arguments':args,'files':plan['files'],'plugins':[{'key':p['key'],'digest':p['digest']} for p in plan['plugins']],'workspace':manifest}
             if mcp_tool:payload['mcp_tool']={'key':mcp_tool['key'],'digest':mcp_tool['digest']}
+            if write_proposal:payload['write_proposal']={'key':write_proposal['key'],'digest':write_proposal['digest']}
             receipt=None
             if persistent:
                 with closing(gateway['db']()) as c,c:receipt=agent_ledger.claim(c,run_id,operation,payload)
             if receipt is None:
                 receipt=await runtime_adapters.dispatch(adapter,runtime_adapters.DispatchRequest(
-                    args=args,project_id=req.project_id,frozen_repos=tuple(plan.get('github_repos',())),
-                    code=code,inputs=tuple(inputs),provenance=provenance,mcp_tool=mcp_tool),writer=writer,db=gateway['db'])
+                    args=args,project_id=plan['project_id'] if adapter=='mcp_proposal' else req.project_id,frozen_repos=tuple(plan.get('github_repos',())),
+                    code=code,inputs=tuple(inputs),provenance=provenance,mcp_tool=mcp_tool,write_proposal=write_proposal),writer=writer,db=gateway['db'])
                 if persistent:
                     with closing(gateway['db']()) as c,c:agent_ledger.complete(c,run_id,operation,receipt)
             runtime_adapters.validate_receipt(adapter,receipt)
@@ -501,6 +507,18 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                     budget['fingerprints'][key]='failed'
                     execution_policy.repair(budget,name)
                 writer({'type':'sources','evidence':copy.deepcopy(evidence)})
+            elif receipt['kind']=='mcp_proposal':
+                summary=receipt['result']
+                progressed=summary.get('state')=='pending'
+                if progressed:
+                    # A verified pending record is NOT verified mutation evidence.
+                    evidence.setdefault('write_proposals',[]).append(summary)
+                    writer({'type':'workflow','step':'Write proposal pending — review in Plugins; no file changed'})
+                    writer({'type':'sources','evidence':copy.deepcopy(evidence)})
+                else:
+                    evidence['warnings'].append(summary['error'])
+                    budget['fingerprints'][key]='failed'
+                    execution_policy.repair(budget,name)
             elif receipt['kind']=='mcp':
                 result=receipt['result']
                 acknowledged=not result.get('error')
