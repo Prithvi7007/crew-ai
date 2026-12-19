@@ -25,6 +25,16 @@
   function controls() {
     const mode = byId('tool-mode');
     const off = mode?.value === 'off';
+    const mcp=capabilities.mcp;
+    const status=byId('mcp-availability');
+    if(status)status.textContent=!mcp?'Checking MCP tools…':
+      mode?.value!=='auto'?'MCP: native tools require Auto mode.':
+      mcp.state==='ready'?`MCP: ${mcp.available} native project tool(s) available to the model.`:
+      mcp.state==='partial'?`MCP: ${mcp.available}/${mcp.granted} tools available; check Plugins.`:
+      mcp.state==='not_granted'?'MCP: enable reviewed tools under Plugins.':
+      mcp.state==='not_configured'?'MCP: no connector configured.':
+      mcp.state==='not_connected'?'MCP: connect the reviewed connector under Plugins.':
+      'MCP: unavailable; check connection and project grants under Plugins.';
     if (mode) mode.disabled = busy || pending;
     byId('file-picker').disabled = pending || busy || !enabled('files');
     byId('web-search').disabled = off || busy || !capabilities.search || !enabled('web');
