@@ -178,6 +178,31 @@ remain model-selected; questions about the flow, explicit refusals, Manual
 mode, and Chat-only mode never force proposal creation.
 
 This does not relax the exact schema or grant scope. The model must supply the
-required source arguments; invalid or missing values cannot be silently
+required source arguments (or the explicit user-literal reference below); invalid or missing values cannot be silently
 rewritten or invented. A successful pending preparation is not a read receipt,
 write acknowledgement, or approval.
+
+### Exact literal arguments (lossless model selection)
+
+For byte-sensitive text edits, the current user can name one authorized
+`propose_write_…` function and explicitly supply **exact JSON arguments** as
+the terminal JSON object of the request. For example:
+
+    Use the MCP write proposal preparation tool <authorized alias> with the exact JSON arguments:
+    {"repository":"example/demo","branch":"feature/test","path":"docs/test.md","head":"<exact head>","expected_sha256":"<exact current file hash>","content":"line 1\nline 2\n"}
+
+Use the actual reviewed schema, alias and precondition values for the selected
+grant. JSON escapes are decoded once: `\n` represents LF, `\r\n` represents
+CRLF, and `\\n` represents the literal two-character sequence. No trimming,
+newline conversion, Unicode normalization or model transcription is applied.
+Invalid, duplicate-key, incomplete, out-of-scope or ambiguous terminal objects
+are rejected before a proposal is recorded.
+
+For this explicit request only, the model receives a reference-only proposal
+schema: `{"arguments_ref":"current_user_exact_arguments"}`. It must invoke that
+function; the application binds the verified user-authored argument object
+from the frozen current-turn plan, not model-generated replacement values.
+The reviewed relay schema, scoped grant, discovery and revision rechecks,
+pending digest, human approval and one-shot dispatch remain unchanged.
+Ordinary natural-language edit proposals still use the reviewed argument schema
+and need human review of the exact generated content.
