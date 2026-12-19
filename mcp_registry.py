@@ -43,6 +43,7 @@ class Server:
     epoch: str | None = None
     catalog_digest: str | None = None
     relay_policy: str | None = None
+    direct: bool = False
 
 
 def canonical(value):
@@ -142,6 +143,10 @@ def config():
         policy=catalog_hash(server)
         if record and record['catalog_digest']==policy:
             legacy[sid]=bound(server,record['epoch'],policy)
+    import mcp_direct
+    direct=mcp_direct.servers()
+    # Legacy operator-owned IDs retain priority; direct connectors are separate.
+    legacy.update({k:v for k,v in direct.items() if k not in legacy and k not in managed})
     return legacy
 
 
@@ -222,6 +227,12 @@ def snapshot(enabled=None):
 
 
 def credential(server):
+    if server.direct:
+        import mcp_direct
+        try:record=mcp_direct.load(server.id)
+        except mcp_direct.Unavailable:raise McpUnavailable('MCP connector unavailable') from None
+        if not record or record['epoch']!=server.epoch or record['endpoint']!=server.endpoint:raise McpUnavailable('MCP connector changed')
+        return record['token']
     if server.epoch is not None:
         try:record=mcp_connections.load(server.id)
         except mcp_connections.ConnectionError:raise McpUnavailable('MCP credential storage unavailable') from None
@@ -235,6 +246,19 @@ def credential(server):
 
 
 async def _server_rpc(server,token,method,params):
+    if server.direct:
+        import mcp_direct
+        try:
+            record=mcp_direct.load(server.id)
+            if not record or record['epoch']!=server.epoch or record['token']!=token:raise mcp_direct.Unavailable('MCP connector changed')
+            expected=None
+            if method=='tools/call':
+                name=params['name']
+                t=next((t for t,v in mcp_direct.reviewed(record,'read') if t['name']==name),None)
+                if not t:raise mcp_direct.Unavailable('Read tool approval revoked')
+                expected=t['fingerprint']
+            return await mcp_direct.request(record,method,params,expected=expected)
+        except mcp_direct.Unavailable:raise mcp_transport.McpTransportError('Direct MCP request unavailable') from None
     kwargs={'relay_policy':server.relay_policy} if server.relay_policy else {}
     return await mcp_transport.rpc(server.endpoint,token,method,params,**kwargs)
 
@@ -270,7 +294,10 @@ async def discover(server_id):
     server=configured.get(server_id)
     if server is None:raise McpUnavailable('MCP server is not configured')
     try:
-        approved=await _discover(server,credential(server))
+        if server.direct:
+            import mcp_direct
+            approved=await mcp_direct.discover_reads(server)
+        else:approved=await _discover(server,credential(server))
         if config().get(server_id)!=server:raise McpUnavailable('MCP policy changed during discovery')
         _CACHE[server_id]=(time.monotonic()+TTL,tuple(approved),server)
         return deepcopy(approved)
@@ -324,7 +351,8 @@ def availability(enabled):
     result={'granted':len(selected),'configured':0,'connected':0,'available':0,'state':'not_configured'}
     try:
         legacy,managed=catalogs()
-        result['configured']=len(legacy)+len(managed)
+        import mcp_direct
+        result['configured']=len(legacy)+len(managed)+len(mcp_direct.records())
         result['available']=len(snapshot(selected))
         if not result['configured']:return result
         for server in config().values():
@@ -364,7 +392,8 @@ async def call(server,frozen,args):
     if not isinstance(content,list) or not content or any(not isinstance(p,dict) or p.get('type')!='text' or not isinstance(p.get('text'),str) for p in content):
         return {'error':'MCP result has no supported text evidence'}
     # Redact the connector's own credential even if an operator's server echoes it.
-    text='\n'.join(p['text'] for p in content).replace(token,'[REDACTED]')
+    text='\n'.join(p['text'] for p in content)
+    if token:text=text.replace(token,'[REDACTED]')
     data=text.encode()
     if not text.strip():return {'error':'MCP result has no usable text evidence'}
     if len(data)>MAX_OUTPUT_BYTES:
