@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import plugin_registry
 import mcp_registry
+import mcp_write
 import mcp_connections
 import mcp_transport
 import github_tools
@@ -110,6 +111,9 @@ def freeze(c, req):
     enabled = project['settings']['plugins']
     custom = plugin_registry.resolve(c,[k for k in enabled if not mcp_registry.is_grant(k)])
     mcp_tools=mcp_registry.snapshot(enabled) if getattr(req,'tool_mode','manual')=='auto' else []
+    write_proposals=mcp_write.proposal_snapshot(project['id']) if getattr(req,'tool_mode','manual')=='auto' else []
+    # Operator-owned project grants authorize proposal creation only. Never persist them as read plugin grants.
+    offered_grants=[*enabled,*(p['key'] for p in write_proposals)]
     previous = ''
     prior = None
     if req.conversation_id and getattr(req,'tool_mode','manual') == 'auto':
@@ -127,7 +131,7 @@ def freeze(c, req):
     # when a prior read succeeded. Do not force GitHub for a missing connector.
     mcp_requested=bool(re.search(r'\bmcp\b',req.content,re.I) and not tool_routing.NO_MCP.search(req.content))
     infer_repository_github=explicit_github or not (mcp_requested or
-        (mcp_tools and not tool_routing.NO_MCP.search(req.content) and not github_continuation))
+        ((mcp_tools or write_proposals) and not tool_routing.NO_MCP.search(req.content) and not github_continuation))
     task=repository_tasks.task(req.content,prior,github_tools.allowed(project['id'])) if getattr(req,'tool_mode','manual')=='auto' and infer_repository_github else None
     diagnostic=bool(task and task['kind']=='diagnostic')
     if getattr(req,'tool_mode','manual')=='auto' and infer_repository_github and 'github' not in enabled and not diagnostic:
@@ -145,7 +149,8 @@ def freeze(c, req):
         routing['reasons'].append('Contextual repository evidence contract: '+task['kind'])
         if prior:
             routing['github_followup']=True
-    candidates=tool_routing.semantic_candidates(req,enabled,routing,custom,mcp_tools)
+    candidates=tool_routing.semantic_candidates(req,offered_grants,routing,custom,mcp_tools,write_proposals)
+    write_proposals=[p for p in write_proposals if mcp_write.proposal_alias(p) in candidates]
     mcp_tools=[t for t in mcp_tools if mcp_registry.alias(t) in candidates]
     if routing['mode']=='auto' and not tool_routing.NO_MCP.search(req.content) and (mcp_requested or any(mcp_registry.is_grant(k) for k in enabled)):
         routing['mcp_availability']=mcp_registry.availability(enabled)
@@ -200,7 +205,7 @@ def freeze(c, req):
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
     working=conversation_context.snapshot(c,req.conversation_id,enabled,github_repos) if routing.get('selection_policy')=='native-context-v2' else None
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
-            'enabled':list(enabled),'plugins':custom,'mcp_tools':mcp_tools,'mcp_scope':[t['key'] for t in mcp_tools],'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'tool_runtime':runtime_catalog.VERSION,'permission_contract':runtime_permissions.VERSION,'source_contract':source_contract.VERSION,'agent_controller':agent_control.VERSION,'github_recovery':agent_control.GITHUB_RECOVERY_VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
+            'enabled':[*enabled,*(p['key'] for p in write_proposals)],'plugins':custom,'write_proposals':write_proposals,'write_scope':[p['key'] for p in write_proposals],'mcp_tools':mcp_tools,'mcp_scope':[t['key'] for t in mcp_tools],'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'tool_runtime':runtime_catalog.VERSION,'permission_contract':runtime_permissions.VERSION,'source_contract':source_contract.VERSION,'agent_controller':agent_control.VERSION,'github_recovery':agent_control.GITHUB_RECOVERY_VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
 
 
 def install(app,gateway):

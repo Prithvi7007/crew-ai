@@ -127,7 +127,19 @@
       return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password ? u.href : null;
     } catch { return null; }
   }
+  function renderWriteProposals(parent,evidence){
+    parent.querySelector('.write-proposal-evidence')?.remove();
+    if(!evidence.write_proposals?.length)return;
+    const section=node('section',undefined,'write-proposal-evidence');
+    section.append(node('strong','Write proposal prepared — no write executed by the model'));
+    for(const proposal of evidence.write_proposals){
+      section.append(node('p','Proposal '+proposal.proposal_id+' · exact SHA-256 '+proposal.digest));
+    }
+    section.append(node('p','Review the exact arguments and current status in Plugins → Write approvals.'));
+    parent.append(section);
+  }
   function renderSources(parent, evidence) {
+    renderWriteProposals(parent,evidence);
     parent.querySelector('.research-sources')?.remove();
     if (!evidence.sources?.length && !evidence.warnings?.length) return;
     const details = node('details', undefined, 'research-sources');

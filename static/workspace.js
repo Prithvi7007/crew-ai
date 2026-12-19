@@ -224,7 +224,60 @@
     try{await renderMcpConnections();}catch(e){$('plugin-error').textContent='Connection catalog unavailable.';}
     finally{mutation(false);}
   };
+  const writeUrl=(path,pid)=>path+'?project_id='+encodeURIComponent(pid);
+  let writeSeq=0;
+  async function renderWriteApprovals(){
+    const own=++writeSeq,pid=project.id,panel=$('mcp-write-panel'),list=$('mcp-write-list'),status=$('mcp-write-status');
+    status.textContent='Loading proposals…';
+    const [grants,proposals]=await Promise.all([
+      json(writeUrl('/api/mcp/write/grants',pid)),
+      json(writeUrl('/api/mcp/write/proposals',pid))
+    ]);
+    if(own!==writeSeq || pid!==project.id || panel.hidden)return;
+    list.replaceChildren();
+    status.textContent=grants.length?grants.length+' operator-approved scope(s). Ask the model in Auto mode to prepare an edit.':'No write scopes configured for this project. Writes are disabled.';
+    for(const proposal of proposals){
+      const card=node('section');card.className='plugin-card';
+      card.append(node('strong',proposal.tool_name),node('p',proposal.description),node('p','State: '+proposal.state));
+      const detail=node('details');detail.append(node('summary','Review exact arguments and SHA-256'));
+      const review=node('pre',JSON.stringify(proposal.arguments,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));review.className='mcp-write-review';
+      detail.append(review,node('p','Digest: '+proposal.digest),node('p','Expires: '+new Date(proposal.expires*1000).toLocaleString()));
+      if(proposal.result_digest)detail.append(node('p','Acknowledgement digest: '+proposal.result_digest));
+      card.append(detail);
+      if(proposal.state==='pending'){
+        const approve=node('button','Approve exact write once');approve.type='button';approve.disabled=true;
+        detail.addEventListener('toggle',()=>{approve.disabled=!detail.open || mutating;});
+        approve.onclick=async()=>{
+          if(mutating || pid!==project.id || own!==writeSeq || !detail.open)return;
+          if(!confirm('Execute this exact write once? Review the displayed arguments and SHA-256 before confirming. An unknown result must not be retried.'))return;
+          mutation(true);
+          try{
+            const result=await json(writeUrl('/api/mcp/write/proposals/'+encodeURIComponent(proposal.id)+'/approve',pid),
+              {...send('POST',{digest:proposal.digest}),signal:AbortSignal.timeout(60000)});
+            status.textContent=result.state==='acknowledged'?'Provider acknowledged the approved write. Review the actual target before further changes.':'Write outcome uncertain. Inspect target; do not retry.';
+          }catch(e){status.textContent='Approval result unavailable: '+e.message+'. Refresh status before taking further action.';}
+          finally{mutation(false);await renderWriteApprovals().catch(e=>{status.textContent='Refresh failed; do not repeat approval: '+e.message;});}
+        };
+        card.append(approve);
+      }else if(['unknown','dispatching_or_unknown'].includes(proposal.state)){
+        card.append(node('p','An unresolved write may have changed the target. Do not retry; reconcile it first.'));
+      }
+      list.append(card);
+    }
+    if(!proposals.length)list.append(node('p','No proposals yet.'));
+  }
+  if($('mcp-writes'))$('mcp-writes').onclick=async()=>{
+    if(mutating)return;
+    const panel=$('mcp-write-panel');panel.hidden=!panel.hidden;$('mcp-writes').setAttribute('aria-expanded',String(!panel.hidden));
+    if(panel.hidden){++writeSeq;$('mcp-write-list').replaceChildren();return;}
+    try{await renderWriteApprovals();}catch(e){$('mcp-write-status').textContent=e.message;}
+  };
+  if($('mcp-write-refresh'))$('mcp-write-refresh').onclick=async()=>{
+    if(mutating)return;
+    try{await renderWriteApprovals();}catch(e){$('mcp-write-status').textContent=e.message;}
+  };
   $('plugin-dialog').addEventListener('close',()=>{
+    if($('mcp-write-panel')){++writeSeq;$('mcp-write-panel').hidden=true;$('mcp-writes').setAttribute('aria-expanded','false');$('mcp-write-list').replaceChildren();}
     if($('mcp-manager')){$('mcp-manager').hidden=true;$('mcp-manage').setAttribute('aria-expanded','false');$('mcp-connection-list').replaceChildren();}
   });
   if($('mcp-refresh'))$('mcp-refresh').onclick=async()=>{

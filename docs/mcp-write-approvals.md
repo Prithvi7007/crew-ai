@@ -137,3 +137,30 @@ general shell access is implemented by this relay. The existing 32 KiB
 serialized write-argument transport boundary applies; this is not a model
 token budget. Large source changes require a separate reviewed patch/upload
 design. Never split a single edit into unreviewed mutations.
+
+
+## v0.14.0 — model-prepared, human-executed proposals
+
+When Auto mode is active and an operator-installed write grant belongs to the
+current project, the native tool registry offers a uniquely named **proposal
+preparation** function derived from its pinned schema and fixed arguments.
+It is not the provider's write function. It rechecks the exact project,
+credential/catalog revision and schema at dispatch, performs read-only
+discovery, and records a pending proposal. It cannot invoke `tools/call`,
+provide approval, or modify a file. Manual/Chat-only mode, explicit refusal of
+MCP or writes, missing grants, or revoked/rotated policies deny proposal use.
+No read tool grants or connector credentials are changed.
+
+Plugins → Write approvals displays the current project's durable proposals,
+including all exact arguments, digest and expiration. The user must expand the
+review then confirm the one-shot approval action. The browser sends only the
+proposal ID, project and digest on approval. A server-owned receipt distinguishes
+a pending proposal from a provider acknowledgement. Unresolved outcomes block
+other approvals/proposals for that same grant; inspect the target before
+continuing. No automatic mutation retry or implicit approval is available.
+
+This increment intentionally does not grant branch creation, test initiation,
+commit/push, pull request creation or production access. Production remains
+write-disabled until the merged Bridge image and dedicated relay are staged
+against a disposable feature checkout, real Qwen4 is accepted, and an exact
+activation plan receives separate approval.

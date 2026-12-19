@@ -387,3 +387,18 @@ reviewed relay/catalog and explicit user/project grants require a separate
 approved production rollout; production write workflows remain disabled
 until separately scoped, reviewed and live-tested. This release metadata
 change alone does not deploy or enable tools.
+
+### v0.14.0: first autonomous-development vertical slice
+
+The dynamic registry offers project-bound, operator-configured write **proposal**
+capabilities to the model; actual source mutation is never a model-callable
+capability. The trusted approval service performs discovery, exact one-use
+digest approval, atomic dispatch claim, and conservative receipt handling.
+The Plugins approval panel shows exact arguments, expiry and actual state.
+Unknown outcomes block different pending proposals on the same grant.
+The Bridge scoped-write provider is separately merged (PR #44), but its
+running image and the dedicated private write relay still require isolated
+acceptance and explicit activation. Existing read connector and existing
+development worktrees are preserved. Branch, test, push and PR operations
+must be implemented as separately reviewed capabilities rather than exposing
+the unrestricted Bridge interface.

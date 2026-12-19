@@ -7,6 +7,8 @@ from typing import Awaitable, Callable, Mapping
 
 import agent_ledger
 import mcp_registry
+import mcp_write
+from fastapi import HTTPException
 import mcp_transport
 import github_tools
 import httpx
@@ -26,6 +28,7 @@ class DispatchRequest:
     inputs: tuple = ()
     provenance: dict | None = None
     mcp_tool: dict | None = None
+    write_proposal: dict | None = None
 
 
 async def _handle_search(request: DispatchRequest, *, writer, db) -> dict:
@@ -96,9 +99,25 @@ async def _handle_mcp(request: DispatchRequest, *, writer, db) -> dict:
     return {'kind':'mcp','result':result}
 
 
+async def _handle_proposal(request: DispatchRequest, *, writer, db) -> dict:
+    writer({'type':'workflow','step':'Preparing exact write proposal for human review'})
+    frozen=request.write_proposal
+    try:
+        if not frozen or not request.project_id:raise mcp_write.Denied('Missing pinned proposal scope')
+        row=await mcp_write.create_proposal(db,request.project_id,frozen['grant_key'],request.args,
+                                           expected_revision=frozen['digest'])
+        # Never return credentials, mutation receipts or source content; this is only a pending record.
+        result={'proposal_id':row['id'],'digest':row['digest'],'state':'pending',
+                'message':'No write executed. Review exact arguments in Plugins → Write approvals.'}
+    except (mcp_write.Denied,HTTPException) as exc:
+        result={'error':str(exc.detail) if isinstance(exc,HTTPException) else str(exc)}
+    return {'kind':'mcp_proposal','result':result}
+
+
 _REGISTRY: Mapping[str, Callable[..., Awaitable[dict]]] = MappingProxyType({
     'search': _handle_search,
     'mcp_read': _handle_mcp,
+    'mcp_proposal': _handle_proposal,
     'github_read': _handle_github_read,
     'isolated_python': _handle_isolated_python,
 })
@@ -134,6 +153,12 @@ def validate_receipt(adapter: str, receipt: dict) -> None:
         valid = isinstance(receipt.get('result'),dict)
         if valid and policy.receipt_kind == 'python':
             valid = isinstance(receipt['result'].get('artifacts'),list)
+        if valid and policy.receipt_kind == 'mcp_proposal':
+            result=receipt['result']
+            valid=(set(result)=={'error'} and isinstance(result['error'],str) or
+                   set(result)=={'proposal_id','digest','state','message'} and result['state']=='pending'
+                   and all(isinstance(v,str) and v for v in result.values())
+                   and len(result['proposal_id'])==48 and mcp_write.HEX.fullmatch(result['digest']) is not None)
         if valid and policy.receipt_kind == 'mcp':
             result=receipt['result']
             valid=set(result) in ({'text'},{'error'}) and all(isinstance(v,str) and bool(v.strip()) for v in result.values())

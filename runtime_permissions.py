@@ -100,6 +100,8 @@ def decide(
         return _deny("grant_revoked")
 
     # Capability metadata, not prompt text, governs dispatch.
+    if decl_grant.startswith('write-proposal:') != (decl_adapter == 'mcp_proposal'):
+        return _deny("adapter_grant_mismatch")
     if decl_grant.startswith('mcp:') != (decl_adapter == 'mcp_read'):
         return _deny("adapter_grant_mismatch")
     if decl_grant in _BUILTIN_ADAPTERS:
@@ -111,7 +113,7 @@ def decide(
         return _deny("malformed_declaration")
     if decl_scope:
         scope = _strings(frozen_scope)
-        if decl_adapter == 'mcp_read' and (not scope or decl_grant not in scope):
+        if decl_adapter in ('mcp_read','mcp_proposal') and (not scope or decl_grant not in scope):
             return _deny("mcp_scope_mismatch")
         if not scope:
             return _deny("empty_frozen_scope")
