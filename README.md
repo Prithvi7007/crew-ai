@@ -142,8 +142,7 @@ all tools initially remain disabled. No separate relay or provider is needed.
 
 - Review an eligible read tool, then enable it in the current project's tool
   list. Remote read-only annotations are hints, not authorization.
-- For a development write tool, select the repository and **Enable with
-  approval**. The existing proposal engine then lets Qwen4 prepare an action;
+- For a Development Bridge action, **Enable with approval**. The exact proposal explicitly names any required repository; the Bridge enforces its own allowlist. The existing proposal engine then lets Qwen4 prepare an action;
   the human must review and approve the exact arguments/digest before it runs.
   Provider acknowledgement is not independent evidence that a change occurred.
 - Refresh on schema changes; a changed contract is unavailable until reviewed
@@ -151,11 +150,17 @@ all tools initially remain disabled. No separate relay or provider is needed.
   An already-dispatched operation may finish.
 
 This first direct connector supports Streamable HTTP (JSON or SSE responses,
-including negotiated sessions) with flat primitive tool argument schemas and
-public HTTPS IPv4 endpoints with bearer authentication. The built-in private
+including negotiated sessions) with flat primitive schemas for public HTTPS IPv4 endpoints with bearer
+authentication; the private Bridge also supports its native array/nullable parameters. The built-in private
 Bridge is the only direct loopback endpoint. OAuth, stdio, legacy SSE GET
 transport and complex argument schemas are not supported in this version.
-The private Bridge's source-development tools are available for review;
-root terminal, release, deployment, host maintenance and other privileged
-Bridge tools are excluded. Existing operator-configured connectors and scoped
-write relays remain supported without migration.
+The private Bridge exposes its live advertised catalog, including its native
+repository, diagnostics, REA, terminal, maintenance and release operations.
+Use **Refresh tools**, then **Enable all Bridge tools** in the desired project
+to review read-only operations and enable approval-gated proposals in one
+step. Only reviewed read operations execute directly; unknown/new operations
+are approval-only, and newly discovered or changed tools require review.
+The Bridge retains repository authorization, host approval and release gates.
+Approved Bridge responses are saved as bounded provider receipts; they do not
+prove an external mutation succeeded. Existing operator-configured connectors
+and scoped write relays remain unchanged.

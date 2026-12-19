@@ -141,6 +141,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             evidence,_,messages=await research_chat.prepare(req,c,previous)
             live=workspace_store.project(c,req.project_id)['settings']['plugins']
             live_repos=set(github_tools.allowed(workspace_store.key(req.project_id))) & set(plan.get('github_repos',[])) if 'github' in live else set()
+            live=[*live,*(p['key'] for p in mcp_write.proposal_snapshot(workspace_store.key(req.project_id)))]
         working=conversation_context.current(plan.get('working_memory'),live,live_repos)
         memory_note=conversation_context.message(working)
         if memory_note and request_size([memory_note]+messages,schemas)<=capacity:
@@ -192,7 +193,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             note={'role':'system','content':('Authorized pending-proposal preparation functions: '+(', '.join(sorted(proposal_names)) if proposal_names else 'none')+'. '
                 'These are server-dispatched proposal tools, independent of read discovery. Use the exact offered schema. For a reference-only tool, send only its exact arguments_ref value; the server binds the current user’s literal JSON arguments. Otherwise use the current user’s requested content, scope and preconditions. Do not invent missing arguments, silently change requested values, or claim creation before an actual pending result. '
                 'A pending result is only a proposal for review in Plugins → Write approvals. It is never approval, a mutation receipt, or evidence that a file changed. '
-                +('The current user explicitly requests a pending proposal. Use an appropriate authorized proposal function if the exact required arguments are available; otherwise clearly report why a pending proposal cannot be prepared.' if proposal_required else 'Use only for a current request to propose an edit.'))}
+                +('The current user explicitly requests a pending proposal. Use an appropriate authorized proposal function if the exact required arguments are available; otherwise clearly report why a pending proposal cannot be prepared.' if proposal_required else 'Use only for a current request to prepare an operation requiring approval.'))}
             if request_size([note]+messages,schemas)<=capacity:messages.insert(0,note)
         if candidates:
             guidance={'role':'system','content':'Tools authorized for this turn: '+', '.join(s['function']['name'] for s in schemas)+'. The following are optional: '+', '.join(candidates)+'. Current tool results and source excerpts override historical assistant statements about capability availability. Choose the authorized native function matching the CURRENT user request, even for short or implicit follow-ups. '

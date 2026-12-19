@@ -125,9 +125,17 @@ def authorized(project, key):
 
 def validate(grant, args):
     try:
-        plugin_registry.validate_arguments(grant.parameters, args)
+        import mcp_direct
+        bridge=grant.direct_id and grant.endpoint==mcp_direct.LOCAL
+        if bridge:mcp_direct.validate_bridge_arguments(grant.parameters,args)
+        else:plugin_registry.validate_arguments(grant.parameters,args)
         payload = mcp_registry.canonical(args)
-        if len(payload) > MAX_ARGS or any(grant.token and isinstance(v, str) and grant.token in v for v in args.values()):
+        def contains_token(value):
+            if isinstance(value,str):return bool(grant.token and grant.token in value)
+            if isinstance(value,list):return any(contains_token(v) for v in value)
+            if isinstance(value,dict):return any(contains_token(k) or contains_token(v) for k,v in value.items())
+            return False
+        if len(payload) > (mcp_direct.BRIDGE_MAX_ARGS if bridge else MAX_ARGS) or contains_token(args):
             raise ValueError()
         if any(mcp_registry.canonical(args[k]) != mcp_registry.canonical(v)
                for k, v in grant.fixed_arguments.items()):
@@ -195,6 +203,8 @@ def schema(c):
         arguments TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
         created REAL NOT NULL, expires REAL NOT NULL, updated REAL NOT NULL,
         result_digest TEXT)""")
+    if 'result_text' not in {r[1] for r in c.execute('PRAGMA table_info(mcp_write_proposals)')}:
+        c.execute('ALTER TABLE mcp_write_proposals ADD COLUMN result_text TEXT')
 
 
 def record_digest(row):
@@ -225,7 +235,8 @@ def view(row):
             'tool_name': row['tool_name'], 'description': row['description'],
             'arguments': json.loads(row['arguments']), 'digest': row['digest'],
             'state': state, 'created': row['created'], 'expires': row['expires'],
-            'updated': row['updated'], 'result_digest': row['result_digest']}
+            'updated': row['updated'], 'result_digest': row['result_digest'],
+            **({'result_text':dict(row)['result_text']} if dict(row).get('result_text') is not None else {})}
 
 
 def prepared(c, project, identifier, digest):
@@ -245,11 +256,11 @@ def prepared(c, project, identifier, digest):
     return grant, args
 
 
-async def read_body(request, keys):
+async def read_body(request, keys, *, max_bytes=65536):
     try:
         data = bytearray()
         async for chunk in request.stream():
-            if len(data) + len(chunk) > 65536:
+            if len(data) + len(chunk) > max_bytes:
                 raise ValueError()
             data.extend(chunk)
         obj = mcp_transport.strict_json(data)
@@ -302,7 +313,7 @@ def bind_exact_proposal(project_id, prefix, payload, descriptors):
     if len(names) != 1 or len(matches) != 1:
         raise Denied('Exact JSON arguments require one named authorized proposal tool in this project')
     try:
-        if payload is None or len(payload.encode('utf-8')) > MAX_ARGS * 6:
+        if payload is None or len(payload.encode('utf-8')) > 1024*1024*6:
             raise ValueError()
         args = mcp_transport.strict_json(payload)
         d = matches[0]
@@ -324,7 +335,10 @@ def proposal_model_arguments(descriptor, args):
     if 'exact_arguments' in descriptor:
         plugin_registry.validate_arguments(REFERENCE_SCHEMA, args)
         args = descriptor['exact_arguments']
-    plugin_registry.validate_arguments(descriptor['parameters'], args)
+    if descriptor['grant_key'].startswith('direct-'):
+        import mcp_direct
+        mcp_direct.validate_bridge_arguments(descriptor['parameters'],args)
+    else:plugin_registry.validate_arguments(descriptor['parameters'],args)
     return args
 
 
@@ -385,7 +399,7 @@ def install(app, gateway):
     @app.post('/api/mcp/write/proposals', dependencies=protected)
     async def propose(request: Request, project_id: str):
         same_origin(request)
-        body = await read_body(request, {'grant_key', 'arguments'})
+        body = await read_body(request, {'grant_key', 'arguments'}, max_bytes=1024*1024+4096)
         if not isinstance(body['grant_key'], str):
             raise HTTPException(422, 'Invalid grant key')
         with closing(gateway['db']()) as c:
@@ -434,28 +448,37 @@ def install(app, gateway):
         except Denied as exc:
             raise HTTPException(403, str(exc)) from None
 
-        state, result_digest = 'unknown', None
+        state, result_digest, result_text = 'unknown', None, None
         try:
             result = await rpc(grant, 'tools/call', {'name': grant.tool_name, 'arguments': args})
             # Even a provider-declared error might follow a mutation. Never assume
             # it did not happen; never retry. Only explicit valid acknowledgements count.
             content = result.get('content')
-            if result.get('isError') is False and isinstance(content, list) and content and all(
+            if isinstance(content, list) and content and all(
                 isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str)
                 and p['text'].strip() for p in content
             ):
-                result_digest = mcp_registry.digest(result)
-                state = 'acknowledged'
+                if result.get('isError') is False:
+                    result_digest = mcp_registry.digest(result)
+                    state = 'acknowledged'
+                # Only the private Bridge: keep bounded provider result text,
+                # including errors, so ticket/job IDs can be reconciled.
+                import mcp_direct
+                if grant.direct_id and grant.endpoint==mcp_direct.LOCAL:
+                    text='\n'.join(p['text'] for p in content)
+                    if grant.token:text=text.replace(grant.token,'[REDACTED]')
+                    data=text.encode()
+                    result_text=text if len(data)<=32768 else data[:32768].decode('utf-8','ignore')+' [truncated]'
         except (mcp_transport.McpTransportError, ValueError, TypeError, AttributeError, KeyError,
                 OverflowError, RecursionError):
             pass
         except asyncio.CancelledError:
             raise
         finally:
-            # No external response text (or potential echoed secret) enters receipts.
+            # Only bounded, explicitly approved private Bridge results enter receipts.
             with closing(gateway['db']()) as c, c:
-                c.execute("""UPDATE mcp_write_proposals SET state=?,result_digest=?,updated=?
+                c.execute("""UPDATE mcp_write_proposals SET state=?,result_digest=?,result_text=?,updated=?
                     WHERE id=? AND project_id=? AND state='dispatching'""",
-                    (state, result_digest, time.time(), identifier, pid))
+                    (state, result_digest, result_text, time.time(), identifier, pid))
         with closing(gateway['db']()) as c:
             return view(get(c, pid, identifier))

@@ -402,3 +402,21 @@ acceptance and explicit activation. Existing read connector and existing
 development worktrees are preserved. Branch, test, push and PR operations
 must be implemented as separately reviewed capabilities rather than exposing
 the unrestricted Bridge interface.
+
+
+### Direct private Development Bridge parity
+
+The private loopback Bridge now discovers the live supported catalog rather than
+a ten-operation filter. A single explicit project action enables reviewed
+read-only operations and approval-only proposals. The exact proposal names
+its target repository; the Bridge's own allowlist and policy are authoritative.
+Existing repository-scoped reviews are not silently widened. An explicit
+bulk review replaces scope only for the current project; other project reviews
+must not be overwritten. Changed or new contracts need renewed review.
+
+Native Bridge array/nullable arguments, bounded payload sizes and approved
+provider responses (tickets/job IDs included) support sequential workflows.
+Receipt continuation remains conversation-scoped and does not grant authority,
+prove a mutation, replay operations, or bypass independent Bridge host/release
+gates. Other MCP connectors retain their existing policy. CI and live staging
+must confirm the full running catalog; no live rollout is part of this change.

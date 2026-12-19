@@ -315,7 +315,10 @@ def check_selection(enabled, previous=()):
 
 
 def validated_arguments(tool,args,*,max_bytes=8192):
-    plugin_registry.validate_arguments(tool['parameters'],args)
+    if tool.get('server_id','').startswith('direct-'):
+        import mcp_direct
+        mcp_direct.validate_bridge_arguments(tool['parameters'],args)
+    else:plugin_registry.validate_arguments(tool['parameters'],args)
     if len(canonical(args))>max_bytes:
         raise ValueError('MCP arguments exceed resource policy')
 
@@ -396,6 +399,6 @@ async def call(server,frozen,args):
     if token:text=text.replace(token,'[REDACTED]')
     data=text.encode()
     if not text.strip():return {'error':'MCP result has no usable text evidence'}
-    if len(data)>MAX_OUTPUT_BYTES:
+    if len(data)>(262144 if server.direct and server.endpoint=='http://127.0.0.1:8777/mcp' else MAX_OUTPUT_BYTES):
         return {'error':'MCP output exceeds the evidence resource limit'}
     return {'text':text}
