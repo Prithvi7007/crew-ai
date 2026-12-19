@@ -14,6 +14,7 @@ import plugin_registry
 import mcp_registry
 import mcp_write
 import mcp_connections
+import mcp_direct
 import mcp_transport
 import github_tools
 import agent_control
@@ -294,6 +295,55 @@ def install(app,gateway):
         with closing(gateway['db']()) as c:
             return [{**b,'key':b['id'],'installed':True,'runtime':'builtin'} for b in plugin_registry.BUILTINS]+[
                 plugin_registry.descriptor(r) for r in c.execute('SELECT * FROM tool_plugins WHERE installed=1 ORDER BY id,version')]+mcp_registry.snapshot()
+
+    def direct_origin(request):
+        expected=gateway.get('ORIGIN') or str(request.base_url).rstrip('/')
+        if request.headers.get('origin')!=expected:raise HTTPException(403,'MCP connector changes require same-origin access')
+
+    @app.get('/api/mcp/direct',dependencies=protected)
+    async def direct_list():
+        return [mcp_direct.view(r) for r in mcp_direct.records()]
+
+    @app.post('/api/mcp/direct',dependencies=protected)
+    async def direct_connect(request:Request):
+        direct_origin(request)
+        body=await mcp_write.read_body(request,{'endpoint','token'})
+        try:return await mcp_direct.connect(body['endpoint'],body['token'])
+        except (mcp_direct.Unavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP connection failed; check endpoint, authentication and supported tools') from None
+
+    @app.post('/api/mcp/direct/{identifier}/review',dependencies=protected)
+    async def direct_review(identifier:str,request:Request):
+        direct_origin(request)
+        body=await mcp_write.read_body(request,{'name','mode','project_id','fingerprint','repository'})
+        if not all(isinstance(body[k],str) for k in ('name','mode','project_id','fingerprint')) or (body['repository'] is not None and not isinstance(body['repository'],str)):
+            raise HTTPException(422,'Invalid tool review')
+        with closing(gateway['db']()) as c:
+            project_id=store.project(c,body['project_id'])['id']
+        try:
+            result=await mcp_direct.review(identifier,body['name'],body['mode'],project_id,body['fingerprint'],body['repository'])
+            mcp_registry._CACHE.pop(identifier,None)
+            if body['mode']=='read':await mcp_registry.discover(identifier)
+            return result
+        except (mcp_direct.Unavailable,mcp_registry.McpUnavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP tool review failed or its schema changed; refresh and review again') from None
+
+    @app.post('/api/mcp/direct/{identifier}/refresh',dependencies=protected)
+    async def direct_refresh(identifier:str,request:Request):
+        direct_origin(request)
+        try:
+            result=await mcp_direct.refresh(identifier)
+            mcp_registry._CACHE.pop(identifier,None)
+            await mcp_registry.discover(identifier)
+            return result
+        except (mcp_direct.Unavailable,mcp_registry.McpUnavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP discovery failed') from None
+
+    @app.delete('/api/mcp/direct/{identifier}',dependencies=protected)
+    async def direct_disconnect(identifier:str,request:Request):
+        direct_origin(request)
+        try:
+            await mcp_direct.disconnect(identifier)
+            mcp_registry._CACHE.pop(identifier,None)
+            return {'disconnected':True}
+        except (mcp_direct.Unavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP disconnect failed') from None
 
     @app.get('/api/mcp/connections',dependencies=protected)
     async def mcp_connections_status():
