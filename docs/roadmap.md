@@ -371,8 +371,7 @@ repository status tool, cleared the discovery cache, and requested a native
 MCP call. Qwen4 reported the exact live branch and HEAD from one verified
 runtime receipt; the cache recovered and no other tool executed. Runtime
 metadata reported the existing 262144-token context limit (the acceptance
-prompt used 32768 tokens of available context, not a full-context stress
-test). The progress execution policy was preserved.
+request configured a 32768-token context, not a full-context stress test). The progress execution policy was preserved.
 
 The test rejected invalid bearer/policy, unreviewed writes, repository and
 endpoint overrides, protected paths, and undiscovered grants. Disconnect
