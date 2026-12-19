@@ -123,3 +123,29 @@ receipt. Check that write tools and repository overrides are denied and that
 disconnect stops dispatch. Do not use a live production project or alter the
 current Bridge feature branch. Production activation remains a separate
 reviewed operation.
+
+
+## Native MCP availability and troubleshooting
+
+A successful direct call to the Bridge's port 8777 proves only that the Bridge
+responded. CREW AI must separately have a configured adapter, authenticated
+connection, a reviewed schema and an enabled project grant. Python runs
+offline and must **not** be used to reach the host listener. GitHub source
+reads also do not verify a live MCP connection.
+
+The composer Tools panel now reports the current project's native MCP
+availability. A connected credential is not a successful tool receipt.
+Approved project tools automatically refresh matching read-only discovery
+after cache expiry or a CREW AI restart; discovery never creates a grant.
+A frozen run also refreshes its still-authorized connector after an idle
+queue/model period, and dispatch repeats the schema and authorization check.
+Changed schemas, revoked grants, invalid credentials and unreachable
+connectors remain fail-closed.
+
+In Auto mode, ask CREW AI to invoke a specific reviewed MCP read tool directly.
+The agent chooses from the supplied native function schemas. A direct MCP
+invocation request is not satisfied by GitHub or Python output; the execution
+controller requires a real MCP receipt, makes one bounded model replan if
+needed and reports unverified execution if no receipt arrives. Inspect the
+saved MCP source label (e.g. M1) and runtime receipt. Never infer that a tool
+worked from the model's narrative alone.
