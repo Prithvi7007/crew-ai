@@ -160,7 +160,68 @@
     $('plugin-error').textContent='';$('plugin-dialog').showModal();
     try {await renderPlugins();}catch(e){error('plugin-error',e);}
   };
+  async function renderDirectMcp() {
+    const list=$('mcp-direct-list');
+    if(!list)return;
+    list.replaceChildren();
+    const form=node('form');form.className='mcp-direct-form';
+    const endpoint=node('input');endpoint.type='url';endpoint.required=true;endpoint.placeholder='https://example.com/mcp';
+    endpoint.setAttribute('aria-label','MCP server URL');
+    const token=node('input');token.type='password';token.placeholder='Bearer token (private Bridge: optional)';token.autocomplete='off';token.maxLength=4096;token.setAttribute('aria-label','MCP server bearer token');
+    const local=node('button','Use Development Bridge');local.type='button';local.onclick=()=>{endpoint.value='http://127.0.0.1:8777/mcp';token.value='';};
+    const add=node('button','Add MCP server');add.type='submit';
+    form.append(endpoint,token,local,add);list.append(form);
+    const status=$('plugin-error');
+    async function update(action,message){
+      if(mutating)return;
+      mutation(true);status.textContent='Working…';
+      try{await action();status.textContent=message;await renderDirectMcp();await renderPlugins();if(!$('mcp-write-panel').hidden)await renderWriteApprovals();await globalThis.CrewResearch.refresh();}
+      catch(e){error('plugin-error',e);}finally{mutation(false);}
+    }
+    form.onsubmit=async e=>{
+      e.preventDefault();if(mutating)return;
+      const body={endpoint:endpoint.value.trim(),token:token.value};token.value='';
+      await update(()=>json('/api/mcp/direct',{...send('POST',body),signal:AbortSignal.timeout(50000)}),'Connected. Review and enable individual tools.');
+    };
+    const connectors=await json('/api/mcp/direct');
+    for(const connector of connectors){
+      const section=node('section');section.className='mcp-connection';
+      section.append(node('strong',connector.endpoint),node('p',connector.tools.length+' supported tools discovered. Disabled until reviewed.'));
+      const refresh=node('button','Refresh tools');refresh.type='button';
+      refresh.onclick=()=>update(()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id)+'/refresh',send('POST',{})),'Discovery refreshed. Changed tools require review.');
+      const remove=node('button','Disconnect server');remove.type='button';
+      remove.onclick=()=>{if(confirm('Disconnect this MCP server? Future reads and pending writes become unavailable.'))update(()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id),{method:'DELETE'}),'Disconnected. Existing grants cannot dispatch.');};
+      section.append(refresh,remove);
+      for(const tool of connector.tools){
+        const card=node('section');card.className='plugin-card';
+        const mode=tool.review?.mode||'off';
+        card.append(node('strong',tool.name),node('p',tool.description),node('small',mode==='approval'?'Approval required in '+tool.review.project:mode==='read'?'Reviewed read; enable in project tool list':'Disabled'));
+        const details=node('details');details.append(node('summary','Inspect tool arguments'),node('pre',JSON.stringify(tool.parameters,null,2)));card.append(details);
+        const change=(next,repository=null)=>update(()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id)+'/review',{...send('POST',{name:tool.name,mode:next,project_id:project.id,fingerprint:tool.fingerprint,repository}),signal:AbortSignal.timeout(50000)}),next==='read'?'Read reviewed. Enable the tool for this project below.':next==='approval'?'Write proposal tool enabled for this project. Each action still needs approval.':'Tool revoked.');
+        if(tool.read_allowed){
+          const read=node('button','Review as read');read.type='button';
+          read.onclick=()=>{if(confirm('Allow '+tool.name+' to run without a per-call approval when enabled in a project? Review its arguments first.'))change('read');};card.append(read);
+        }
+        if(!tool.read_allowed){
+          let scope=null;
+          if(tool.parameters.properties.repository && (connector.endpoint==='http://127.0.0.1:8777/mcp'||tool.name.startsWith('crew_'))){
+            scope=node('select');scope.setAttribute('aria-label','Repository for '+tool.name);
+            const blank=node('option','Choose repository');blank.value='';scope.append(blank);
+            for(const repo of ['crew_games','crew-dev-bridge','wedding','career-intelligence','bolt-ai']){const opt=node('option',repo);opt.value=repo;scope.append(opt);}
+            scope.value=tool.review?.fixed?.repository||'';card.append(scope);
+          }
+          const approval=node('button','Enable with approval');approval.type='button';
+          approval.onclick=()=>{if(scope&&!scope.value){status.textContent='Choose a development repository first.';return;}
+            if(confirm('Enable proposals for '+tool.name+' in this project? Each exact action must be approved before it executes.'))change('approval',scope?.value||null);};card.append(approval);
+        }
+        if(mode!=='off'){const off=node('button','Revoke');off.type='button';off.onclick=()=>change('off');card.append(off);}
+        section.append(card);
+      }
+      list.append(section);
+    }
+  }
   async function renderMcpConnections() {
+    await renderDirectMcp();
     const list=$('mcp-connection-list');
     list.replaceChildren();
     const connections=await json('/api/mcp/connections');
@@ -219,7 +280,7 @@
     if(mutating)return;
     const panel=$('mcp-manager');
     panel.hidden=!panel.hidden;$('mcp-manage').setAttribute('aria-expanded',String(!panel.hidden));
-    if(panel.hidden){$('mcp-connection-list').replaceChildren();return;}
+    if(panel.hidden){$('mcp-connection-list').replaceChildren();$('mcp-direct-list').replaceChildren();return;}
     mutation(true);
     try{await renderMcpConnections();}catch(e){$('plugin-error').textContent='Connection catalog unavailable.';}
     finally{mutation(false);}
@@ -235,7 +296,7 @@
     ]);
     if(own!==writeSeq || pid!==project.id || panel.hidden)return;
     list.replaceChildren();
-    status.textContent=grants.length?grants.length+' operator-approved scope(s). Ask the model in Auto mode to prepare an edit.':'No write scopes configured for this project. Writes are disabled.';
+    status.textContent=grants.length?grants.length+' approval-enabled tool(s). Ask the model in Auto mode to prepare an action.':'No write scopes configured for this project. Writes are disabled.';
     for(const proposal of proposals){
       const card=node('section');card.className='plugin-card';
       card.append(node('strong',proposal.tool_name),node('p',proposal.description),node('p','State: '+proposal.state));
@@ -278,7 +339,7 @@
   };
   $('plugin-dialog').addEventListener('close',()=>{
     if($('mcp-write-panel')){++writeSeq;$('mcp-write-panel').hidden=true;$('mcp-writes').setAttribute('aria-expanded','false');$('mcp-write-list').replaceChildren();}
-    if($('mcp-manager')){$('mcp-manager').hidden=true;$('mcp-manage').setAttribute('aria-expanded','false');$('mcp-connection-list').replaceChildren();}
+    if($('mcp-manager')){$('mcp-manager').hidden=true;$('mcp-manage').setAttribute('aria-expanded','false');$('mcp-connection-list').replaceChildren();$('mcp-direct-list').replaceChildren();}
   });
   if($('mcp-refresh'))$('mcp-refresh').onclick=async()=>{
     if(mutating)return;mutation(true);
