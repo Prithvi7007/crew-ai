@@ -132,3 +132,30 @@ managed MCP profile. Select a single reviewed repository and only the four
 source-reviewed read operations (status, source file, diff and test-job status).
 The existing Bridge's write, VPS, maintenance and release tools are never
 offered by this adapter. No service is started or configured automatically.
+
+### Direct MCP connectors (v0.15)
+
+In **Plugins → MCP connections**, select **Use Development Bridge** (the existing
+private Bridge on this VPS) or enter a public HTTPS Streamable HTTP MCP endpoint
+and bearer credential. Choose **Add MCP server**. Discovery is read-only and
+all tools initially remain disabled. No separate relay or provider is needed.
+
+- Review an eligible read tool, then enable it in the current project's tool
+  list. Remote read-only annotations are hints, not authorization.
+- For a development write tool, select the repository and **Enable with
+  approval**. The existing proposal engine then lets Qwen4 prepare an action;
+  the human must review and approve the exact arguments/digest before it runs.
+  Provider acknowledgement is not independent evidence that a change occurred.
+- Refresh on schema changes; a changed contract is unavailable until reviewed
+  again. Revoke or disconnect to deny future calls, including pending proposals.
+  An already-dispatched operation may finish.
+
+This first direct connector supports Streamable HTTP (JSON or SSE responses,
+including negotiated sessions) with flat primitive tool argument schemas and
+public HTTPS IPv4 endpoints with bearer authentication. The built-in private
+Bridge is the only direct loopback endpoint. OAuth, stdio, legacy SSE GET
+transport and complex argument schemas are not supported in this version.
+The private Bridge's source-development tools are available for review;
+root terminal, release, deployment, host maintenance and other privileged
+Bridge tools are excluded. Existing operator-configured connectors and scoped
+write relays remain supported without migration.
