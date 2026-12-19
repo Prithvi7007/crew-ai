@@ -122,7 +122,7 @@
     }
   }
   async function renderPlugins() {
-    const catalog=await json('/api/plugins');$('plugin-list').replaceChildren();
+    const catalog=await json(url('/api/plugins',project.id));$('plugin-list').replaceChildren();
     for(const key of project.settings.plugins)if(key.startsWith('mcp:')&&!catalog.some(p=>p.key===key))
       catalog.push({key,name:'Unavailable MCP grant',version:'stale',runtime:'mcp_read',description:'Refresh the connector or disable this outdated grant.',access:'No calls allowed'});
     for(const plugin of catalog) {

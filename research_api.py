@@ -8,6 +8,7 @@ from fastapi.responses import Response
 
 import python_tools
 import github_tools
+import mcp_registry
 import research_chat
 import execution_policy
 import research_store
@@ -22,13 +23,17 @@ def install(app, gateway):
         import os
         with closing(gateway['db']()) as c:project=workspace_store.project(c,project_id)
         github_ready='github' in project['settings']['plugins'] and github_tools.configured(project['id'])
+        await mcp_registry.refresh_granted(project['settings']['plugins'])
+        # Project grants may change during discovery.
+        with closing(gateway['db']()) as c:project=workspace_store.project(c,project_id)
+        mcp_status=mcp_registry.availability(project['settings']['plugins'])
         runner = await python_tools.policy()
         return {'files': True, 'upload_bytes': research_store.MAX_UPLOAD,
                 'extract_bytes': research_store.MAX_TEXT,
                 'retrieval_bytes': research_store.MAX_RETRIEVAL,
                 'python_input_bytes': int(os.getenv('CREW_PYTHON_INPUT_BYTES', 32 * 1024 * 1024)),
                 'search': bool(research_chat.SEARCH_URL), 'python': runner.get('ready') is True,
-                'python_calls': research_chat.MAX_CALLS, 'auto_progress': execution_policy.progress_enabled('auto',research_chat.MAX_CALLS), 'runner': runner, 'github':github_ready}
+                'python_calls': research_chat.MAX_CALLS, 'auto_progress': execution_policy.progress_enabled('auto',research_chat.MAX_CALLS), 'runner': runner, 'github':github_ready, 'mcp':mcp_status}
 
     @app.get('/api/files', dependencies=dependencies)
     async def files(project_id: str | None = None):

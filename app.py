@@ -237,6 +237,7 @@ async def validate_chat(req):
         limit = info.get('model_context_limit')
         if not isinstance(limit,int) or req.context > limit:
             raise HTTPException(422,'Requested context exceeds verified model metadata')
+    await workspace_api.refresh_mcp(db,req)
     with closing(db()) as c:
         plan=workspace_api.freeze(c,req)
         history_bytes=c.execute('SELECT COALESCE(sum(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?',(req.conversation_id or '',)).fetchone()[0]
