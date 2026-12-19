@@ -152,12 +152,16 @@ def freeze(c, req):
     candidates=tool_routing.semantic_candidates(req,offered_grants,routing,custom,mcp_tools,write_proposals)
     write_proposals=[p for p in write_proposals if mcp_write.proposal_alias(p) in candidates]
     mcp_tools=[t for t in mcp_tools if mcp_registry.alias(t) in candidates]
+    # A proposal is an authenticated pending record, not a read invocation.
+    # Keep its evidence requirement separate from the MCP read receipt gate.
+    if tool_routing.write_proposal_requested(req):
+        routing['write_proposal_requested']=True
     if routing['mode']=='auto' and not tool_routing.NO_MCP.search(req.content) and (mcp_requested or any(mcp_registry.is_grant(k) for k in enabled)):
         routing['mcp_availability']=mcp_registry.availability(enabled)
         routing['mcp_requested']=mcp_requested
         # Evidence requirement for explicit invocation requests, not selection
         # of a particular tool. Explanations/configuration questions stay optional.
-        routing['mcp_execution_requested']=bool(mcp_requested and not explicit_github
+        routing['mcp_execution_requested']=bool(mcp_requested and not explicit_github and not routing.get('write_proposal_requested')
             and re.search(r'\b(?:call(?:ing)?|invoke|invoking|test(?:ing)?|execute)\b[^.!?]{0,100}\bmcp\b',req.content,re.I)
             and not re.match(r'^\s*(?:how|what|why|explain|describe)\b',req.content,re.I))
     req = tool_routing.effective(req, {'routing':routing})
