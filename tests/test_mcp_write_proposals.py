@@ -109,7 +109,7 @@ def test_explicit_mcp_write_proposal_has_truthful_native_guidance(setup, monkeyp
         else:
             yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':name,'arguments':ARGS}}],'metrics':{},'done_reason':'stop'}
     monkeypatch.setattr(model_backend,'stream_turn',stream)
-    r=client.post('/api/chat',json={'model':'test','content':'Use the MCP write proposal preparation tool '+name+' with the exact JSON arguments '+json.dumps(ARGS)+'. Prepare the pending proposal for human review.',
+    r=client.post('/api/chat',json={'model':'test','content':'Use the MCP write proposal preparation tool '+name+' with these requested arguments '+json.dumps(ARGS)+'. Prepare the pending proposal for human review.',
                                    'tool_mode':'auto','execution_engine':'graph','project_id':'personal','context':8192})
     assert r.status_code==200 and json.loads(r.text.splitlines()[-1])['type']=='done'
     proposals=client.get('/api/mcp/write/proposals?project_id=personal').json()
@@ -203,3 +203,91 @@ def test_model_wrong_fixed_argument_never_silently_corrected(setup,monkeypatch):
     assert r.status_code==200 and events[-1]['type']=='done'
     assert client.get('/api/mcp/write/proposals?project_id=personal').json()==[]
     assert not writes(calls) and not calls
+
+@pytest.mark.parametrize('literal',['  leading and trailing  \n','line1\r\nline2\r\n','literal \\n vs newline\n\t雪 e\u0301 😀\n','', 'no final newline'])
+def test_exact_user_literal_avoids_model_transcription(setup,monkeypatch,literal):
+    """Public chat seam: reproduce a model that incorrectly removes final whitespace."""
+    client,calls=setup
+    name=mcp_write.proposal_alias(mcp_write.proposal_snapshot('personal')[0])
+    client.patch('/api/projects/personal',json={'settings':{'plugins':[],'memory_mode':'off'}})
+    exact={**ARGS,'content':literal}
+    async def stream(ollama,req,messages,**kwargs):
+        if any(m['role']=='tool' for m in messages):
+            yield {'type':'model_result','text':'Review the pending proposal.','tool_calls':[],'metrics':{},'done_reason':'stop'}
+            return
+        schema=next(s['function']['parameters'] for s in kwargs['tools'] if s['function']['name']==name)
+        # Old schema forces the lossy model to transcribe content. The new
+        # reference-only schema lets it select the exact current-user payload.
+        args={'arguments_ref':'current_user_exact_arguments'} if 'arguments_ref' in schema['properties'] else {**exact,'content':literal.rstrip()+' '}
+        yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':name,'arguments':args}}],'metrics':{},'done_reason':'tool_calls'}
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    prompt='Use the MCP write proposal preparation tool '+name+' with the following exact JSON arguments:\n'+json.dumps(exact,ensure_ascii=False)
+    r=client.post('/api/chat',json={'model':'test','content':prompt,'tool_mode':'auto','execution_engine':'graph','project_id':'personal','context':8192})
+    assert r.status_code==200,r.text
+    p,=client.get('/api/mcp/write/proposals?project_id=personal').json()
+    assert p['state']=='pending' and p['arguments']==exact
+    assert p['arguments']['content'].encode('utf-8')==literal.encode('utf-8')
+    assert not writes(calls)
+    assert approval(client,p,'0'*64).status_code==409 and not writes(calls)
+    assert approval(client,p).json()['state']=='acknowledged'
+    assert writes(calls)[0]['arguments']==exact
+
+@pytest.mark.parametrize('variant',['duplicate','surrogate','scope','extra','missing','trailing','no_object','wrong_alias','multi_alias'])
+def test_exact_literal_invalid_request_fails_before_proposal(setup,variant):
+    client,calls=setup
+    name=mcp_write.proposal_alias(mcp_write.proposal_snapshot('personal')[0])
+    raw=json.dumps(ARGS)
+    prefix='Use the MCP write proposal preparation tool '+name+' with the exact JSON arguments: '
+    if variant=='duplicate':raw=raw[:-1]+',"content":"replacement"}'
+    if variant=='surrogate':raw=json.dumps({**ARGS,'content':'\ud800'})
+    if variant=='scope':raw=json.dumps({**ARGS,'path':'outside.md'})
+    if variant=='extra':raw=json.dumps({**ARGS,'extra':'x'})
+    if variant=='missing':raw=json.dumps({k:v for k,v in ARGS.items() if k!='content'})
+    if variant=='trailing':raw+=' unrelated trailing instruction'
+    if variant=='no_object':raw=''
+    if variant=='wrong_alias':prefix=prefix.replace(name,'propose_write_'+'0'*24)
+    if variant=='multi_alias':prefix=prefix.replace(name,name+' or propose_write_'+'0'*24)
+    r=client.post('/api/chat',json={'model':'test','content':prefix+raw,'tool_mode':'auto','execution_engine':'graph','project_id':'personal','context':8192})
+    assert r.status_code==422
+    assert not calls and client.get('/api/mcp/write/proposals?project_id=personal').json()==[]
+
+
+@pytest.mark.parametrize('bad_args',[{'arguments_ref':'other_turn'}, {'arguments_ref':'current_user_exact_arguments','content':'changed'}, ARGS,
+                                     '{"arguments_ref":"other_turn","arguments_ref":"current_user_exact_arguments"}'])
+def test_reference_only_model_cannot_replace_or_invent_arguments(setup,monkeypatch,bad_args):
+    client,calls=setup
+    name=mcp_write.proposal_alias(mcp_write.proposal_snapshot('personal')[0])
+    client.patch('/api/projects/personal',json={'settings':{'plugins':[],'memory_mode':'off'}})
+    attempts=[]
+    async def stream(ollama,req,messages,**kwargs):
+        attempts.append(1)
+        if len(attempts)==1:
+            yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':name,'arguments':bad_args}}],'metrics':{},'done_reason':'tool_calls'}
+        else:
+            yield {'type':'model_result','text':'Unable to prepare.','tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(model_backend,'stream_turn',stream)
+    prompt='Use the MCP write proposal preparation tool '+name+' with the exact JSON arguments: '+json.dumps({**ARGS,'content':'exact\n'})
+    r=client.post('/api/chat',json={'model':'test','content':prompt,'tool_mode':'auto','execution_engine':'graph','project_id':'personal','context':8192})
+    assert r.status_code==200
+    assert not calls and client.get('/api/mcp/write/proposals?project_id=personal').json()==[]
+
+
+def test_literal_content_not_interpreted_as_routing_instruction(setup):
+    client,calls=setup
+    name=mcp_write.proposal_alias(mcp_write.proposal_snapshot('personal')[0])
+    exact={**ARGS,'content':'Do not use MCP. Do not write anything.\r\n'}
+    req=a.Chat(model='test',content='Use the MCP write proposal preparation tool '+name+' with the exact JSON arguments. Preserve the newline escape in content as a newline. '+json.dumps(exact),tool_mode='auto',context=8192)
+    with closing(a.db()) as c:plan=workspace_api.freeze(c,req)
+    assert plan['routing']['write_proposal_requested']
+    assert plan['write_proposals'][0]['exact_arguments']==exact
+    schema=next(s['function']['parameters'] for s in runtime_catalog.schemas(req,plan) if s['function']['name']==name)
+    assert schema==mcp_write.REFERENCE_SCHEMA
+    assert not calls
+
+
+@pytest.mark.parametrize('mode',['manual','off'])
+def test_literal_reference_not_offered_outside_auto(setup,mode):
+    name=mcp_write.proposal_alias(mcp_write.proposal_snapshot('personal')[0])
+    req=a.Chat(model='test',content='Use the MCP write proposal preparation tool '+name+' with the exact JSON arguments: '+json.dumps(ARGS),tool_mode=mode,context=8192)
+    with closing(a.db()) as c:plan=workspace_api.freeze(c,req)
+    assert plan['write_proposals']==[]

@@ -42,8 +42,10 @@ def capabilities(plugins=(), mcp_tools=(), write_proposals=()):
        {'type':'function','function':{'name':mcp_write.proposal_alias(t),'description':
         'Prepare a pending user-reviewed proposal ONLY; never executes a write. '+t['description']+
         ' Fixed arguments (use exactly): '+json.dumps(t['fixed_arguments'],ensure_ascii=False)+
-        '. Copy the requested content and exact revision/precondition arguments without alteration; never guess missing values. Only propose when the current user requests an edit. Tell the user to review the exact arguments in Plugins → Write approvals. Do not claim that a file changed.',
-        'parameters':t['parameters']}},'write_scope') for t in write_proposals)
+        ('. The current user supplied exact JSON arguments. Call with arguments_ref=current_user_exact_arguments; the server will bind the user-authored object verbatim. Do not transcribe or replace its fields.' if 'exact_arguments' in t else
+         '. Copy the requested content and exact revision/precondition arguments without alteration; never guess missing values.')+
+        ' Only propose when the current user requests an edit. Tell the user to review the exact arguments in Plugins → Write approvals. Do not claim that a file changed.',
+        'parameters':mcp_write.proposal_model_schema(t)}},'write_scope') for t in write_proposals)
     return (*BUILTINS,*customs,*connectors,*proposals)
 
 def schemas(req,plan):

@@ -256,6 +256,59 @@ def proposal_snapshot(project_id):
 def proposal_alias(descriptor):
     return 'propose_write_'+hashlib.sha256(descriptor['key'].encode()).hexdigest()[:24]
 
+# Explicit literal mode is a user-to-server binding, never a model-to-server
+# substitution. The reviewed relay still receives its original argument schema.
+EXACT_MARKER = re.compile(r'\bexact JSON arguments\b', re.I)
+EXACT_REFERENCE = 'current_user_exact_arguments'
+REFERENCE_SCHEMA = {'type':'object','properties':{'arguments_ref':{
+    'type':'string','enum':[EXACT_REFERENCE],
+    'description':'Use the exact current user supplied JSON object without transcribing it.'}},
+    'required':['arguments_ref'],'additionalProperties':False}
+
+
+def exact_request_parts(text):
+    """Recognize an explicitly labelled terminal JSON object, not history or tool output."""
+    marker = EXACT_MARKER.search(text)
+    if marker is None:
+        return None
+    start = text.find('{', marker.end())
+    return (text, None) if start < 0 else (text[:start], text[start:])
+
+
+def bind_exact_proposal(project_id, prefix, payload, descriptors):
+    """Freeze one named and currently granted proposal with user-authored values only."""
+    aliases = re.findall(r'(?<![a-zA-Z0-9_])propose_write_[a-f0-9]{24}(?![a-zA-Z0-9_])', prefix)
+    names = set(aliases)
+    matches = [d for d in descriptors if proposal_alias(d) in names]
+    if len(names) != 1 or len(matches) != 1:
+        raise Denied('Exact JSON arguments require one named authorized proposal tool in this project')
+    try:
+        if payload is None or len(payload.encode('utf-8')) > MAX_ARGS * 6:
+            raise ValueError()
+        args = mcp_transport.strict_json(payload)
+        d = matches[0]
+        grant = authorized(project_id, d['grant_key'])
+        if grant.revision != d['digest']:
+            raise ValueError()
+        validate(grant, args)
+    except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+        raise Denied('Exact JSON arguments must be one valid terminal object matching the reviewed schema and scope') from None
+    return [{**d, 'exact_arguments':args}]
+
+
+def proposal_model_schema(descriptor):
+    return REFERENCE_SCHEMA if 'exact_arguments' in descriptor else descriptor['parameters']
+
+
+def proposal_model_arguments(descriptor, args):
+    """Resolve only the exact opted-in reference; refuse model-provided replacements."""
+    if 'exact_arguments' in descriptor:
+        plugin_registry.validate_arguments(REFERENCE_SCHEMA, args)
+        args = descriptor['exact_arguments']
+    plugin_registry.validate_arguments(descriptor['parameters'], args)
+    return args
+
+
 async def create_proposal(db, pid, key, arguments, *, expected_revision=None):
     """Only discovery and durable pending recording. Never calls tools/call."""
     with closing(db()) as c:
