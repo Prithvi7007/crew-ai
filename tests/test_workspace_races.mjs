@@ -24,7 +24,7 @@ class Element {
 async function client(search=''){
   const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   // Preserve the real dialog ancestry so mutation() reaches plugin controls.
-  element('plugin-dialog').append(element('plugin-list'),element('mcp-manager'));element('mcp-manager').append(element('mcp-connection-list'));element('mcp-manager').hidden=true;element('plugin-dialog').append(element('mcp-write-panel'));element('mcp-write-panel').append(element('mcp-write-list'));element('mcp-write-panel').hidden=true;
+  element('plugin-dialog').append(element('plugin-list'),element('mcp-manager'));element('mcp-manager').append(element('mcp-direct-list'),element('mcp-connection-list'));element('mcp-manager').hidden=true;element('plugin-dialog').append(element('mcp-write-panel'));element('mcp-write-panel').append(element('mcp-write-list'));element('mcp-write-panel').hidden=true;
   const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
   const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
   const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();
@@ -250,6 +250,41 @@ test('managed MCP mutation acknowledgement survives a failed refresh',async()=>{
   assert.equal(mutations,2);
 });
 
+
+test('direct MCP discovery and review remain separate from write execution',async()=>{
+  const lab=await client(),token='fixture-direct-secret',fingerprint='f'.repeat(64);
+  const connector={id:'direct-1234567890abcdef',endpoint:'http://127.0.0.1:8777/mcp',tools:[{
+    name:'crew_write_file',description:'Write development file',read_allowed:false,fingerprint,
+    parameters:{type:'object',properties:{repository:{type:'string'},path:{type:'string'}},required:['repository','path'],additionalProperties:false},review:null
+  }]};
+  let connected=false,posted,reviewed;
+  lab.intercept=(path,opts)=>{
+    if(path==='/api/mcp/connections')return response([]);
+    if(path==='/api/mcp/direct'&&opts.method==='POST'){
+      posted=JSON.parse(opts.body);connected=true;return response(connector);
+    }
+    if(path==='/api/mcp/direct')return response(connected?[connector]:[]);
+    if(path==='/api/mcp/direct/'+connector.id+'/review'){
+      reviewed=JSON.parse(opts.body);connector.tools[0].review={mode:reviewed.mode,project:reviewed.project_id,fixed:{repository:reviewed.repository}};return response(connector);
+    }
+  };
+  await lab.element('plugins-open').onclick();await lab.element('mcp-manage').onclick();
+  const form=lab.element('mcp-direct-list').children[0];
+  form.children.find(x=>x.textContent==='Use Development Bridge').onclick();
+  form.children[1].value=token;
+  await form.onsubmit({preventDefault(){}});
+  assert.deepEqual(posted,{endpoint:connector.endpoint,token});
+  assert.equal(form.children[1].value,'');
+  assert.equal(reviewed,undefined);
+  const section=lab.element('mcp-direct-list').children[1];
+  const card=section.children.find(x=>x.className==='plugin-card');
+  card.children.find(x=>x.tag==='select').value='crew-dev-bridge';
+  card.children.find(x=>x.textContent==='Enable with approval').onclick();
+  await tick();
+  assert.deepEqual(reviewed,{name:'crew_write_file',mode:'approval',project_id:'personal',fingerprint,repository:'crew-dev-bridge'});
+  assert.equal(lab.requests.filter(x=>x.path.includes('/api/mcp/write/proposals')&&x.options.method==='POST').length,0);
+  assert.equal(lab.requests.filter(x=>x.path.startsWith('/api/projects/')&&x.options.method==='PATCH').length,0);
+});
 
 test('write proposals show exact arguments and require a separate explicit approval',async()=>{
   const lab=await client(),digest='a'.repeat(64);
