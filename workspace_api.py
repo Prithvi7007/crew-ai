@@ -92,6 +92,17 @@ def prior_github_receipt(c, conversation_id):
         if not repository_tasks.related(previous) and not tool_routing.github_followup(previous,'',True):break
     return failure
 
+async def refresh_mcp(gateway_db, req):
+    """No network I/O while a DB connection or transaction is held."""
+    if getattr(req,'tool_mode','manual')!='auto' or tool_routing.NO_MCP.search(req.content):
+        return
+    with closing(gateway_db()) as c:
+        project=store.project(c,req.project_id)
+        if req.conversation_id:store.owns(c,'conversation',req.conversation_id,req.project_id)
+        enabled=project['settings']['plugins']
+    await mcp_registry.refresh_granted(enabled)
+
+
 def freeze(c, req):
     project = store.project(c,req.project_id)
     if req.conversation_id:
@@ -112,8 +123,11 @@ def freeze(c, req):
     explicit_github=bool(getattr(req,'github',False) or
         (re.search(r'\bgithub\b',req.content,re.I) and not tool_routing.NO_GITHUB.search(req.content)))
     github_continuation=bool(prior and tool_routing.github_followup(req.content,previous,True))
-    infer_repository_github=not (mcp_tools and not tool_routing.NO_MCP.search(req.content)
-        and not explicit_github and not github_continuation)
+    # Explicit MCP discussion or invocation is not a GitHub follow-up, even
+    # when a prior read succeeded. Do not force GitHub for a missing connector.
+    mcp_requested=bool(re.search(r'\bmcp\b',req.content,re.I) and not tool_routing.NO_MCP.search(req.content))
+    infer_repository_github=explicit_github or not (mcp_requested or
+        (mcp_tools and not tool_routing.NO_MCP.search(req.content) and not github_continuation))
     task=repository_tasks.task(req.content,prior,github_tools.allowed(project['id'])) if getattr(req,'tool_mode','manual')=='auto' and infer_repository_github else None
     diagnostic=bool(task and task['kind']=='diagnostic')
     if getattr(req,'tool_mode','manual')=='auto' and infer_repository_github and 'github' not in enabled and not diagnostic:
@@ -133,6 +147,14 @@ def freeze(c, req):
             routing['github_followup']=True
     candidates=tool_routing.semantic_candidates(req,enabled,routing,custom,mcp_tools)
     mcp_tools=[t for t in mcp_tools if mcp_registry.alias(t) in candidates]
+    if routing['mode']=='auto' and not tool_routing.NO_MCP.search(req.content) and (mcp_requested or any(mcp_registry.is_grant(k) for k in enabled)):
+        routing['mcp_availability']=mcp_registry.availability(enabled)
+        routing['mcp_requested']=mcp_requested
+        # Evidence requirement for explicit invocation requests, not selection
+        # of a particular tool. Explanations/configuration questions stay optional.
+        routing['mcp_execution_requested']=bool(mcp_requested and not explicit_github
+            and re.search(r'\b(?:call(?:ing)?|invoke|invoking|test(?:ing)?|execute)\b[^.!?]{0,100}\bmcp\b',req.content,re.I)
+            and not re.match(r'^\s*(?:how|what|why|explain|describe)\b',req.content,re.I))
     req = tool_routing.effective(req, {'routing':routing})
     if routing['mode']=='off':custom=[]
     if req.web_search and 'web' not in enabled:
@@ -241,7 +263,10 @@ def install(app,gateway):
         return json.loads((gateway['ROOT']/'examples'/'forecast-baseline.json').read_text())
 
     @app.get('/api/plugins',dependencies=protected)
-    async def plugins():
+    async def plugins(project_id: str | None = None):
+        with closing(gateway['db']()) as c:
+            enabled=store.project(c,project_id)['settings']['plugins']
+        await mcp_registry.refresh_granted(enabled)
         with closing(gateway['db']()) as c:
             return [{**b,'key':b['id'],'installed':True,'runtime':'builtin'} for b in plugin_registry.BUILTINS]+[
                 plugin_registry.descriptor(r) for r in c.execute('SELECT * FROM tool_plugins WHERE installed=1 ORDER BY id,version')]+mcp_registry.snapshot()
