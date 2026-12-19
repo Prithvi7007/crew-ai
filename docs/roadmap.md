@@ -355,3 +355,35 @@ a full synthetic model-selected managed tool call with verified receipt and
 disconnect revocation. Real wire discovery against the deployed bridge,
 its image provenance, and actual Qwen4 staging acceptance require separate
 approved preflight. See [operator setup](mcp-development-bridge.md).
+
+### v0.13.1: native MCP reliability and live acceptance
+
+The native MCP reliability candidate `73c11a477746ae50acabf975c58ec6a4ef8ca0d4`
+(PR #62) passed merged-main CI and isolated VPS staging (213 source files
+verified against the CI package, SHA-256
+`e716b7134b4349bdc567821aac46a32afcdff83f2e22d9e924992d3a358f5236`).
+
+On 2026-12-18, the isolated live acceptance job
+`8a3c23cd5c70e0a234524685a7f3c495` passed with the actual private
+Development Bridge and desktop Qwen4 via Betelgeuse. With a disposable
+database and credential, the test explicitly granted only the scoped
+repository status tool, cleared the discovery cache, and requested a native
+MCP call. Qwen4 reported the exact live branch and HEAD from one verified
+runtime receipt; the cache recovered and no other tool executed. Runtime
+metadata reported the existing 262144-token context limit (the acceptance
+request configured a 32768-token context, not a full-context stress test). The progress execution policy was preserved.
+
+The test rejected invalid bearer/policy, unreviewed writes, repository and
+endpoint overrides, protected paths, and undiscovered grants. Disconnect
+removed the credential/catalog and denied stale dispatch. The scoped
+checkout's branch, HEAD and worktree fingerprint remained unchanged; the
+temporary loopback adapter was removed. Production remained on
+`a7939640d2d0af7a8ad957530ab1247eb6c4a7b1` with no observed production
+inference activity during the test.
+
+This is evidence for the read-only native MCP path, not for write execution,
+all remote MCP servers, or production connector provisioning. A permanent
+reviewed relay/catalog and explicit user/project grants require a separate
+approved production rollout; production write workflows remain disabled
+until separately scoped, reviewed and live-tested. This release metadata
+change alone does not deploy or enable tools.
