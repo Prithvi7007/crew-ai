@@ -1,37 +1,11 @@
 """Mobile browser review: real API and fixture write relay, no production mutation."""
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
 import pytest
 from test_browser import browser_page, running_app, ollama_control
-from test_mcp_write import GRANT, ARGS, REMOTE, TOKEN
+from test_mcp_write import GRANT, ARGS, TOKEN
+from test_mcp_write_wire import write_relay
 
 pytestmark=pytest.mark.browser
 
-@pytest.fixture
-def write_relay(monkeypatch):
-    calls=[]
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self,*args):pass
-        def do_POST(self):
-            if self.path!='/mcp' or self.headers.get('Authorization')!='Bearer '+TOKEN:
-                self.send_error(401);return
-            assert self.headers['X-Crew-Mcp-Relay-Policy']==GRANT['relay_policy']
-            payload=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            calls.append(payload['method'])
-            if payload['method']=='tools/list':result={'tools':[REMOTE]}
-            else:
-                assert payload['method']=='tools/call' and payload['params']=={'name':GRANT['tool_name'],'arguments':ARGS}
-                result={'isError':False,'content':[{'type':'text','text':'Fixture acknowledged'}]}
-            body=json.dumps({'jsonrpc':'2.0','id':payload['id'],'result':result}).encode()
-            self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
-    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
-    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-    monkeypatch.setenv('CREW_MCP_WRITE_CATALOG_JSON',json.dumps({'grants':[{**GRANT,'endpoint':f'http://127.0.0.1:{server.server_port}/mcp'}]}))
-    monkeypatch.setenv(GRANT['token_env'],TOKEN)
-    try:yield calls
-    finally:server.shutdown();server.server_close();thread.join(2)
 
 def test_mobile_exact_review_and_approval(write_relay,browser_page):
     from playwright.sync_api import expect
