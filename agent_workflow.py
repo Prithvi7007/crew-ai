@@ -28,6 +28,7 @@ import model_backend
 import plugin_registry
 import mcp_registry
 import mcp_write
+import mcp_transport
 import runtime_catalog
 import runtime_permissions
 import runtime_authorization
@@ -189,7 +190,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if request_size([note]+messages,schemas)<=capacity:messages.insert(0,note)
         if proposal_names or proposal_required:
             note={'role':'system','content':('Authorized pending-proposal preparation functions: '+(', '.join(sorted(proposal_names)) if proposal_names else 'none')+'. '
-                'These are server-dispatched proposal tools, independent of read discovery. Use the exact schema and the current user’s requested content, scope and preconditions. Do not invent missing arguments, silently change requested values, or claim creation before an actual pending result. '
+                'These are server-dispatched proposal tools, independent of read discovery. Use the exact offered schema. For a reference-only tool, send only its exact arguments_ref value; the server binds the current user’s literal JSON arguments. Otherwise use the current user’s requested content, scope and preconditions. Do not invent missing arguments, silently change requested values, or claim creation before an actual pending result. '
                 'A pending result is only a proposal for review in Plugins → Write approvals. It is never approval, a mutation receipt, or evidence that a file changed. '
                 +('The current user explicitly requests a pending proposal. Use an appropriate authorized proposal function if the exact required arguments are available; otherwise clearly report why a pending proposal cannot be prepared.' if proposal_required else 'Use only for a current request to propose an edit.'))}
             if request_size([note]+messages,schemas)<=capacity:messages.insert(0,note)
@@ -419,7 +420,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 if name in candidates:
                     selected=evidence['semantic_routing']['selected']
                     if name not in selected:selected.append(name)
-                if isinstance(args,str):args=json.loads(args)
+                if isinstance(args,str):args=mcp_transport.strict_json(args) if adapter=='mcp_proposal' else json.loads(args)
                 if not isinstance(args,dict):raise ValueError('Invalid tool arguments')
                 if adapter=='search':
                     query=args.get('query')
@@ -429,7 +430,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 elif adapter=='mcp_proposal':
                     write_proposal=next((t for t in plan.get('write_proposals',[]) if t['key']==declaration.grant and mcp_write.proposal_alias(t)==name),None)
                     if not write_proposal:raise ValueError('Write proposal grant is not pinned')
-                    plugin_registry.validate_arguments(write_proposal['parameters'],args)
+                    args=mcp_write.proposal_model_arguments(write_proposal,args)
                 elif adapter=='mcp_read':
                     mcp_tool=next((t for t in plan.get('mcp_tools',[]) if t['key']==declaration.grant and mcp_registry.alias(t)==name),None)
                     if not mcp_tool:raise ValueError('MCP tool is not pinned')
