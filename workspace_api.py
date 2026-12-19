@@ -105,6 +105,16 @@ async def refresh_mcp(gateway_db, req):
 
 
 def freeze(c, req):
+    # Only a current, explicit positive request with a named proposal can bind
+    # literal arguments. Route on the instruction, not arbitrary file bytes.
+    exact = mcp_write.exact_request_parts(req.content)
+    literal = None
+    if exact is not None:
+        prefix, body = exact
+        instruction = req.model_copy(update={'content':prefix})
+        if tool_routing.write_proposal_requested(instruction):
+            literal = exact
+            req = instruction
     project = store.project(c,req.project_id)
     if req.conversation_id:
         store.owns(c,'conversation',req.conversation_id,req.project_id)
@@ -149,6 +159,11 @@ def freeze(c, req):
         routing['reasons'].append('Contextual repository evidence contract: '+task['kind'])
         if prior:
             routing['github_followup']=True
+    if literal is not None:
+        try:
+            write_proposals=mcp_write.bind_exact_proposal(project['id'],*literal,write_proposals)
+        except mcp_write.Denied as error:
+            raise HTTPException(422,str(error)) from None
     candidates=tool_routing.semantic_candidates(req,offered_grants,routing,custom,mcp_tools,write_proposals)
     write_proposals=[p for p in write_proposals if mcp_write.proposal_alias(p) in candidates]
     mcp_tools=[t for t in mcp_tools if mcp_registry.alias(t) in candidates]
