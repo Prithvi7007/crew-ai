@@ -164,3 +164,20 @@ commit/push, pull request creation or production access. Production remains
 write-disabled until the merged Bridge image and dedicated relay are staged
 against a disposable feature checkout, real Qwen4 is accepted, and an exact
 activation plan receives separate approval.
+
+### Proposal-only native execution reliability
+
+Read-tool availability and proposal-tool availability are separate. A project
+with an operator-approved proposal grant but no MCP read grants still receives
+the native proposal function and truthful proposal guidance. An explicit
+positive request to prepare a write proposal requires a durable pending result,
+not merely an assistant assertion: the graph withholds an unsupported draft,
+permits one correction through the same frozen tool permission boundary, and
+reports an unprepared outcome if no pending record is obtained. Optional tools
+remain model-selected; questions about the flow, explicit refusals, Manual
+mode, and Chat-only mode never force proposal creation.
+
+This does not relax the exact schema or grant scope. The model must supply the
+required source arguments; invalid or missing values cannot be silently
+rewritten or invented. A successful pending preparation is not a read receipt,
+write acknowledgement, or approval.

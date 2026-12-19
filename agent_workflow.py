@@ -117,6 +117,14 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     mcp_names={mcp_registry.alias(t) for t in plan.get('mcp_tools',[])} & {s['function']['name'] for s in schemas}
     def mcp_missing(state):
         return mcp_required and not (mcp_names & set(state.get('verified_tools',[])))
+    proposal_required=bool(controller and not expected and not repo_task and plan.get('routing',{}).get('write_proposal_requested'))
+    proposal_names={mcp_write.proposal_alias(t) for t in plan.get('write_proposals',[])} & {s['function']['name'] for s in schemas}
+    def proposal_pending(state):
+        # Only the validated adapter receipt can create this evidence. It is
+        # distinct from proof of an external mutation or native read receipt.
+        return [p for p in state.get('evidence',{}).get('write_proposals',[]) if p.get('state')=='pending']
+    def proposal_missing(state):
+        return proposal_required and not proposal_pending(state)
     direct_retrieval=structured_repo and (repo_task['kind']=='directory' or
         repo_task['kind']=='file' and not repository_tasks.ANALYSIS.search(req.content))
 
@@ -167,13 +175,23 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if offered:
                 detail='Native MCP functions offered this turn: '+', '.join(
                     mcp_registry.alias(t)+' = '+t['name'] for t in offered)+'.'
+            elif proposal_names:
+                detail='No native MCP read functions are offered this turn. Separate authorized proposal preparation functions are available: '+', '.join(sorted(proposal_names))+'.'
+                if mcp_required:
+                    evidence['warnings'].append('No authorized MCP read is available for the requested read invocation.')
             else:
                 detail='No native MCP functions are offered this turn. Project MCP state: '+mcp_status['state']+'.'
-                if plan['routing'].get('mcp_requested') or mcp_status['granted']:
+                if (plan['routing'].get('mcp_requested') or mcp_status['granted']) and not proposal_required:
                     evidence['warnings'].append(detail+' Check Plugins → Manage MCP connections and project tool grants. No MCP call was verified.')
             note={'role':'system','content':'You are CREW AI. '+detail+' MCP tools are server-dispatched native functions, not Python code. '
                 'The offline Python sandbox cannot reach the host MCP bridge. When the user asks to invoke an MCP tool, select the relevant offered function directly using its schema; never use Python, curl, GitHub source excerpts or past claims as a substitute for a live MCP receipt. '
                 'If no relevant native function is offered or a call fails, explain the actual availability or failure. Configuration/discovery alone is not proof of successful execution.'}
+            if request_size([note]+messages,schemas)<=capacity:messages.insert(0,note)
+        if proposal_names or proposal_required:
+            note={'role':'system','content':('Authorized pending-proposal preparation functions: '+(', '.join(sorted(proposal_names)) if proposal_names else 'none')+'. '
+                'These are server-dispatched proposal tools, independent of read discovery. Use the exact schema and the current user’s requested content, scope and preconditions. Do not invent missing arguments, silently change requested values, or claim creation before an actual pending result. '
+                'A pending result is only a proposal for review in Plugins → Write approvals. It is never approval, a mutation receipt, or evidence that a file changed. '
+                +('The current user explicitly requests a pending proposal. Use an appropriate authorized proposal function if the exact required arguments are available; otherwise clearly report why a pending proposal cannot be prepared.' if proposal_required else 'Use only for a current request to propose an edit.'))}
             if request_size([note]+messages,schemas)<=capacity:messages.insert(0,note)
         if candidates:
             guidance={'role':'system','content':'Tools authorized for this turn: '+', '.join(s['function']['name'] for s in schemas)+'. The following are optional: '+', '.join(candidates)+'. Current tool results and source excerpts override historical assistant statements about capability availability. Choose the authorized native function matching the CURRENT user request, even for short or implicit follow-ups. '
@@ -308,7 +326,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
         evidence=copy.deepcopy(state['evidence']); totals=dict(state['totals']); generation=state['generation']+1
         grounded=source_contract.labels(evidence,strict=strict_receipts) if native_runtime and not repo_task and not expected else ()
         # An unverified draft must not be streamed or committed as an answer.
-        withheld=bool(repo_task or mcp_missing(state) or agent_control.missing(required_for(state),state.get('verified_tools',[])))
+        withheld=bool(repo_task or mcp_missing(state) or proposal_missing(state) or agent_control.missing(required_for(state),state.get('verified_tools',[])))
         def progress(info):writer({'type':'model_progress',**info})
         async for item in model_backend.stream_turn(gateway['OLLAMA'],req,state['messages'],tools=active or None,on_progress=progress):
             if item['type']=='delta':
@@ -513,6 +531,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 if progressed:
                     # A verified pending record is NOT verified mutation evidence.
                     evidence.setdefault('write_proposals',[]).append(summary)
+                    verified.add(name)  # successful preparation only; never a read/mutation receipt
                     writer({'type':'workflow','step':'Write proposal pending — review in Plugins; no file changed'})
                     writer({'type':'sources','evidence':copy.deepcopy(evidence)})
                 else:
@@ -654,6 +673,24 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
                 writer({'type':'delta','content':notice})
                 return {'answer':notice,'evidence':evidence,'replan':False,'done_reason':'unverified_execution',
                         'first':state['first'] or time.time()-state['started']}
+        if proposal_missing(state):
+            available=[s for s in schemas if s['function']['name'] in proposal_names and execution_policy.available(budget,s)]
+            correction={'role':'user','content':'[Execution controller: the explicit request requires a pending proposal, but none was recorded. Use the appropriate authorized proposal preparation function directly. Copy exact requested values and inspect any previous validation error, never guess missing arguments or repeat identical failures. If any required value or grant is unavailable, explain what is missing. A proposal is not a write.]'}
+            if (available and count<agent_control.MAX_REPLANS and not state.get('tool_budget_exhausted')
+                    and execution_policy.model_available(budget,state['generation'])
+                    and request_size(state['messages']+[correction],schemas)<=capacity):
+                evidence['write_proposal_execution']={'status':'replanning','pending':0}
+                writer({'type':'workflow','step':'Replanning missing write proposal'})
+                return {'messages':state['messages']+[correction],'evidence':evidence,'replans':count+1,'replan':True}
+            notice=('No pending write proposal was recorded; the proposal workflow did not authorize or execute an MCP write. '
+                    +('No authorized proposal grant is available in this project.' if not proposal_names
+                      else 'Review the exact scope and required arguments, and try again.'))
+            evidence['write_proposal_execution']={'status':'unprepared','pending':0}
+            evidence['warnings'].append(notice);writer({'type':'delta','content':notice})
+            return {'answer':state['answer']+notice,'evidence':evidence,'replan':False,'pending':[],
+                    'done_reason':'unverified_execution','first':state['first'] or time.time()-state['started']}
+        if proposal_required:
+            evidence['write_proposal_execution']={'status':'pending','pending':len(proposal_pending(state))}
         if mcp_missing(state):
             # A native response must carry actual MCP evidence. Neither a
             # GitHub source read nor a Python network experiment verifies it.
@@ -860,9 +897,9 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     graph.add_node('artifact_gate',artifact_gate)
     graph.add_node('synthesis',synthesis)
     graph.add_node('continuation_gate',continuation_gate)
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'evaluator' if required or advanced or repo_task or mcp_required else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'artifact_gate' if expected else 'evaluator' if required or advanced or repo_task or mcp_required or proposal_required else 'synthesis' if s.get('tool_budget_exhausted') else 'continuation_gate')
     graph.add_conditional_edges('continuation_gate',lambda s:'model' if s.get('continue_generation') else 'finalize')
-    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else 'model' if repo_task else ('evaluator' if required or advanced or mcp_required else 'synthesis') if s.get('tool_budget_exhausted') else 'model')
+    graph.add_conditional_edges('tools',lambda s:('artifact_gate' if s.get('tool_budget_exhausted') or s.get('last_batch_python') else 'model') if expected else 'model' if repo_task else ('evaluator' if required or advanced or mcp_required or proposal_required else 'synthesis') if s.get('tool_budget_exhausted') else 'model')
     graph.add_edge('synthesis','finalize')
     graph.add_conditional_edges('artifact_gate',lambda s:'finalize' if s.get('answer') else 'model')
     graph.add_edge('finalize',END)

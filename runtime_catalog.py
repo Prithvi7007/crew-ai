@@ -42,7 +42,7 @@ def capabilities(plugins=(), mcp_tools=(), write_proposals=()):
        {'type':'function','function':{'name':mcp_write.proposal_alias(t),'description':
         'Prepare a pending user-reviewed proposal ONLY; never executes a write. '+t['description']+
         ' Fixed arguments (use exactly): '+json.dumps(t['fixed_arguments'],ensure_ascii=False)+
-        '. Only propose when the current user requests an edit. Tell the user to review the exact arguments in Plugins → Write approvals. Do not claim that a file changed.',
+        '. Copy the requested content and exact revision/precondition arguments without alteration; never guess missing values. Only propose when the current user requests an edit. Tell the user to review the exact arguments in Plugins → Write approvals. Do not claim that a file changed.',
         'parameters':t['parameters']}},'write_scope') for t in write_proposals)
     return (*BUILTINS,*customs,*connectors,*proposals)
 
