@@ -215,6 +215,18 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conversation_context.snapshot(conn,'origin',[],[])['records'],[])
         self.assertEqual(conversation_context.current(snapshot,[],[])['records'],[])
 
+    async def test_full_bridge_source_when_context_allows(self):
+        import tool_context
+        payload=json.dumps({'label':'M1','result':{'text':'source line\n'*2500}})
+        messages=[{'role':'tool','tool_name':'bridge_read','content':payload}]
+        result,stats=tool_context.fit(messages,[],200000,'source',full_results={'bridge_read'})
+        self.assertEqual(result,messages)
+        compacted,stats=tool_context.fit(messages,[],8000,'source',full_results={'bridge_read'})
+        self.assertLess(len(compacted[0]['content']),len(payload))
+        self.assertTrue(stats['fits'])
+        generic,_=tool_context.fit(messages,[],200000,'source')
+        self.assertLess(len(generic[0]['content']),len(payload))
+
     async def test_endpoint_rules(self):
         for e in ('http://127.0.0.1:8091/mcp','http://169.254.169.254/mcp','https://127.0.0.1/mcp','https://example.com/mcp?url=x','https://example.com:443/mcp','https://u:p@example.com/mcp'):
             with self.assertRaises(direct.Unavailable):direct.endpoint(e)

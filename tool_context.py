@@ -99,7 +99,7 @@ def compact_content(content,target,query):
     return best if len(best.encode())<before else content
 
 
-def fit(messages,schemas,capacity,query):
+def fit(messages,schemas,capacity,query,*,full_results=()):
     """Cap oversized tool results, then shrink oldest results under pressure.
 
     Preserve all non-tool messages and tool-call ordering even if the remaining
@@ -120,7 +120,7 @@ def fit(messages,schemas,capacity,query):
             size+=len(new.encode())-len(old.encode())
             changed.add(i)
     for i in indexes:
-        shrink(i,MAX_RESULT_BYTES)
+        if out[i].get('tool_name') not in full_results:shrink(i,MAX_RESULT_BYTES)
     reserve=min(1024,max(128,capacity//10))
     target=max(0,capacity-reserve)
     # Prefer older results; preserve latest output where feasible.

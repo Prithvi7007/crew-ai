@@ -27,6 +27,7 @@ import memory_queue
 import model_backend
 import plugin_registry
 import mcp_registry
+import mcp_direct
 import mcp_write
 import mcp_transport
 import runtime_catalog
@@ -116,6 +117,14 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     if structured_repo:advanced=False
     mcp_required=bool(controller and not expected and not repo_task and plan.get('routing',{}).get('mcp_execution_requested'))
     mcp_names={mcp_registry.alias(t) for t in plan.get('mcp_tools',[])} & {s['function']['name'] for s in schemas}
+    # Full private Bridge reads (e.g. source files/diffs) use available context,
+    # not the generic 16 KiB per-result excerpt limit. Actual context budgeting
+    # and compaction still apply; unrelated tools retain their existing policy.
+    bridge_names=set()
+    try:
+        bridge_ids={sid for sid,server in mcp_registry.config().items() if server.direct and server.endpoint==mcp_direct.LOCAL} if mcp_names else set()
+        bridge_names={mcp_registry.alias(t) for t in plan.get('mcp_tools',[]) if t.get('server_id') in bridge_ids}
+    except mcp_registry.McpUnavailable:pass
     def mcp_missing(state):
         return mcp_required and not (mcp_names & set(state.get('verified_tools',[])))
     proposal_required=bool(controller and not expected and not repo_task and plan.get('routing',{}).get('write_proposal_requested'))
@@ -576,7 +585,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if progressed:execution_policy.success(budget,name,key)
             messages.append({'role':'tool','tool_name':name,'content':json.dumps(summary,ensure_ascii=False)})
             if compact_tools:
-                messages,change=tool_context.fit(messages,schemas,capacity,req.content)
+                messages,change=tool_context.fit(messages,schemas,capacity,req.content,full_results=bridge_names)
                 if change['bytes_removed']:
                     previous=evidence.get('context_compaction',{})
                     report={**change,'events':previous.get('events',0)+1,
