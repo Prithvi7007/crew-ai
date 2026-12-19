@@ -45,13 +45,16 @@ class Grant:
     fixed_arguments: dict
     revision: str
     token: str = field(repr=False)
+    direct_id: str | None = None
 
 
 def grants():
     """No user, model, or remote endpoint can contribute write policies."""
+    import mcp_direct
+    direct=mcp_direct.write_grants()
     raw = os.getenv(CATALOG_ENV, '')
     if not raw:
-        return {}
+        return direct
     try:
         if len(raw.encode()) > 65536:
             raise ValueError()
@@ -107,7 +110,8 @@ def grants():
             # Store only the grant revision, not the credential or its standalone hash.
             revision = hashlib.sha256(mcp_registry.canonical(g) + b'\x00' + token.encode()).hexdigest()
             out[key] = Grant(key, project, endpoint, policy, tool, desc, schema, fixed, revision, token)
-        return out
+        if set(out)&set(direct):raise ValueError()
+        return {**out,**direct}
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
         raise Denied('Write catalog unavailable') from None
 
@@ -123,7 +127,7 @@ def validate(grant, args):
     try:
         plugin_registry.validate_arguments(grant.parameters, args)
         payload = mcp_registry.canonical(args)
-        if len(payload) > MAX_ARGS or any(isinstance(v, str) and grant.token in v for v in args.values()):
+        if len(payload) > MAX_ARGS or any(grant.token and isinstance(v, str) and grant.token in v for v in args.values()):
             raise ValueError()
         if any(mcp_registry.canonical(args[k]) != mcp_registry.canonical(v)
                for k, v in grant.fixed_arguments.items()):
@@ -133,11 +137,26 @@ def validate(grant, args):
 
 
 async def rpc(grant, method, params):
+    if grant.direct_id:
+        import mcp_direct
+        try:
+            record=mcp_direct.load(grant.direct_id)
+            if not record or authorized(grant.project_id,grant.key)!=grant:raise mcp_direct.Unavailable('Write review changed')
+            result=await mcp_direct.request(record,method,params,expected=grant.relay_policy if method=='tools/call' else None)
+            # Standard MCP tool results may omit isError (meaning false).
+            if method=='tools/call' and 'isError' not in result:result={**result,'isError':False}
+            return result
+        except mcp_direct.Unavailable:raise mcp_transport.McpTransportError('Direct MCP write request unavailable') from None
     return await mcp_transport.rpc(grant.endpoint, grant.token, method, params, relay_policy=grant.relay_policy)
 
 
 async def discover(grant):
     """Fresh authenticated discovery. No calls on mismatched or ambiguous contracts."""
+    if grant.direct_id:
+        import mcp_direct
+        try:await mcp_direct.check_write(grant)
+        except mcp_direct.Unavailable:raise Denied('Direct MCP write review changed or discovery failed') from None
+        return
     cursor, seen = None, {}
     try:
         for _ in range(4):
