@@ -63,12 +63,20 @@ def test_profiles_pin_private_database_home_and_shared_model(profile_environment
         assert env['CREW_ACTIVE_MODEL'] == 'qwen4:latest'
 
 
+@pytest.mark.parametrize('password', ['aBC1-234', 'aBC1-2345678901'])
+def test_profile_accepts_eight_to_fifteen_character_password(profile_environment, password):
+    for profile in ('primary', 'secondary'):
+        _, env = settings(profile_environment, profile, password=password)
+        assert env['CREW_AI_PASSWORD'] == password
+
+
 @pytest.mark.parametrize('profile,override', [
     ('third', {}),
     ('primary', {'CREW_AI_USER': ''}),
     ('primary', {'CREW_AI_USER': 'a:b'}),
     ('primary', {'CREW_AI_PASSWORD': ''}),
     ('primary', {'CREW_AI_PASSWORD': 'short'}),
+    ('primary', {'CREW_AI_PASSWORD': 'seven77'}),
     ('primary', {'CREW_AI_ORIGIN': 'http://external.example'}),
     ('primary', {'CREW_AI_ORIGIN': 'https://example.test/path'}),
     ('primary', {'CREW_AI_ORIGIN': 'https://example.test?'}),

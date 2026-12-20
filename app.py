@@ -58,8 +58,8 @@ app = FastAPI(title='CREW AI', version=VERSION, docs_url=None, redoc_url=None, o
 
 
 def auth(c: HTTPBasicCredentials = Depends(security)):
-    if not PASSWORD or len(PASSWORD) < 16:
-        raise HTTPException(503, 'Configure CREW_AI_PASSWORD (16+ characters) before starting.')
+    if not PASSWORD or len(PASSWORD) < 8:
+        raise HTTPException(503, 'Configure CREW_AI_PASSWORD (8+ characters) before starting.')
     user_ok = secrets.compare_digest(c.username.encode(), USERNAME.encode())
     pass_ok = secrets.compare_digest(c.password.encode(), PASSWORD.encode())
     if not (user_ok and pass_ok):

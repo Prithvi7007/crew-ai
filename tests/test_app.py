@@ -1,5 +1,6 @@
 import json
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 import app as a
 
@@ -59,3 +60,19 @@ def test_missing_password_denies_access(monkeypatch):
     monkeypatch.setattr(a,'PASSWORD','')
     with TestClient(a.app) as c:
         assert c.get('/',auth=(a.USERNAME,'guess')).status_code==503
+
+
+@pytest.mark.parametrize('password', ['aBC1-234', 'aBC1-2345678901', 'test-password-long-enough'])
+def test_valid_shorter_password_authenticates_and_wrong_credentials_are_rejected(monkeypatch, password):
+    monkeypatch.setattr(a, 'PASSWORD', password)
+    with TestClient(a.app) as c:
+        assert c.get('/api/status', auth=(a.USERNAME, password)).status_code == 200
+        assert c.get('/api/status', auth=(a.USERNAME, 'wrong-password')).status_code == 401
+        assert c.get('/api/status', auth=('wrong-user', password)).status_code == 401
+        assert c.get('/api/status').status_code == 401
+
+
+def test_password_under_eight_still_fails_closed(monkeypatch):
+    monkeypatch.setattr(a, 'PASSWORD', 'seven77')
+    with TestClient(a.app) as c:
+        assert c.get('/api/status', auth=(a.USERNAME, 'seven77')).status_code == 503

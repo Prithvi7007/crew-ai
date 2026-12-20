@@ -60,8 +60,8 @@ def settings(profile, environ, *, state_root=STATE_ROOT, lock_path=LOCK_PATH):
     password = environ.get('CREW_AI_PASSWORD', '')
     if not re.fullmatch(r'[\x21-\x7e]{1,128}', user) or ':' in user:
         raise ValueError('Set a private profile username without spaces or a colon.')
-    if not re.fullmatch(r'[\x21-\x7e]{16,256}', password):
-        raise ValueError('Set a private profile password of 16–256 printable non-space ASCII characters.')
+    if not re.fullmatch(r'[\x21-\x7e]{8,256}', password):
+        raise ValueError('Set a private profile password of 8–256 printable non-space ASCII characters.')
     port = PORTS[profile]
     origin = _origin(environ.get('CREW_AI_ORIGIN') or f'http://127.0.0.1:{port}', port)
     state = state_root / ('crew-ai-' + profile)
