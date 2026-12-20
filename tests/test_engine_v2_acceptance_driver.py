@@ -78,3 +78,25 @@ class MutationGateTests(unittest.TestCase):
         repeated[1]=args[1]+[('write_probe',{'value':'phase6-test'})]
         with self.assertRaises(AssertionError):
             verify_completed_write(*repeated)
+
+class LiveModelTraceTests(unittest.TestCase):
+    def test_trace_reports_offered_and_selected_without_secrets(self):
+        from scripts.engine_v2_acceptance import describe_model_result
+        trace=describe_model_result(
+            {'text':'READ-secret and password-secret', 'done_reason':'tool_calls',
+             'tool_calls':[{'function':{'name':'fixture_write','arguments':{'value':'phase6-test'}}}]},
+            [{'function':{'name':'fixture_write'}},{'function':{'name':'fixture_read'}}],
+            ('READ-secret','password-secret'))
+        self.assertEqual(trace['offered'],['fixture_write','fixture_read'])
+        self.assertEqual(trace['selected'],[{'name':'fixture_write','argument_keys':['value'],
+                                            'matches_write_args':True,'matches_read_args':False}])
+        self.assertEqual(trace['done_reason'],'tool_calls')
+        self.assertNotIn('secret',str(trace))
+
+    def test_trace_distinguishes_no_call_and_malformed_arguments(self):
+        from scripts.engine_v2_acceptance import describe_model_result
+        trace=describe_model_result({'text':'No call','done_reason':'stop'},[],())
+        self.assertEqual(trace['selected'],[])
+        trace=describe_model_result({'tool_calls':[{'function':{'name':'fixture_write','arguments':'invalid'}}]},[],())
+        self.assertIsNone(trace['selected'][0]['argument_keys'])
+        self.assertFalse(trace['selected'][0]['matches_write_args'])

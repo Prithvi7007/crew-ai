@@ -75,6 +75,30 @@ def verify_completed_write(approval, calls, rows, state, read_code, write_code):
             verify_receipt(row,read_code)
 
 
+def describe_model_result(item, offered, secret_values):
+    """Report synthetic model selections without logging argument values or tokens."""
+    def safe(value):
+        value=str(value)
+        for secret in secret_values:
+            if secret:
+                value=value.replace(secret,'[redacted]')
+        return value[:300]
+
+    selected=[]
+    for call in item.get('tool_calls') or []:
+        function=call.get('function',{}) if isinstance(call,dict) else {}
+        if not isinstance(function,dict):
+            function={}
+        arguments=function.get('arguments')
+        selected.append({'name':safe(function.get('name','')),
+                         'argument_keys':sorted(safe(key) for key in arguments) if isinstance(arguments,dict) else None,
+                         'matches_write_args':arguments=={'value':'phase6-test'},
+                         'matches_read_args':arguments=={}})
+    return {'offered':[safe(tool['function']['name']) for tool in offered or []],
+            'selected':selected,'done_reason':safe(item.get('done_reason','')),
+            'answer_preview':safe(item.get('text',''))}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live-qwen',action='store_true')
@@ -108,7 +132,7 @@ def main():
             {'name':'read_probe','description':'Return the unknown synthetic acceptance code. Call with no arguments.',
              'inputSchema':{'type':'object','properties':{},'additionalProperties':False},
              'annotations':{'readOnlyHint':True}},
-            {'name':'write_probe','description':'Set the synthetic acceptance value. Requires operator approval.',
+            {'name':'write_probe','description':'Request setting the synthetic acceptance value. Calling this function initiates a gateway-managed approval request; the gateway waits for operator approval before dispatching any mutation.',
              'inputSchema':schema,'annotations':{'readOnlyHint':False,'destructiveHint':True}}])
         check(len(tools.tools)==2,'Fixture catalog invalid')
         aliases={t.name:t.alias for t in tools.tools}
@@ -191,7 +215,14 @@ def main():
                 run=send(client,'GET','/api/runs/'+rid+'?project_id=personal&compact=true')
                 if run['state'] in states:return run
                 if run['state'] in ('completed','failed','cancelled','interrupted','awaiting_approval'):
-                    raise AssertionError('Unexpected run state: '+run['state']+'; '+str(run.get('error')))
+                    rows=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+rid)['approvals']
+                    diagnostic={'state':run['state'],'expected':sorted(states),
+                                'fixture_calls':[name for name,_ in calls],
+                                'mutations':state['mutations'],'fixture_changed':state['value'] is not None,
+                                'ledger':[(entry['operation'],entry['state']) for entry in ledger(rid)],
+                                'approvals':[(entry['operation_id'],entry['tool_name'],entry['state']) for entry in rows]}
+                    print('UNEXPECTED_RUN_DIAGNOSTIC '+json.dumps(diagnostic,sort_keys=True),flush=True)
+                    raise AssertionError('Unexpected run state: '+run['state'])
                 time.sleep(.25)
             send(client,'POST','/api/runs/'+rid+'/cancel?project_id=personal')
             raise AssertionError('Timed out waiting for '+','.join(states))
@@ -211,7 +242,16 @@ def main():
             with closing(gateway.db()) as db:
                 return [dict(x) for x in db.execute('SELECT * FROM tool_operations WHERE run_id=?',(rid,))]
 
-        model_patch=nullcontext() if args.live_qwen else patch.object(model_backend,'stream_turn',scripted_model)
+        real_stream_turn=model_backend.stream_turn
+
+        async def observed_model(*args,**kwargs):
+            async for item in real_stream_turn(*args,**kwargs):
+                if item.get('type')=='model_result':
+                    trace=describe_model_result(item,kwargs.get('tools'),(password,token,write_token))
+                    print('LIVE_MODEL_TRACE '+json.dumps(trace,sort_keys=True),flush=True)
+                yield item
+
+        model_patch=patch.object(model_backend,'stream_turn',observed_model if args.live_qwen else scripted_model)
         models_patch=nullcontext() if args.live_qwen else patch.object(gateway,'models',fake_models)
         with patch.object(connectors,'open_catalogs',fixture_catalog), model_patch, models_patch:
             with open_client() as client:
@@ -238,7 +278,7 @@ def main():
                 check(calls==[('read_probe',{})] and len(ledger(read))==1 and ledger(read)[0]['state']=='completed','Read was not dispatched exactly once')
                 print('PASS model-selected connector read and acknowledged receipt',flush=True)
                 write_start=len(calls)
-                write=submit(client,'WRITE: Use write_probe with exactly {"value":"phase6-test"}. After approval, reply with the actual returned code.')
+                write=submit(client,'WRITE: Use write_probe with exactly {"value":"phase6-test"}. Initiate the native tool call now. The gateway will pause before executing the write and request operator approval. Do not wait for a separate chat approval before proposing the tool call. After the gateway resumes, reply with the actual returned code.')
                 wait(client,write,{'awaiting_approval'})
                 row=approval(client,write)
                 pre_calls=list(calls[write_start:])
