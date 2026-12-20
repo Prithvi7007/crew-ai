@@ -1,0 +1,8 @@
+# Candidate isolated contract-test dependencies. NOT a production lock.
+# Use a separate venv; do not apply this file to the active CREW AI runtime.
+# Direct versions exercised together in the development environment.
+mcp==1.29.0
+jsonschema==4.26.0
+referencing==0.37.0
+httpx==0.28.1
+pydantic==2.13.4
