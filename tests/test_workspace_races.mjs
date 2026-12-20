@@ -40,7 +40,7 @@ async function client(search=''){
     if(u.pathname==='/api/runs/saved')return response(lab.saved);
     throw Error('Unexpected request '+path);
   };
-  const ui={api,history:async()=>{},reset(){},status(text){element('status').textContent=text;},
+  const ui={api,history:async()=>{if(lab.historyGate)await lab.historyGate;},reset(){},status(text){element('status').textContent=text;},
     connectionControls(){},cid:()=>null,setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},showDurableChat:async run=>{lab.shown=run;},renderMarkdown(){}};
   context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag),querySelectorAll:()=>[],hidden:false,addEventListener(){}},
     CrewChatUI:ui,CrewResearch:{reset(){},refresh:async()=>{},snapshot:()=>({file_ids:[]}),render(){}},
@@ -129,6 +129,25 @@ test('old built-in tool checkbox is not actionable after a project switch',async
   await checkbox.onchange();
   assert.equal(lab.requests.filter(r=>r.path.startsWith('/api/projects/')&&r.options.method==='PATCH').length,0);
   finish(response([]));await opening;
+});
+
+test('follow-up is visibly pending while prior completed run history refresh still holds the poll',async()=>{
+  const lab=await client();lab.saved={...saved,chat_view:true,conversation_id:'conversation'};
+  let releaseHistory;lab.historyGate=new Promise(resolve=>{releaseHistory=resolve;});
+  lab.element('prompt').value='first';const first=lab.workspace.submitChat({model:'fixture',content:'first'});
+  await tick();
+  assert.equal(lab.shown.id,'saved');assert.equal(lab.session.has('crew.pending-chat.v1'),false);
+  lab.element('status').textContent='Saved to history';
+  lab.element('prompt').value='follow-up';
+  await lab.workspace.submitChat({model:'fixture',content:'follow-up',conversation_id:'conversation'});
+  assert.equal(lab.element('status').textContent,'Saving request to server…');
+  assert.equal(lab.requests.filter(r=>r.path==='/api/runs'&&r.options.method==='POST').length,1);
+  releaseHistory();await first;lab.historyGate=null;
+  await lab.pollChat();
+  const posts=lab.requests.filter(r=>r.path==='/api/runs'&&r.options.method==='POST');
+  assert.equal(posts.length,2);
+  const body=JSON.parse(posts[1].options.body);
+  assert.equal(body.chat.conversation_id,'conversation');assert.equal(body.chat.content,'follow-up');
 });
 
 test('durable normal chat retries a lost acknowledgement with the exact same key and preserves a newer draft',async()=>{

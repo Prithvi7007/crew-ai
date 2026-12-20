@@ -161,12 +161,19 @@ test('engine preflight freezes model and settings and leaves newer draft intact'
   lab.setWorkspace({background:()=>false,settings:()=>({...options}),submitChat:async(chat,settings)=>{submitted={chat,settings};}});
   lab.setEngine({prepare:()=>gate});
   lab.element('prompt').value='original';lab.element('model').value='fixture-model';
+  // The previous turn has completed, but this submission has not passed its
+  // engine handshake. Never let the old completion status survive the click.
+  lab.element('status').textContent='Saved to history';
   const sending=lab.element('form').onsubmit({preventDefault(){}});
+  assert.equal(lab.element('status').textContent,'Checking engine…');
+  assert.equal(lab.element('send').disabled,true);
+  assert.equal(submitted,null);
   options.context=8192;lab.element('prompt').value='new draft';
   finish('v2');await sending;
   assert.equal(submitted.chat.content,'original');
   assert.equal(submitted.settings.context,4096);
   assert.equal(lab.element('prompt').value,'new draft');
+  assert.equal(lab.element('send').disabled,false);
 });
 
 test('engine handshake failure retains the draft and offers retry rather than submitting compatibility mode',async()=>{

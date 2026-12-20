@@ -470,7 +470,7 @@
   async function submitChat(chat,frozenSettings=settings()){
     if(pendingChat)return;
     pendingChat={project:project.id,key:crypto.randomUUID(),chat:{...chat,...frozenSettings}};
-    saveChat();ui.setBusy(true);await pollChat();
+    saveChat();ui.setBusy(true);ui.status('Saving request to server…');await pollChat();
   }
   async function resumeChat(id,button){
     if(pendingChat || busy)return;
@@ -500,7 +500,7 @@
   async function submit(chat,frozenSettings=settings()) {
     const own=epoch,draft=chat.content,body=JSON.stringify({...chat,...frozenSettings});
     if(body!==submittedBody || !submitKey){submitKey=crypto.randomUUID();submittedBody=body;}
-    ui.setBusy(true);
+    ui.setBusy(true);ui.status('Saving run to server…');
     try {
       const run=await json('/api/runs',send('POST',{request_key:submitKey,chat:JSON.parse(body)}));
       submitKey=null;submittedBody='';if(own!==epoch)return;

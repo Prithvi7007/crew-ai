@@ -304,7 +304,7 @@ function populateModels(models) {
   globalThis.CrewWorkspace?.applyModel();
 }
 function connectionControls() {
-  $('send').disabled = !connected || busy || globalThis.CrewWorkspace?.ready === false;
+  $('send').disabled = !connected || busy || submitting || globalThis.CrewWorkspace?.ready === false;
   globalThis.CrewShell?.connection(connected,$('connection').textContent);
   $('retry').disabled = busy;
   if (connected) $('dot').classList.add('online');
@@ -444,7 +444,7 @@ function setBusy(value) {
   busy = value;
   globalThis.CrewResearch?.setBusy(value);
   globalThis.CrewWorkspace?.setBusy(value);
-  $('send').disabled = value || !connected;
+  $('send').disabled = value || submitting || !connected;
   $('stop').hidden = !value;
   $('history-search').disabled = value;
   for (const name of ['new', 'model', 'context', 'think', 'retry']) $(name).disabled = value;
@@ -461,15 +461,17 @@ $('form').onsubmit = async event => {
   const chat={conversation_id:cid,model:$('model').value,content,...tools};
   const workspace=globalThis.CrewWorkspace, pid=workspace?.project?.id, conversation=cid;
   const frozenSettings=workspace?.settings?.(), background=workspace?.background();
-  submitting=true;
+  submitting=true;connectionControls();
+  status('Checking engine…');
   try {
     if(!globalThis.CrewEngineV2?.prepare)throw Error('Engine status unavailable. Reload to retry. Your draft is kept.');
     const engine=await globalThis.CrewEngineV2.prepare();
-    if(pid!==globalThis.CrewWorkspace?.project?.id || conversation!==cid || busy || !connected)return;
+    if(pid!==globalThis.CrewWorkspace?.project?.id || conversation!==cid)return;
+    if(busy || !connected){status('Connection unavailable. Your draft is kept.');return;}
     chat.execution_engine=engine;
     if (background) await workspace.submit(chat,frozenSettings);
     else await workspace.submitChat(chat,frozenSettings);
-  } catch(error){status(error.message);$('retry-engine').hidden=false;} finally { submitting=false; }
+  } catch(error){if(pid===globalThis.CrewWorkspace?.project?.id && conversation===cid){status(error.message);$('retry-engine').hidden=false;}} finally { submitting=false;connectionControls(); }
 };
 $('retry-engine').onclick=async()=>{
   const button=$('retry-engine');button.disabled=true;

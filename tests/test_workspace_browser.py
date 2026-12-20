@@ -43,9 +43,15 @@ def test_project_settings_file_restore_plugin_install_and_uninstall(browser_page
     page.locator('#project-select').select_option(pid)
     expect(page.locator('#context')).to_have_value('65536');expect(page.locator('#output-tokens')).to_have_value('4096')
     expect(page.locator('#file-summary')).to_have_text('Files · 1 selected')
-    page.locator('#plugins-open').click();
-    if not page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0').is_visible():page.get_by_text('Built-in tools and custom manifests',exact=True).click()
-    expect(page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0')).to_be_checked()
+    page.locator('#plugins-open').click()
+    restored_grant=page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0')
+    # The list is loaded asynchronously and may be absent while the native
+    # disclosure is already open. Inspect the disclosure state directly,
+    # then wait for the actual grant rather than toggling a loading panel.
+    summary=page.get_by_text('Built-in tools and custom manifests',exact=True)
+    if not summary.evaluate('(el) => el.parentElement.open'):summary.click()
+    expect(restored_grant).to_be_visible()
+    expect(restored_grant).to_be_checked()
     page.on('dialog',lambda d:d.accept());page.get_by_role('button',name='Uninstall version').click()
     expect(page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0')).to_have_count(0)
 
