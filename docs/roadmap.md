@@ -428,3 +428,59 @@ must confirm the full running catalog; no live rollout is part of this change.
 - Add a user-authenticated, exact-digest reconciliation action on completed unknown write receipts, requiring independent verification evidence. Reconciliation records the user's attestation only; it neither replays the operation nor resumes the old run, and subsequent operations require fresh proposals and approval. In-flight dispatch remains blocked.
 - Use generic preflight guidance for provider-specific target identifiers and avoid irrelevant tool calls. No connector schema or grant changes. Read-only discovery verified the deployed Bridge accepts `crew-ai` but not `Prithvi7007/crew-ai`; the provider compatibility mismatch needs separate verification and release.
 - Verification: targeted ranking, isolation, budget, reconciliation, and no-replay regression tests; hosted CI and production deployment remain separate gates.
+
+
+### Engine V2 — isolated MCP foundation (development, not active)
+
+Base: `e56e05d1e5ef3ea2c83f542f8d8d3937b4136cda`. Feature branch: `feature/engine-v2`.
+See [Phase 1 plan](superpowers/plans/2026-12-20-engine-v2-phase-1.md). No
+changes to the active V1 runtime, grants, SQLite schema, checkpoints, UI,
+inference settings, release version, or production service.
+
+- `engine_v2/mcp_session.py` uses the official MCP SDK and caller-owned
+  sessions. The adapter uses SDK typed requests rather than convenience
+  output validation to enforce an offline JSON Schema resolver; errors and
+  structured data are preserved, and known configured secret values are
+  redacted. There is no retry or automatic invocation of undiscovered tools.
+- `engine_v2/catalog.py` retains complete schemas, deterministic readable
+  identity aliases with a collision-resistant identity suffix, per-tool
+  rejection diagnostics, independent schema digests, and conservative risk
+  classification. Duplicates do not hide unrelated tools.
+- `engine_v2/authorization.py` is a pure decision boundary: active reviewed
+  grant, project/tool/schema/revision binding, finite JSON arguments and exact
+  approval. A matching write approval returns **ready for atomic claim**, not
+  permission to dispatch without a separate durable claim, and is not an
+  active application endpoint.
+
+Evidence: the untouched baseline Bridge pytest job returned 599 passed,
+8 skipped and 57 browser tests deselected. The first candidate Bridge pytest
+job returned 599 passed, 24 skipped and 57 deselected; the added tests were
+skipped because MCP/JSON Schema test dependencies were absent. On the
+independent development executor with MCP 1.29.0 and jsonschema 4.26.0,
+20 new tests passed including actual FastMCP stdio and Streamable HTTP,
+nullable/list/nested schemas, pagination and duplicate diagnostics, 1 MB output,
+server errors, exact grant/approval decisions, known-secret redaction and
+indirect external-reference rejection. HTTP instrumentation observed one
+initialize, one tools/list and six tools/call for the contract sequence.
+Independent standards and spec reviews identified the duplicate-discovery,
+unsafe-output-schema and indirect-reference defects; all were covered by
+failing-then-passing regressions. The local SDK emitted an upstream Pydantic
+settings forward-reference warning; it did not fail the tests.
+
+Reproduce in a **separate** Python 3.12 virtual environment:
+```sh
+python -m venv .venv-engine-v2-contract
+.venv-engine-v2-contract/bin/python -m pip install -r requirements-engine-v2-contract.txt
+.venv-engine-v2-contract/bin/python -m unittest discover -s tests -p 'test_engine_v2*.py' -v
+```
+The opt-in manifest is a candidate set of exercised direct versions, not a
+verified clean-install lock. The offline executor had no MCP wheel cache;
+a clean install could not be proven. Production dependency pins are unchanged.
+The isolated Bridge's ordinary regression check alone does not cover V2.
+A clean-install, non-skipped CI contract job and compatibility validation
+against the runtime lock remain gates before activation/integration.
+
+Remaining: actual endpoint and credential lifecycle/reconnect integration,
+secure per-project grant migration, durable atomic dispatch, context-aware tool
+selection, LangGraph orchestration and checkpoints, UI diagnostics, real-model
+and production acceptance. V1 remains the only running engine.
