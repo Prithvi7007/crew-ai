@@ -100,3 +100,25 @@ class ResultContextTests(unittest.TestCase):
         self.assertLess(len(messages[0]['content']),len(result['message']['content']))
         self.assertIn('M1',messages[0]['content'])
         self.assertEqual(result['evidence']['tool_receipts'][0]['result'],receipt['result'])
+
+    def test_embedded_text_resource_reaches_model_but_binary_and_links_do_not(self):
+        port=runtime.Ports.__new__(runtime.Ports)
+        blocks=[
+            {'type':'text','text':'File metadata'},
+            {'type':'resource','resource':{'uri':'repo://fixture/VERSION','mimeType':'text/plain','text':'acceptance-version\n'}},
+            {'type':'resource','resource':{'uri':'repo://fixture/binary','mimeType':'application/octet-stream','blob':'QklOQVJZ'}},
+            {'type':'resource_link','uri':'https://example.invalid/file','name':'download'},
+            {'type':'image','data':'aW1hZ2U=','mimeType':'image/png'}]
+        receipt={'kind':'mcp','result':{'content':blocks,'structuredContent':None,'isError':False}}
+        state={'evidence':{'sources':[],'warnings':[],'mcp':[],'tool_receipts':[],'python':[]}}
+        def message(value):
+            return {'message':{'role':'tool','tool_name':'mcp_alias','content':json.dumps(value)}}
+        with patch.object(runtime,'get_stream_writer',return_value=lambda _:None):
+            result=port.record(state,'mcp_alias',receipt,message)
+        prompt=json.loads(json.loads(result['message']['content'])['result']['text'])
+        self.assertEqual(prompt['content'][0],blocks[0])
+        self.assertEqual(prompt['content'][1],{'type':'resource','resource':{'text':'acceptance-version\n'}})
+        for value in ('QklOQVJZ','aW1hZ2U=','https://example.invalid/file','repo://fixture/VERSION'):
+            self.assertNotIn(value,result['message']['content'])
+        self.assertEqual(result['evidence']['tool_receipts'][0]['result'],receipt['result'])
+        self.assertEqual(result['evidence']['mcp'][0]['result'],receipt['result'])

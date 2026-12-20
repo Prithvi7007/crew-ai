@@ -319,11 +319,20 @@ class Ports:
             failed=bool(result.get('isError') or result.get('error'))
             label=prefix+str(1+sum(s.get('kind')==kind for s in evidence['sources']))
             if kind=='mcp':
-                # Binary SDK content is retained in the acknowledged receipt,
-                # never passed to a text-only inference backend as base64.
-                view={**result,'content':[b if b.get('type')=='text' else
-                     {'type':b.get('type'),'notice':'Non-text content retained in recorded result.'}
-                     for b in result.get('content',[])]}
+                # Keep inline text available to the model, including text
+                # embedded in an MCP resource. Never fetch resource links or
+                # pass binary payloads/metadata to the text-only backend.
+                blocks=[]
+                for block in result.get('content',[]):
+                    resource=block.get('resource')
+                    if block.get('type')=='text':
+                        blocks.append(block)
+                    elif (block.get('type')=='resource' and isinstance(resource,dict)
+                          and isinstance(resource.get('text'),str) and 'blob' not in resource):
+                        blocks.append({'type':'resource','resource':{'text':resource['text']}})
+                    else:
+                        blocks.append({'type':block.get('type'),'notice':'Non-text content retained in recorded result.'})
+                view={**result,'content':blocks}
             else:view=result
             serialized=json.dumps(view,ensure_ascii=False,allow_nan=False)
             prompt_result={'result':{'text':serialized},'failed':failed}
