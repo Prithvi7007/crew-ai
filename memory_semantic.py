@@ -17,6 +17,11 @@ BACKFILL_BATCH = 48
 MAX_DIMENSIONS = 4096
 MAX_TEXT_BYTES = 3200
 MIN_SIMILARITY = 0.45
+# MiniLM scores can be modest for a real paraphrase with no literal overlap.
+# Admit one clearly separated top candidate, never a group of weak scores.
+MIN_RELATIVE_SIMILARITY = 0.33
+MIN_RELATIVE_MARGIN = 0.10
+NOTE_INPUT_VERSION = "note-key-words-v2"
 
 
 def model_name():
@@ -27,19 +32,17 @@ def clip(text):
     return text.encode('utf-8')[:MAX_TEXT_BYTES].decode('utf-8', 'ignore')
 
 
-def candidates(c, project_id, lexical):
+def note_input(row):
+    # Underscore-separated storage keys are metadata, not a separate language.
+    return row['key'].replace('_', ' ') + '\n' + row['text']
+
+
+def candidates(c, project_id, _legacy_unused=()):
+    """Compatibility helper for a bounded recent-note inventory, never search."""
     pid=memory_store.scope(c,project_id)
-    # Include lexical candidates, then recent notes with no lexical match.
-    # No cross-project retrieval and no raw conversation or tool evidence.
-    rows=[r for r in lexical if memory_store.recallable(r,c)][:MAX_CANDIDATES//2]
-    seen={row['id'] for row in rows}
-    for row in c.execute('SELECT * FROM project_memories WHERE project_id=? ORDER BY updated DESC,id DESC LIMIT ?',(pid,MAX_CANDIDATES)):
-        row=dict(row)
-        if row['id'] not in seen and memory_store.recallable(row,c):
-            rows.append(row)
-            seen.add(row['id'])
-        if len(rows)>=MAX_CANDIDATES:break
-    return rows
+    return [dict(row) for row in c.execute(
+        'SELECT * FROM project_memories WHERE project_id=? ORDER BY updated DESC,id DESC LIMIT ?',
+        (pid,MAX_CANDIDATES)) if memory_store.recallable(dict(row),c)]
 
 
 def unit(vector):
@@ -65,34 +68,34 @@ async def embeddings(ollama,model,texts):
     return vectors
 
 
-def choose(query_vector, rows, vectors, lexical, budget, query=""):
+def choose(query_vector, rows, vectors, budget):
+    """Select by cosine similarity only; standing preferences are scoped context."""
     scores={r['id']:sum(a*b for a,b in zip(query_vector,v)) for r,v in zip(rows,vectors)}
     vector_by_id={r['id']:v for r,v in zip(rows,vectors)}
-    lexical_scores=memory_store.lexical_scores(rows,query) if query else {r['id']:1 for r in lexical}
-    max_lex=max(lexical_scores.values(),default=0)
-    def lex(r):return lexical_scores.get(r['id'],0)/max_lex if max_lex else 0
     best=max(scores.values(),default=0)
     threshold=max(MIN_SIMILARITY,best-.18)
-    def priority(r):return (scores[r['id']]+.10*lex(r),r.get('origin')=='manual',r['updated'],r['id'])
+    def priority(r):return (scores[r['id']],r.get('origin')=='manual',r['updated'],r['id'])
     ranked=sorted(rows,key=priority,reverse=True)
     strong=[r for r in ranked if scores[r['id']]>=threshold]
-    # Exact identifiers can survive a weak embedding, but never append every
-    # keyword hit. Limit supplementary lexical notes to two.
-    exact=sorted([r for r in ranked if r not in strong and lex(r)>=.65],key=lambda r:(lex(r),priority(r)),reverse=True)[:2]
+    if not strong and len(scores)>=2:
+        ordered=sorted(scores, key=scores.get, reverse=True)
+        if (scores[ordered[0]]>=MIN_RELATIVE_SIMILARITY
+                and scores[ordered[0]]-scores[ordered[1]]>=MIN_RELATIVE_MARGIN):
+            strong=[r for r in ranked if r['id']==ordered[0]]
+    # Explicit standing preferences are scoped project context, not query
+    # matches. Never append low-confidence facts merely because words match.
     preferences=[r for r in sorted(ranked,key=lambda r:(r.get('origin')=='manual',r['updated'],r['id']),reverse=True)
-                 if r['kind']=='preference' and r not in strong and r not in exact][:memory_store.MAX_GLOBAL_PREFERENCES]
-    candidates=sorted(strong+exact,key=priority,reverse=True)
-    if memory_store.inventory(query):
-        candidates=sorted(rows,key=lambda r:(r.get('origin')=='manual',r['updated'],r['id']),reverse=True);preferences=[]
+                 if r['kind']=='preference' and r not in strong][:memory_store.MAX_GLOBAL_PREFERENCES]
     def duplicate(a,b):
         if memory_store.canonical(a['text'])==memory_store.canonical(b['text']):return True
-        ka,kb=memory_store.terms(a['key']),memory_store.terms(b['key'])
-        same_topic=bool(ka and kb and len(ka&kb)/len(ka|kb)>=.6)
-        return same_topic and sum(x*y for x,y in zip(vector_by_id[a['id']],vector_by_id[b['id']]))>=.92
-    # Merge near-duplicate recall candidates, not the underlying stored facts.
-    # Prefer explicit corrections, otherwise the newest note on the same topic.
+        # Same-kind, extremely close representations of the same topic.
+        # No query token overlap or keyword-score check participates.
+        return (a['kind']==b['kind'] and
+                sum(x*y for x,y in zip(vector_by_id[a['id']],vector_by_id[b['id']]))>=.98)
+    # Deduplicate the recalled context, not the underlying stored notes.
+    # Prefer explicit corrections; otherwise keep the newest near duplicate.
     distinct=[]
-    for r in candidates+preferences:
+    for r in strong+preferences:
         match=next((i for i,p in enumerate(distinct) if duplicate(r,p)),None)
         if match is None:distinct.append(r)
         else:
@@ -127,24 +130,26 @@ def corpus(c,project_id,model):
     return rows,vectors
 
 
-async def recall(gateway, req, budget, lexical, revision, mode):
+async def recall(gateway, req, budget, revision, mode):
     model=model_name()
-    if not model or mode=='off' or budget<2:
-        return lexical,{'method':'lexical','reason':'Local embedding model not enabled' if not model else 'Memory or budget disabled'}
+    if mode=='off' or budget<2:
+        return [],{'method':'disabled','reason':'Project memory or context budget disabled'}
+    if not model:
+        return [],{'method':'unavailable','reason':'Local semantic embedding model not enabled'}
     endpoint=os.getenv('CREW_MEMORY_EMBED_URL','').strip().rstrip('/') or gateway['OLLAMA']
     # Endpoint and model are operator settings, not generated from prompts.
-    cache_key=endpoint+'|'+model
+    cache_key=endpoint+'|'+model+'|'+NOTE_INPUT_VERSION
     try:
         with closing(gateway['db']()) as c:
             rows,vectors=corpus(c,req.project_id,cache_key)
-        if not rows:return lexical,{'method':'lexical','reason':'No saved notes'}
+        if not rows:return [],{'method':'semantic','model':model,'candidates':0,'indexed':0,'total':0,'selected':0,'backfill_complete':True,'reason':'No saved notes'}
         missing=[r for r in rows if r['id'] not in vectors][:BACKFILL_BATCH]
-        embedded=await asyncio.wait_for(embeddings(endpoint,model,[req.content]+[r['key']+'\n'+r['text'] for r in missing]),timeout=25)
+        embedded=await asyncio.wait_for(embeddings(endpoint,model,[req.content]+[note_input(r) for r in missing]),timeout=25)
         if len(embedded)!=1+len(missing):raise ValueError('Invalid embedding count')
         query=embedded[0]
         with closing(gateway['db']()) as c,c:
             if memory_store.epoch(c,req.project_id)!=revision:
-                return [],{'method':'lexical','reason':'Memory changed during semantic retrieval'}
+                return [],{'method':'unavailable','reason':'Memory changed during semantic retrieval'}
             for row,vector in zip(missing,embedded[1:]):
                 if len(vector)!=len(query):raise ValueError('Embedding dimension changed')
                 c.execute("""INSERT INTO project_memory_vectors(memory_id,model,version,dimensions,vector)
@@ -153,15 +158,13 @@ async def recall(gateway, req, budget, lexical, revision, mode):
                    (cache_key,row['version'],len(vector),pack(vector),row['id'],memory_store.scope(c,req.project_id),row['version']))
                 vectors[row['id']]=vector
         compatible=[r for r in rows if r['id'] in vectors and len(vectors[r['id']])==len(query)]
-        # Exact cosine over the persisted project corpus; lexical and preferences remain eligible when backfill is incomplete.
-        chosen=choose(query,compatible,[vectors[r['id']] for r in compatible],lexical,budget,req.content)
-        # Unindexed notes can supplement only available slots on first backfill;
-        # indexed low-confidence keyword matches cannot bypass hybrid ranking.
-        known={r['id'] for r in compatible}
-        if len(chosen)<memory_store.MAX_RECALLED:
-            missing_lexical=[r for r in lexical if r['id'] not in known][:2]
-            chosen=memory_store.bounded(chosen+missing_lexical,budget)
-        return chosen,{'method':'hybrid','model':model,'candidates':len(compatible),'indexed':len(compatible),'total':len(rows),'selected':len(chosen),'backfill_complete':len(compatible)==len(rows),'ranking':'bounded semantic + exact lexical + deduplication'}
+        # Exact cosine over the indexed project corpus. Not-yet-indexed
+        # facts remain pending; no keyword substitution on partial backfill.
+        chosen=choose(query,compatible,[vectors[r['id']] for r in compatible],budget)
+        return chosen,{'method':'semantic','model':model,'candidates':len(compatible),
+                       'indexed':len(compatible),'total':len(rows),'selected':len(chosen),
+                       'backfill_complete':len(compatible)==len(rows),
+                       'ranking':'bounded cosine similarity + semantic deduplication'}
 
     except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError,asyncio.TimeoutError,struct.error):
-        return lexical,{'method':'lexical','reason':'Local embedding retrieval unavailable'}
+        return [],{'method':'unavailable','reason':'Local semantic embedding retrieval unavailable'}

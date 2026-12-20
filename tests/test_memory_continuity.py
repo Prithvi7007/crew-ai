@@ -270,3 +270,178 @@ def test_legacy_automatic_recall_checks_original_scope_not_just_clipped_quote(ga
         assert old['id'] not in [m['id'] for m in memory_store.recall(c,'personal','deployment target',4096)]
         assert old['id'] not in [m['id'] for m in memory_semantic.corpus(c,'personal','fixture')[0]]
         assert old['id'] not in [m['id'] for m in memory_semantic.candidates(c,'personal',[])]
+
+
+def test_orion_followups_preserve_transcript_and_commit_resolved_memory(gateway,monkeypatch):
+    import betelgeuse_backend
+    monkeypatch.delenv('CREW_MEMORY_EMBED_MODEL',raising=False)
+    source="I'm planning a project called Project Orion. Its budget is $4,500, its deadline is February 15, and Sarah is the project manager."
+    correction="Actually, increase the budget by 20% and move the deadline to March 1. Who’s managing the project now?"
+    first=[
+        {'key':'project_orion_budget','quote':'Its budget is $4,500','kind':'fact'},
+        {'key':'project_orion_deadline','quote':'its deadline is February 15','kind':'fact'},
+        {'key':'project_orion_manager','quote':'Sarah is the project manager','kind':'fact'},
+    ]
+    with closing(gateway['db']()) as c,c:
+        uid,boundary=turn(c,source,'Okay; I can help.')
+        assert len(memory_store.capture(c,'personal','chat',uid,first,source,0))==3
+        previous=[dict(row) for row in c.execute('SELECT role,content FROM messages ORDER BY id')]
+    plan={'engine':'v2','enabled':[],'plugins':[],'github_repos':[],'instructions':'Be clear.','history_through':boundary}
+    req=SimpleNamespace(project_id='personal',conversation_id='chat',model='fixture',context=4096,output_tokens=512,
+                        context_mode='recent',content='Create a brief project summary using the information I just provided.',
+                        file_ids=[],web_search=False,python=False,_plan=plan)
+    retained,note,meta,_=asyncio.run(memory_context.assemble(gateway,req,plan,previous))
+    assert retained==previous
+    with closing(gateway['db']()) as c:
+        _,_,messages=asyncio.run(memory_context.research_chat.prepare(req,c,[{'role':'system','content':note}]+retained))
+    converted=betelgeuse_backend.convert_messages([{'role':'system','content':'Gateway policy.'}]+messages)
+    assert [m['role'] for m in converted]==['system','user','assistant','user']
+    assert 'Gateway policy.' in converted[0]['content'] and 'Be clear.' in converted[0]['content']
+    assert 'unchanged details remain in effect' in converted[0]['content']
+    assert converted[1:]==previous+[{'role':'user','content':req.content}]
+    # Even an extraction model that mistakenly returns raw relative commands
+    # cannot overwrite a standalone value. Actual math/literal replacement
+    # is deterministic and independent of answering-model claims.
+    async def extract(*_):
+        return {'memories':[
+            {'key':'project_orion_budget','quote':'increase the budget by 20%','kind':'fact'},
+            {'key':'project_orion_deadline','quote':'move the deadline to March 1','kind':'fact'}
+        ]},{}
+    monkeypatch.setattr(memory_context.model_backend,'complete_json',extract)
+    with closing(gateway['db']()) as c,c:
+        turn(c,req.content,'An incorrect answer lacking details.')
+        uid2,boundary2=turn(c,correction,'The new budget is $5,400; manager missing.')
+        revision=memory_store.epoch(c,'personal')
+    req.content=correction
+    extracted=asyncio.run(memory_context.candidates(gateway,req,revision,uid2))
+    assert len(extracted['items'])==2 and all(item['correction'] for item in extracted['items'])
+    with closing(gateway['db']()) as c,c:
+        saved=memory_store.capture(c,'personal','chat',uid2,extracted['items'],correction,revision)
+        assert len(saved)==2
+        all_notes={m['key']:m for m in memory_store.listing(c,'personal')['items']}
+        assert all_notes['project_orion_budget']['text']=='Its budget is $5,400'
+        assert all_notes['project_orion_deadline']['text']=='project orion deadline: March 1'
+        assert all_notes['project_orion_manager']['text']=='Sarah is the project manager'
+        provenance=json.loads(all_notes['project_orion_budget']['derivation_json'])
+        assert provenance['basis_message_id']==uid and provenance['basis_text']=='Its budget is $4,500'
+        assert provenance['quote']=='Actually, increase the budget by 20%'
+        assert all(memory_store.recallable(m,c) for m in all_notes.values())
+        assert len(memory_store.recall(c,'personal','What do you remember?',4096))==3
+        assert memory_store.capture(c,'personal','chat',uid2,extracted['items'],correction,memory_store.epoch(c,'personal'))==[]
+        # The same facts remain visible to the next model even if retrieval
+        # returns nothing; the full transcript includes the original user
+        # facts AND their correction, irrespective of faulty assistant claims.
+        previous=[dict(row) for row in c.execute('SELECT role,content FROM messages ORDER BY id')]
+    monkeypatch.delenv('CREW_MEMORY_EMBED_MODEL',raising=False)
+    monkeypatch.setattr(memory_store,'recall',lambda *args:pytest.fail('Keyword retrieval must not run'))
+    plan['history_through']=boundary2;req.content='Summarize the updated plan.'
+    retained,note,meta,_=asyncio.run(memory_context.assemble(gateway,req,plan,previous))
+    assert not meta['used'] and retained==previous
+    assert retained[0]['content']==source and retained[-2]['content']==correction
+
+
+def test_relative_updates_require_unique_target_and_valid_source(gateway):
+    with closing(gateway['db']()) as c,c:
+        base='Alpha quota is 100 widgets. Beta quota is 900 widgets.'
+        uid,_=turn(c,base,'Okay.')
+        memory_store.capture(c,'personal','chat',uid,[
+            {'key':'alpha_quota','quote':'Alpha quota is 100 widgets.'},
+            {'key':'beta_quota','quote':'Beta quota is 900 widgets.'}
+        ],base,0)
+        correction='Increase the quota by 10%.'
+        uid2,_=turn(c,correction,'Okay.')
+        assert not memory_store.correction_updates(c,'personal','chat',uid2,correction)
+        specific='Increase Alpha quota by 10%.'
+        uid3,_=turn(c,specific,'Okay.')
+        proposal=[{'key':'alpha_quota','quote':specific,'correction':True}]
+        changed=memory_store.capture(c,'personal','chat',uid3,proposal,specific,memory_store.epoch(c,'personal'))
+        assert len(changed)==1 and changed[0]['text']=='Alpha quota is 110 widgets.'
+        # A later edit removes derived-source dependencies and stays manual.
+        manual=memory_store.edit(c,'personal',changed[0]['id'],changed[0]['version'],'Alpha quota is 200 widgets.')
+        assert manual['derivation_json'] is None
+        uid4,_=turn(c,specific,'Okay.')
+        assert not memory_store.capture(c,'personal','chat',uid4,proposal,specific,memory_store.epoch(c,'personal'))
+        # The original source turn no longer owns the manually edited note.
+        c.execute('DELETE FROM messages WHERE id=?',(uid,))
+        assert memory_store.get(c,'personal',manual['id'])['text']=='Alpha quota is 200 widgets.'
+
+
+def test_derived_memory_is_forgotten_with_any_numeric_basis_source(gateway):
+    with closing(gateway['db']()) as c,c:
+        starting='Inventory is 20 devices.'
+        first,_=turn(c,starting,'Okay.')
+        memory_store.capture(c,'personal','chat',first,[{'key':'inventory','quote':starting}],starting,0)
+        for command in ('Increase inventory by 50%.','Reduce inventory by 20%.'):
+            uid,_=turn(c,command,'Okay.')
+            candidate=[{'key':'inventory','quote':command,'correction':True}]
+            assert memory_store.capture(c,'personal','chat',uid,candidate,command,memory_store.epoch(c,'personal'))
+        assert memory_store.listing(c,'personal')['items'][0]['text']=='Inventory is 24 devices.'
+        c.execute('DELETE FROM messages WHERE id=?',(first,))
+        assert memory_store.listing(c,'personal')['items']==[]
+
+
+def test_legacy_relative_notes_are_quarantined_without_destructive_migration(gateway):
+    with closing(gateway['db']()) as c,c:
+        source='Actually, increase the budget by 20% and move the deadline to March 1.'
+        uid,_=turn(c,source,'Okay.')
+        # Simulate v0.18.1 saved automatic captures without a resolved basis.
+        old=memory_store.save(c,'personal','project_orion_budget','increase the budget by 20%',
+                              origin='automatic',conversation_id='chat',message_id=uid)
+        old_date=memory_store.save(c,'personal','project_orion_deadline','move the deadline to March 1',
+                                   origin='automatic',conversation_id='chat',message_id=uid)
+        memory_store.schema(c)  # additive migration remains idempotent
+        assert {r['id'] for r in memory_store.listing(c,'personal')['items']}=={old['id'],old_date['id']}
+        assert not memory_store.recall(c,'personal','Project Orion budget deadline',4096)
+        assert not memory_semantic.corpus(c,'personal','fixture')[0]
+        # User-managed corrections restore eligibility.
+        fixed=memory_store.edit(c,'personal',old['id'],old['version'],'Project Orion budget is $5,400.')
+        assert [m['id'] for m in memory_semantic.corpus(c,'personal','fixture')[0]]==[fixed['id']]
+
+
+def test_fresh_chat_can_recall_resolved_values_without_original_conversation(gateway,monkeypatch):
+    # Explicit semantic test fixture; no lexical fallback is permitted.
+    monkeypatch.setenv('CREW_MEMORY_EMBED_MODEL','fixture-embedding')
+    async def embed(_endpoint,_model,texts):
+        return [[1,0,0] if i==0 else ([.8,.6,0] if 'budget' in t else [.8,0,.6])
+                for i,t in enumerate(texts)]
+    monkeypatch.setattr(memory_semantic,'embeddings',embed)
+    monkeypatch.setattr(memory_store,'recall',lambda *a:pytest.fail('Keyword retrieval must not run'))
+    with closing(gateway['db']()) as c,c:
+        base='The Apollo budget is $800. The Apollo lead is Sam.'
+        uid,_=turn(c,base,'Okay.')
+        memory_store.capture(c,'personal','chat',uid,[
+            {'key':'apollo_budget','quote':'The Apollo budget is $800.'},
+            {'key':'apollo_lead','quote':'The Apollo lead is Sam.'}
+        ],base,0)
+        correction='Increase the Apollo budget by 25%.'
+        uid2,_=turn(c,correction,'Okay.')
+        assert memory_store.capture(c,'personal','chat',uid2,[
+            {'key':'apollo_budget','quote':correction,'correction':True}
+        ],correction,memory_store.epoch(c,'personal'))
+    req=SimpleNamespace(project_id='personal',conversation_id=None,model='fixture',context=4096,
+                        output_tokens=512,context_mode='recent',content='Summarize the Apollo budget and lead.',
+                        file_ids=[],web_search=False,python=False)
+    plan={'engine':'v2','enabled':[],'plugins':[],'github_repos':[],'instructions':''}
+    retained,note,meta,_=asyncio.run(memory_context.assemble(gateway,req,plan,[]))
+    assert retained==[] and len(meta['used'])==2
+    assert meta['retrieval']['method']=='semantic'
+    assert 'The Apollo budget is $1000.' in note and 'The Apollo lead is Sam.' in note
+    assert 'increase the Apollo budget' not in note
+
+
+def test_v2_unavailable_semantic_never_substitutes_keyword_search(gateway,monkeypatch):
+    monkeypatch.delenv('CREW_MEMORY_EMBED_MODEL',raising=False)
+    with closing(gateway['db']()) as c,c:
+        memory_store.save(c,'personal','private_budget','Private budget is $8,999.')
+        _,boundary=turn(c,'Draft a short opening.','Here is a draft.')
+        previous=[dict(row) for row in c.execute('SELECT role,content FROM messages ORDER BY id')]
+    monkeypatch.setattr(memory_store,'recall',lambda *a:pytest.fail('Keyword retrieval must not run'))
+    plan={'engine':'v2','enabled':[],'plugins':[],'github_repos':[],'instructions':'','history_through':boundary}
+    req=SimpleNamespace(project_id='personal',conversation_id='chat',model='fixture',context=4096,
+                        output_tokens=512,context_mode='recent',content='What is the private budget?',
+                        file_ids=[],web_search=False,python=False)
+    retained,note,meta,_=asyncio.run(memory_context.assemble(gateway,req,plan,previous))
+    assert retained==previous
+    assert meta['retrieval']['method']=='unavailable'
+    assert meta['used']==[] and '$8,999' not in note
+    assert any('Semantic memory unavailable' in w for w in meta['warnings'])

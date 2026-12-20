@@ -139,7 +139,7 @@ async def run_one(gateway):
                 requeue(gateway,job);return False
             req=gateway['Chat'](model=job['model'],content=content,project_id=job['project_id'],
                                 conversation_id=job['conversation_id'],context=job['context'],output_tokens=job['output_tokens'])
-            task=asyncio.create_task(memory_context.candidates(gateway,req,job['revision']))
+            task=asyncio.create_task(memory_context.candidates(gateway,req,job['revision'],job['message_id']))
             deadline=time.monotonic()+CAPTURE_TIMEOUT
             while not task.done():
                 await asyncio.wait({task},timeout=POLL)
@@ -151,7 +151,16 @@ async def run_one(gateway):
                 if not task.done() and time.monotonic()>=deadline:
                     task.cancel()
                     with suppress(asyncio.CancelledError,Exception):await task
-                    with closing(gateway['db']()) as c,c:finish(c,job,'failed')
+                    # The optional model extraction timed out; an exact,
+                    # unambiguous correction can still be resolved locally
+                    # from the original user source and prior memory.
+                    with closing(gateway['db']()) as c,c:
+                        items=memory_context.deterministic_candidates(c,req,job['message_id']) if current(c,job) else []
+                        if items:
+                            finish(c,job,'completed',{'items':items,'revision':job['revision'],
+                                'metrics':{},'maintenance_s':CAPTURE_TIMEOUT,
+                                'warnings':['Model-based memory extraction timed out. Explicit grounded corrections were resolved locally.']})
+                        else:finish(c,job,'failed')
                     return True
             pending=task.result()
             with closing(gateway['db']()) as c,c:finish(c,job,'completed',pending)

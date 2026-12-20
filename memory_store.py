@@ -4,7 +4,7 @@ import re
 import time
 from collections import Counter
 from fastapi import HTTPException
-from memory_grounding import durable_quote
+from memory_grounding import durable_quote, correction_clauses, resolve_correction, key_words
 
 
 def schema(c):
@@ -37,6 +37,22 @@ def schema(c):
         BEGIN UPDATE memory_versions SET revision=revision+1 WHERE project_id=NEW.project_id; END;
         CREATE TRIGGER IF NOT EXISTS memory_delete_epoch AFTER DELETE ON project_memories
         BEGIN UPDATE memory_versions SET revision=revision+1 WHERE project_id=OLD.project_id; END;
+    ''')
+    # Additive migration: original exact-quote captures keep their existing
+    # schema contract. Derived values carry separate source provenance.
+    if 'derivation_json' not in {r[1] for r in c.execute('PRAGMA table_info(project_memories)')}:
+        c.execute('ALTER TABLE project_memories ADD COLUMN derivation_json TEXT')
+    c.executescript('''
+        CREATE TABLE IF NOT EXISTS memory_source_dependencies (
+            memory_id INTEGER NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE,
+            message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            PRIMARY KEY(memory_id,message_id));
+        CREATE INDEX IF NOT EXISTS memory_source_dependency_message ON memory_source_dependencies(message_id);
+        CREATE TRIGGER IF NOT EXISTS memory_derived_source_delete BEFORE DELETE ON messages
+        BEGIN
+            DELETE FROM project_memories WHERE id IN (
+                SELECT memory_id FROM memory_source_dependencies WHERE message_id=OLD.id);
+        END;
     ''')
 
 
@@ -92,9 +108,10 @@ def edit(c,project_id,identifier,version,text,kind=None):
     kind=kind or item['kind']
     if not isinstance(kind,str) or kind not in {'fact','preference','decision','constraint'}:raise ValueError('Invalid memory kind')
     changed=c.execute('''UPDATE project_memories SET text=?,kind=?,origin='manual',source_conversation_id=NULL,
-        source_message_id=NULL,version=version+1,updated=? WHERE project_id=? AND id=? AND version=?''',
+        source_message_id=NULL,derivation_json=NULL,version=version+1,updated=? WHERE project_id=? AND id=? AND version=?''',
         (text,kind,time.time(),item['project_id'],identifier,version)).rowcount
     if not changed:raise HTTPException(409,'Memory changed. Refresh before saving your correction.')
+    c.execute('DELETE FROM memory_source_dependencies WHERE memory_id=?',(identifier,))
     return get(c,project_id,identifier)
 
 
@@ -156,7 +173,16 @@ def recallable(row,c=None):
     # maintained manual notes remain eligible.
     if row.get('origin')!='automatic':return True
     text=row.get('text','')
-    if not durable_quote(text):return False
+    derived=row.get('derivation_json')
+    if derived:
+        try:
+            provenance=json.loads(derived)
+            quote=provenance['quote']
+            if resolve_correction(quote,row['key'],provenance['basis_text'])!=text:
+                return False
+        except (KeyError,ValueError,TypeError,AttributeError):
+            return False
+    elif not durable_quote(text):return False
     if c is not None and row.get('source_message_id') is not None:
         source=c.execute('SELECT * FROM messages WHERE id=?',(row['source_message_id'],)).fetchone()
         if source is not None:
@@ -166,6 +192,8 @@ def recallable(row,c=None):
                 # another raw turn into retrieval or embedding payloads.
                 if source.get('role')!='user' or source.get('conversation_id')!=row.get('source_conversation_id'):
                     return False
+                if derived:
+                    return any(quote==clause for clause,_ in correction_clauses(source['content']))
                 return durable_quote(text,source['content'])
     return True
 
@@ -196,10 +224,66 @@ def recall(c,project_id,query,budget):
     return bounded(relevant[:MAX_RECALLED-len(prefs)]+prefs,budget)
 
 
+def correction_updates(c,project_id,conversation_id,message_id,user_text):
+    """Match explicit corrections with existing, unambiguous automatic facts.
+
+    Matching is scoped to the project and prefers prior notes from this same
+    conversation. No assistant answer, web source or LLM-generated number is
+    an arithmetic basis, and manual corrections cannot be overwritten.
+    """
+    clauses=correction_clauses(user_text)
+    if not clauses:return []
+    rows=[dict(r) for r in c.execute('SELECT * FROM project_memories WHERE project_id=?',(scope(c,project_id),))]
+    rows=[r for r in rows if recallable(r,c)]
+    updates=[];used=set()
+    for quote,data in clauses:
+        target=key_words(data['target'])
+        matches=[]
+        for row in rows:
+            known=key_words(row['key'])
+            if target and known and target<=known:matches.append(row)
+        # Never pick one of multiple possible targets by shortest key,
+        # lexical score or recency. Scope implicit references to this chat
+        # where possible, otherwise require a unique project-wide match.
+        same=[r for r in matches if conversation_id and r['source_conversation_id']==conversation_id]
+        best=same or matches
+        if len(best)!=1 or best[0]['id'] in used:continue
+        old=best[0]
+        if (old['origin']!='automatic' or old['source_message_id'] is None
+                or old['source_message_id']>=message_id):continue
+        text=resolve_correction(quote,old['key'],old['text'])
+        if text is None or text==old['text']:continue
+        try:_,text=validate(old['key'],text)
+        except ValueError:continue
+        used.add(old['id'])
+        updates.append((old,quote,text))
+    return updates
+
+
 def capture(c,project_id,conversation_id,message_id,candidates,user_text,expected_epoch):
     if epoch(c,project_id)!=expected_epoch:return []
     from memory_grounding import durable_candidates
-    saved=[]
+    # Validate the append-only source before constructing derived values.
+    source=c.execute('SELECT * FROM messages WHERE id=?',(message_id,)).fetchone()
+    if source is None:return []
+    source=dict(source)
+    if source.get('conversation_id')!=conversation_id or ('role' in source and source['role']!='user'):
+        return []
+    if 'content' in source and source['content']!=user_text:return []
+    saved=[];updated_keys=set()
+    # A qualified correction is not a verbatim standalone fact. Recompute
+    # deterministically at commit time under the same memory revision.
+    proposed={(x.get('key'),x.get('quote')) for x in candidates if isinstance(x,dict)
+              and x.get('correction') is True and isinstance(x.get('key'),str) and isinstance(x.get('quote'),str)}
+    for old,quote,text in correction_updates(c,project_id,conversation_id,message_id,user_text):
+        if (old['key'],quote) not in proposed:continue
+        provenance={'method':'explicit-correction-v1','quote':quote,'basis_text':old['text'],
+                    'basis_message_id':old['source_message_id'],'basis_version':old['version']}
+        c.execute('INSERT OR IGNORE INTO memory_source_dependencies VALUES (?,?)',(old['id'],old['source_message_id']))
+        c.execute('''UPDATE project_memories SET text=?,source_conversation_id=?,source_message_id=?,
+            derivation_json=?,version=version+1,updated=? WHERE id=?''',
+            (text,conversation_id,message_id,json.dumps(provenance,ensure_ascii=False),time.time(),old['id']))
+        saved.append(get(c,project_id,old['id']));updated_keys.add(old['key'])
     clean=[{'key':x.get('key'),'quote':x.get('quote')} for x in candidates if isinstance(x,dict)]
     for item in durable_candidates({'memories':clean},user_text):
         original=next((x for x in candidates if isinstance(x,dict) and isinstance(x.get('key'),str) and x['key'].strip().casefold()==item['key'] and x.get('quote')==item['quote']),{})
@@ -207,12 +291,15 @@ def capture(c,project_id,conversation_id,message_id,candidates,user_text,expecte
         if not isinstance(kind,str) or kind not in {'fact','preference','decision','constraint'}:kind='fact'
         try:key,text=validate(item['key'],item['quote'])
         except ValueError:continue
+        if key in updated_keys:continue
         old=c.execute('SELECT * FROM project_memories WHERE project_id=? AND key=?',(project_id or 'personal',key)).fetchone()
         if old:
-            # A direct user correction outranks future automatic extraction.
-            if old['origin']=='manual' or old['text']==text:continue
+            # Manual corrections and later source turns outrank stale capture.
+            if (old['origin']=='manual' or old['text']==text or
+                    (old['source_message_id'] is not None and old['source_message_id']>message_id)):continue
+            c.execute('DELETE FROM memory_source_dependencies WHERE memory_id=?',(old['id'],))
             c.execute('''UPDATE project_memories SET text=?,kind=?,source_conversation_id=?,source_message_id=?,
-                version=version+1,updated=? WHERE id=?''',(text,kind,conversation_id,message_id,time.time(),old['id']))
+                derivation_json=NULL,version=version+1,updated=? WHERE id=?''',(text,kind,conversation_id,message_id,time.time(),old['id']))
             saved.append(get(c,project_id,old['id']))
         else:saved.append(save(c,project_id,key,text,origin='automatic',conversation_id=conversation_id,message_id=message_id,kind=kind))
     return saved

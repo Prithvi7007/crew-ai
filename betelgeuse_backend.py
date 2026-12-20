@@ -58,6 +58,9 @@ def convert_messages(messages):
     The gateway records tool results in dispatch order with tool_name.
     Reject inconsistent histories rather than guessing which tool ran.
     """
+    # Normalize the gateway's separate policy, project instructions and
+    # memory sections for chat templates expecting one leading system
+    # message. Never collapse conversational turns or move tool results.
     converted = []
     pending = []
     for message in messages:
@@ -86,7 +89,10 @@ def convert_messages(messages):
                         'name': function['name'],
                         'arguments': args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)}})
                 item['tool_calls'] = list(pending)
-        converted.append(item)
+        if role == 'system' and len(converted) == 1 and converted[0]['role'] == 'system':
+            converted[0]['content'] += '\n\n' + item['content']
+        else:
+            converted.append(item)
     if pending:
         raise ValueError('Tool call is missing its result')
     return converted

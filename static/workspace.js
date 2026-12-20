@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id), ui = globalThis.CrewChatUI;
   const node = (tag,text) => Object.assign(document.createElement(tag),text===undefined?{}:{textContent:text});
   let project = {id:'personal',settings:{plugins:['files','web','python']}}, projects = [], epoch = 0;
-  let ready = false, busy = false, uploading = false, creating = false, selectedRun = null, runVersion = '';
+  let ready = false, busy = false, uploading = false, creating = false, selectedRun = null, runVersion = '', runViewEpoch=0;
   let mutating=false;
   let polling = false, submitKey = null, submittedBody = '', grantsPending = false;
   const drafts = new Map(), compared = new Set();
@@ -32,11 +32,11 @@
     $('project-select').value=project.id;
   }
   async function listProjects() { projects=await json('/api/projects');renderProjects(); }
-  async function switchProject(id) {
+  async function switchProject(id,restore=false) {
     if (busy || uploading) return;
     drafts.set(project.id,$('prompt').value);
     const next=projects.find(p=>p.id===id);if (!next) return;
-    const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;globalThis.CrewShell?.projectChanged(project);
+    const wasReady=ready;const own=++epoch;detach();compared.clear();project=next;$('project-select').value=id;globalThis.CrewShell?.projectChanged(project);
     ready=false;resetMemoryView();resetToolsAndRuns();globalThis.CrewEngineV2?.refresh();controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
     $('context').value=String(project.settings.context);$('output-tokens').value=String(project.settings.output_tokens);
     $('think').checked=project.settings.think;$('background-run').checked=false;applyModel();estimate();
@@ -45,9 +45,10 @@
       await Promise.all([ui.history(),globalThis.CrewResearch.refresh(project.settings.file_ids)]);
       if (own!==epoch)return;
       ready=true;controls();if(wasReady)ui.status('');
-      await recoverChat();
+      if(!restore)rememberChat(null);
+      await recoverChat(restore);
       await poll();
-    } catch(e) { if (own===epoch) { ready=true;controls();ui.status(e.message); } }
+    } catch(e) { if (own===epoch) { ready=true;controls();ui.status(e.message);if(!restore)rememberChat(null);await recoverChat(restore); } }
   }
   $('project-select').onchange=()=>switchProject($('project-select').value);
   function editProject(create) {
@@ -331,10 +332,25 @@
   $('memory-dialog').addEventListener('close',()=>{++memorySeq;});
   $('memory-form').onsubmit=e=>{e.preventDefault();const pid=project.id;changeMemory(()=>json(url('/api/memory',pid),send('POST',{key:$('memory-key').value,text:$('memory-text').value,kind:$('memory-kind').value})),pid);};
   $('memory-clear').onclick=()=>{const pid=project.id;if(confirm('Forget all saved memories in this workspace? Past chats and run evidence remain.'))changeMemory(()=>ui.api(url('/api/memory',pid),{method:'DELETE'}),pid);};
-  async function openRun(id) {
-    const own=epoch;selectedRun=id;runVersion='';if($('runs-dialog').open)$('runs-dialog').close();if($('tasks-dialog').open)$('tasks-dialog').close();
-    try {const run=await json(url('/api/runs/'+encodeURIComponent(id)));if(own!==epoch || selectedRun!==id)return;ui.showRun(run);runVersion=String(run.updated);}
-    catch(e){if(own===epoch)ui.status(e.message);}
+  function detach(){++runViewEpoch;selectedRun=null;runVersion='';}
+  async function showSelectedRun(run){
+    // Ordinary completed chats are conversations, not immutable one-run snapshots.
+    // Open the canonical transcript and stop activity polling this view.
+    if(run.chat_view){
+      detach();
+      if(run.state==='completed' && run.conversation_id){await ui.openChat(run.conversation_id);return;}
+      if(['queued','running','awaiting_approval'].includes(run.state) && !pendingChat){
+        pendingChat={project:project.id,key:run.id,id:run.id};saveChat();ui.setBusy(true);await pollChat();return;
+      }
+      if(!pendingChat){await ui.showDurableChat(run);return;}
+    }
+    ui.showRun(run);runVersion=String(run.updated);
+  }
+  async function openRun(id,internal=false) {
+    if(!internal && (busy || ui.canNavigate?.()===false))return;
+    const own=epoch,view=++runViewEpoch;selectedRun=id;runVersion='';if($('runs-dialog').open)$('runs-dialog').close();if($('tasks-dialog').open)$('tasks-dialog').close();
+    try {const run=await json(url('/api/runs/'+encodeURIComponent(id)),{cache:'no-store'});if(own!==epoch || view!==runViewEpoch || selectedRun!==id || (!internal && (busy || ui.canNavigate?.()===false)))return;await showSelectedRun(run);}
+    catch(e){if(own===epoch && view===runViewEpoch)ui.status(e.message);}
   }
   async function renderRuns(runs) {
     const pid=project.id,ownEpoch=epoch;
@@ -372,7 +388,7 @@
   let listSignature='';
   async function poll(force=false) {
     if(polling || !ready || document.hidden)return;
-    polling=true;const own=epoch,id=project.id,view=selectedRun;
+    polling=true;const own=epoch,id=project.id,view=selectedRun,viewEpoch=runViewEpoch;
     try {
       const runs=await json(url('/api/runs',id));if(own!==epoch)return;
       globalThis.CrewEngineV2?.refresh();
@@ -381,9 +397,9 @@
       runLabel.textContent='Activity & runs'+(runs.some(r=>['queued','running','awaiting_approval'].includes(r.state))?' · active':'');
       if($('runs-dialog').open && (force || signature!==listSignature)){await renderRuns(runs);listSignature=signature;}
       const changed=runs.find(r=>r.id===view);
-      if(view && changed && String(changed.updated)!==runVersion) {
+      if(view && changed && viewEpoch===runViewEpoch && !busy && ui.canNavigate?.()!==false && String(changed.updated)!==runVersion) {
         const run=await json(url('/api/runs/'+view,id));
-        if(own!==epoch || selectedRun!==view)return;ui.showRun(run);runVersion=String(run.updated);
+        if(own!==epoch || viewEpoch!==runViewEpoch || selectedRun!==view || busy || ui.canNavigate?.()===false)return;await showSelectedRun(run);
         if(run.state==='completed')await ui.history();
       }
     } catch(e){if(own===epoch){if($('runs-dialog').open)error('runs-error',e);else if(view)ui.status(e.message);}}
@@ -412,7 +428,21 @@
   // A normal conversation uses the same durable server queue as analysis.
   // Store the submission only until the server acknowledges it. Afterwards
   // session storage holds identifiers, not conversation text or file bytes.
-  const CHAT_KEY='crew.pending-chat.v1';
+  const CHAT_KEY='crew.pending-chat.v1', SELECTION_KEY='crew.chat-selection.v1';
+  // This pointer is per tab/session and stores only server identifiers. An
+  // explicit null conversation is a New-chat choice, not permission to reopen
+  // some unrelated recent conversation. Never use shared localStorage.
+  let selection=null;
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(SELECTION_KEY)||'null');
+    if(saved && typeof saved.project==='string' && (saved.id===null || (typeof saved.id==='string' && saved.id)))selection=saved;
+  }catch{}
+  function rememberChat(id,explicitNew=false){
+    selection={project:project.id,id:id||null,explicitNew};
+    try{sessionStorage.setItem(SELECTION_KEY,JSON.stringify(selection));}catch{}
+  }
+  function forgetChat(id){if(selection?.project===project.id && selection.id===id)rememberChat(null);}
+
   let pendingChat=null,chatPolling=false,chatFailures=0,chatPaused=false,nextChatRetry=0;
   const MAX_CHAT_FAILURES=4;
   function resetChatRetry(){
@@ -427,7 +457,7 @@
   async function pollChat(){
     if(chatPolling || chatPaused || Date.now()<nextChatRetry || !pendingChat || !ready || document.hidden || pendingChat.project!==project.id)return;
     chatPolling=true;
-    const active=pendingChat;
+    const active=pendingChat;let fetchedRun=false;
     try{
       if(!active.id){
         ui.status('Saving request to server…');
@@ -442,7 +472,11 @@
       }
       const run=await json(url('/api/runs/'+encodeURIComponent(active.id)+'?compact=true',active.project),{signal:AbortSignal.timeout(15000),cache:'no-store'});
       if(pendingChat!==active || active.project!==project.id)return;
-      await ui.showDurableChat(run);resetChatRetry();
+      fetchedRun=true;
+      if(run.id!==active.id || (run.project_id && run.project_id!==active.project))throw Error('Saved request identity does not match.');
+      if(await ui.showDurableChat(run)===false)return;
+      if(pendingChat!==active || active.project!==project.id)return;
+      resetChatRetry();
       if(!['queued','running','awaiting_approval'].includes(run.state)){
         if(run.state==='cancelled' && !$('prompt').value)$('prompt').value=run.request.content;
         clearChat();
@@ -450,7 +484,7 @@
       }
     }catch(e){
       if(pendingChat!==active)return;
-      if(e.status>=400 && e.status<500 && e.status!==408 && e.status!==429){
+      if(!fetchedRun && e.status>=400 && e.status<500 && e.status!==408 && e.status!==429){
         if(!active.id && active.chat && !$('prompt').value)$('prompt').value=active.chat.content;
         ui.status(e.message+' · Check activity in Tasks before resubmitting.');clearChat();
       }else{
@@ -469,6 +503,7 @@
   }
   async function submitChat(chat,frozenSettings=settings()){
     if(pendingChat)return;
+    detach();
     pendingChat={project:project.id,key:crypto.randomUUID(),chat:{...chat,...frozenSettings}};
     saveChat();ui.setBusy(true);ui.status('Saving request to server…');await pollChat();
   }
@@ -485,14 +520,19 @@
     if(!pendingChat)return;
     pendingChat.cancel=true;saveChat();resetChatRetry();ui.status('Cancellation requested…');pollChat();
   }
-  async function recoverChat(){
+  async function recoverChat(restore){
     if(pendingChat && pendingChat.project===project.id){ui.setBusy(true);await pollChat();return;}
+    if(selection?.project===project.id){
+      if(restore && selection.id)await ui.openChat(selection.id,{restore:true});
+      return; // Explicit New or a restored selection is never replaced by activity.
+    }
+    if(!restore)return;
     // A new browser tab has no session pointer. Reattach to a running
     // ordinary chat, never to a separate explicit background analysis.
     const id=project.id,own=epoch;
     try{
       const runs=await json(url('/api/runs',id),{signal:AbortSignal.timeout(10000),cache:'no-store'});
-      if(own!==epoch || pendingChat || ui.cid() || $('prompt').value.trim())return;
+      if(own!==epoch || pendingChat || selection || ui.cid() || $('prompt').value.trim() || ui.canNavigate?.()===false)return;
       const run=runs.find(r=>r.chat_view && ['queued','running','awaiting_approval'].includes(r.state));
       if(run){pendingChat={project:id,key:run.id,id:run.id};saveChat();ui.setBusy(true);await pollChat();}
     }catch{}
@@ -504,7 +544,7 @@
     try {
       const run=await json('/api/runs',send('POST',{request_key:submitKey,chat:JSON.parse(body)}));
       submitKey=null;submittedBody='';if(own!==epoch)return;
-      if($('prompt').value===draft)$('prompt').value='';await openRun(run.id);ui.status('Run saved. You can refresh or switch projects.');
+      if($('prompt').value===draft)$('prompt').value='';await openRun(run.id,true);ui.status('Run saved. You can refresh or switch projects.');
     } catch(e){if(own===epoch)ui.status(e.message+' · Your draft is kept. Retry uses the same request key.');}
     finally {ui.setBusy(false);}
   }
@@ -513,7 +553,7 @@
   globalThis.CrewWorkspace={url,settings,submit,submitChat,cancelChat,resumeChat,applyModel,openRun,background:()=>$('background-run').checked,
     get ready(){return ready;},get project(){return project;},get mutating(){return mutating;},setToolMutation:mutation,
     setBusy(value){busy=value;controls();},setUploading(value){uploading=value;controls();},
-    detach(){selectedRun=null;runVersion='';}};
+    detach,rememberChat,forgetChat};
   setInterval(()=>poll(),2000);
   setInterval(()=>pollChat(),750);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollChat();poll();}});
@@ -537,7 +577,8 @@
       ['network_error','CREW AI could not reach GitHub. Retry the connection.'],
       ['provider_error','GitHub authorization failed. Check the installation and app settings, then reconnect.'],
     ]);
-    await switchProject(result && projects.some(p=>p.id===pid)?pid:(pendingChat?.project || 'personal'));
+    const selectedProject=(selection?.id || selection?.explicitNew) && projects.some(p=>p.id===selection.project)?selection.project:null;
+    await switchProject(result && projects.some(p=>p.id===pid)?pid:(pendingChat?.project || selectedProject || 'personal'),true);
     if(result==='connected'||result==='error'){
       window.history.replaceState(null,'',window.location.pathname);
       await $('plugins-open').onclick();

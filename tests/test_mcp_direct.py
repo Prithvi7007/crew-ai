@@ -55,6 +55,40 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         await self.review(c,'change_file','approval')
         self.assertEqual(next(iter(writes.grants().values())).fixed_arguments,{})
         self.assertTrue(all(m=='tools/list' for m,p in self.calls))
+    async def test_public_http_empty_token_is_persisted_and_review_scoped(self):
+        c=await direct.connect('https://mcp.example.com/mcp','')
+        self.assertNotIn('token',c)
+        self.assertEqual(direct.load(c['id'])['token'],'')
+        self.assertEqual([r['id'] for r in direct.records()],[c['id']])
+        self.assertEqual(registry.snapshot(),[])
+        self.assertEqual(writes.grants(),{})
+        await self.review(c,'lookup','read')
+        t,=await registry.discover(c['id'])
+        self.assertEqual(registry.credential(registry.config()[c['id']]),'')
+        with self.assertRaises(registry.McpUnavailable):
+            await registry.prepare_call(t,{},project_id='other')
+        s=await registry.prepare_call(t,{},project_id='personal')
+        self.assertEqual(await registry.call(s,t,{},project_id='personal'),{'text':'ok'})
+        with self.assertRaises(direct.Unavailable):await self.review(c,'change_file','read')
+        await direct.disconnect(c['id'])
+        self.assertEqual(direct.records(),[])
+
+    async def test_optional_token_is_direct_public_http_only(self):
+        import mcp_connections
+        self.assertFalse(mcp_connections.valid_token(''))
+        for invalid in (None,0,False,' ','\r\nheader','x'*4097):
+            with self.assertRaises(direct.Unavailable):await direct.connect('https://mcp.example.com/mcp',invalid)
+        with self.assertRaises(direct.Unavailable):await direct.connect(direct.LOCAL,'')
+        try:from engine_v2 import package_worker
+        except ImportError:self.skipTest('isolated package adapter unavailable')
+        endpoint='package:@cablate/mcp-google-map@1.2.3#'+'a'*64
+        with self.assertRaises(direct.Unavailable):await direct._connect(endpoint,'')
+        invalid={'id':'direct-0123456789abcdef','endpoint':endpoint,'token':'','epoch':'a'*64,'tools':[],'reviews':{}}
+        direct.save(invalid)
+        with self.assertRaises(direct.Unavailable):direct.load(invalid['id'])
+        self.assertEqual(direct.records(),[])
+        self.assertEqual(self.calls,[])
+
     async def test_reviewed_read_and_revoke(self):
         c=await self.add();await self.review(c,'lookup','read')
         t,=await registry.discover(c['id'])
@@ -83,10 +117,17 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(writes.Denied):await writes.discover(g)
         await direct.disconnect(c['id']);self.assertEqual(writes.grants(),{})
     async def test_existing_human_approval_executes_exactly_once(self):
+        await self.check_exact_human_approval('test-credential')
+
+    async def test_public_human_approval_executes_exactly_once(self):
+        await self.check_exact_human_approval('')
+
+    async def check_exact_human_approval(self,token):
         from fastapi import FastAPI
         import workspace_store
-        c=await self.add();await self.review(c,'change_file','approval')
+        c=await direct.connect('https://mcp.example.com/mcp',token);await self.review(c,'change_file','approval')
         g,=writes.grants().values()
+        self.assertEqual(g.token,token)
         def db():
             db=sqlite3.connect(self.temp.name+'/chat.db')
             db.row_factory=sqlite3.Row
@@ -115,6 +156,12 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([a for m,a in self.calls if m=='tools/call'],[{'name':'change_file','arguments':args}])
 
     async def test_connection_api_requires_same_origin_and_review(self):
+        await self.check_connection_api('test-credential')
+
+    async def test_public_connection_api_requires_same_origin_and_review(self):
+        await self.check_connection_api('')
+
+    async def check_connection_api(self,token):
         from fastapi import FastAPI
         import workspace_api,workspace_store
         def db():
@@ -122,7 +169,7 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         with closing(db()) as conn,conn:workspace_store.schema(conn);writes.schema(conn)
         app=FastAPI();workspace_api.install(app,{'auth':lambda:True,'ORIGIN':'http://test','db':db})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as client:
-            body={'endpoint':'https://mcp.example.com/mcp','token':'test-credential'}
+            body={'endpoint':'https://mcp.example.com/mcp','token':token}
             self.assertEqual((await client.post('/api/mcp/direct',json=body)).status_code,403)
             c=await client.post('/api/mcp/direct',json=body,headers={'Origin':'http://test'})
             self.assertEqual(c.status_code,200,c.text);data=c.json()
@@ -266,4 +313,26 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
             s=direct.Session(client,'https://8.8.8.8/mcp','example.com','test-credential')
             await s.initialize()
             self.assertEqual(await s.exchange('tools/list',{}),{'tools':[]})
+        self.assertEqual(calls,['initialize','notifications/initialized','tools/list'])
+
+    async def test_stateless_public_http_session_omits_authorization(self):
+        calls=[]
+        def handler(req):
+            self.assertNotIn('authorization',req.headers)
+            self.assertNotIn('mcp-session-id',req.headers)
+            self.assertEqual(req.headers.get('host'),'example.com')
+            self.assertEqual(req.extensions.get('sni_hostname'),'example.com')
+            obj=json.loads(req.content);method=obj['method'];calls.append(method)
+            if method=='initialize':
+                return httpx.Response(200,json={'jsonrpc':'2.0','id':obj['id'],'result':{
+                    'protocolVersion':'2025-03-26','capabilities':{'tools':{}}}})
+            self.assertEqual(req.headers['mcp-protocol-version'],'2025-03-26')
+            if method=='notifications/initialized':return httpx.Response(202)
+            event=json.dumps({'jsonrpc':'2.0','id':obj['id'],'result':{'tools':[fixture_tool('lookup',read_hint=True)]}})
+            return httpx.Response(200,content='event: message\r\ndata: '+event+'\r\n\r\n',headers={'Content-Type':'text/event-stream'})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            s=direct.Session(client,'https://8.8.8.8/mcp','example.com','')
+            await s.initialize()
+            self.assertEqual(await s.exchange('tools/list',{}),{'tools':[fixture_tool('lookup',read_hint=True)]})
+            await s.close()
         self.assertEqual(calls,['initialize','notifications/initialized','tools/list'])

@@ -90,3 +90,29 @@ def test_explicit_remember_is_not_deferred():
     assert not q.defer(SimpleNamespace(content='Please remember I prefer brief answers.'),'auto')
     assert not q.defer(SimpleNamespace(content='I prefer brief answers.'),'explicit')
     assert q.defer(SimpleNamespace(content='I prefer brief answers.'),'auto')
+
+
+def test_timeout_still_commits_locally_resolved_correction(research_client,monkeypatch):
+    client,_=research_client;setup(client,monkeypatch)
+    async def complete(_ollama,req,*args):
+        return {'memories':[{'key':'inventory','quote':req.content,'kind':'fact'}]},{}
+    monkeypatch.setattr(model_backend,'complete_json',complete)
+    cid,_=turn(client,'Inventory is 100 units.')
+    assert client.portal.call(q.run_one,vars(a))
+    base=client.get('/api/memory').json()['items'][0]
+    assert base['text']=='Inventory is 100 units.'
+    response=client.post('/api/chat',json={'model':'test','content':'Increase inventory by 20%.',
+                         'conversation_id':cid,'execution_engine':'graph'})
+    out=[json.loads(line) for line in response.text.splitlines()]
+    assert out[-1]['type']=='done'
+    async def stalled(*args):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(model_backend,'complete_json',stalled)
+    monkeypatch.setattr(q,'CAPTURE_TIMEOUT',.05)
+    monkeypatch.setattr(q,'POLL',.01)
+    assert client.portal.call(q.run_one,vars(a))
+    updated=client.get('/api/memory').json()['items'][0]
+    assert updated['id']==base['id'] and updated['text']=='Inventory is 120 units.'
+    final=report(client,cid)
+    assert final['capture_status']=='completed' and final['saved'][0]['text']==updated['text']
+    assert any('timed out' in warning for warning in final['warnings'])
