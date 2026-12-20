@@ -7,6 +7,7 @@ a deployed HTTP service. Inference and connector outcomes are synthetic.
 from urllib.parse import urlsplit
 
 ORIGIN='https://testserver'
+GENERATION_SETTINGS_TOGGLE='#generation-settings > summary'
 
 
 def gateway_path(url):
@@ -112,14 +113,20 @@ def run_browser(client, *, calls, state, read_code, write_code, ledger, executab
             panel.get_by_role('button',name='Close',exact=True).click()
             expect(panel).not_to_be_visible()
             expect(page.locator('#send')).to_be_enabled()
+            print('PASS Chromium default-off opt-in and reviewed connector grants',flush=True)
             # The browser defaults to Full capacity, which would probe the
             # actual desktop model. Set manual context through the real UI.
-            page.locator('#generation-settings summary').click()
+            settings_toggle=page.locator(GENERATION_SETTINGS_TOGGLE)
+            expect(settings_toggle).to_have_count(1)
+            settings_toggle.click()
             page.locator('#generation-mode').select_option('manual')
             page.locator('#context').select_option('8192')
             page.locator('#output-tokens').fill('512')
-            page.locator('#generation-settings summary').click()
-            print('PASS Chromium default-off opt-in and reviewed connector grants',flush=True)
+            expect(page.locator('#generation-mode')).to_have_value('manual')
+            expect(page.locator('#context')).to_have_value('8192')
+            expect(page.locator('#output-tokens')).to_have_value('512')
+            settings_toggle.click()
+            print('PASS Chromium manual generation configuration',flush=True)
 
             def submit(prompt):
                 expect(page.locator('#send')).to_be_enabled()
