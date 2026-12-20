@@ -223,7 +223,7 @@ def freeze(c, req):
         row=c.execute('SELECT name,size,data FROM research_files WHERE id=?',(identifier,)).fetchone()
         files.append({'id':identifier,'name':row['name'],'size':row['size'],
                       'sha256':hashlib.sha256(row['data']).hexdigest()})
-    working=conversation_context.snapshot(c,req.conversation_id,enabled,github_repos) if routing.get('selection_policy')=='native-context-v2' else None
+    working=conversation_context.snapshot(c,req.conversation_id,offered_grants,github_repos) if routing.get('selection_policy')=='native-context-v2' else None
     return {'project_id':project['id'],'project_name':project['name'],'instructions':project['instructions'],
             'enabled':[*enabled,*(p['key'] for p in write_proposals)],'plugins':custom,'write_proposals':write_proposals,'write_scope':[p['key'] for p in write_proposals],'mcp_tools':mcp_tools,'mcp_scope':[t['key'] for t in mcp_tools],'files':files,'memory_mode':project['settings']['memory_mode'],'routing':routing,'working_memory':working,'github_repos':github_repos,'tool_runtime':runtime_catalog.VERSION,'permission_contract':runtime_permissions.VERSION,'source_contract':source_contract.VERSION,'agent_controller':agent_control.VERSION,'github_recovery':agent_control.GITHUB_RECOVERY_VERSION,'task_planning':task_planning.VERSION,'tool_context':tool_context.VERSION,'memory_queue':memory_queue.VERSION}
 
@@ -325,6 +325,27 @@ def install(app,gateway):
             if body['mode']=='read':await mcp_registry.discover(identifier)
             return result
         except (mcp_direct.Unavailable,mcp_registry.McpUnavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP tool review failed or its schema changed; refresh and review again') from None
+
+    @app.post('/api/mcp/direct/{identifier}/enable-bridge',dependencies=protected)
+    async def enable_bridge(identifier:str,request:Request):
+        direct_origin(request)
+        body=await mcp_write.read_body(request,{'project_id'})
+        if not isinstance(body['project_id'],str):raise HTTPException(422,'Invalid project')
+        with closing(gateway['db']()) as c:
+            pid=store.project(c,body['project_id'])['id']
+        def enable_reads(keys):
+            # Only replace this connector's read selections in the selected
+            # project. Preserve other plugins, project settings and history.
+            with closing(gateway['db']()) as c,c:
+                c.execute('BEGIN IMMEDIATE')
+                settings=store.project(c,pid)['settings']
+                settings['plugins']=[k for k in settings['plugins'] if not k.startswith('mcp:'+identifier+':')]+keys
+                c.execute('UPDATE projects SET settings=?,updated=? WHERE id=?',(json.dumps(settings),time.time(),pid))
+        try:
+            result=await mcp_direct.review_bridge(identifier,pid,enable_reads)
+            mcp_registry._CACHE.pop(identifier,None)
+            return result
+        except (mcp_direct.Unavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'Bridge catalog/review changed; refresh the tools before enabling') from None
 
     @app.post('/api/mcp/direct/{identifier}/refresh',dependencies=protected)
     async def direct_refresh(identifier:str,request:Request):

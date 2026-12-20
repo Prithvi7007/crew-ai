@@ -40,11 +40,11 @@ def capabilities(plugins=(), mcp_tools=(), write_proposals=()):
        {'type':'function','function':{'name':mcp_registry.alias(t),'description':t['description'],'parameters':t['parameters']}},'mcp_scope') for t in mcp_tools)
     proposals=tuple(Capability(mcp_write.proposal_alias(t),t['key'],None,'mcp_proposal',
        {'type':'function','function':{'name':mcp_write.proposal_alias(t),'description':
-        'Prepare a pending user-reviewed proposal ONLY; never executes a write. '+t['description']+
+        'Prepare a pending user-reviewed proposal ONLY for '+t['name']+'; never executes the operation. '+t['description']+
         ' Fixed arguments (use exactly): '+json.dumps(t['fixed_arguments'],ensure_ascii=False)+
         ('. The current user supplied exact JSON arguments. Call with arguments_ref=current_user_exact_arguments; the server will bind the user-authored object verbatim. Do not transcribe or replace its fields.' if 'exact_arguments' in t else
          '. Copy the requested content and exact revision/precondition arguments without alteration; never guess missing values.')+
-        ' Only propose when the current user requests an edit. Tell the user to review the exact arguments in Plugins → Write approvals. Do not claim that a file changed.',
+        ' Only propose when the current user requests the operation. Tell the user to review the exact arguments in Plugins → Write approvals. Do not claim that a file changed.',
         'parameters':mcp_write.proposal_model_schema(t)}},'write_scope') for t in write_proposals)
     return (*BUILTINS,*customs,*connectors,*proposals)
 

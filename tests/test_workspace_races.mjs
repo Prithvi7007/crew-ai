@@ -257,7 +257,7 @@ test('direct MCP discovery and review remain separate from write execution',asyn
     name:'crew_write_file',description:'Write development file',read_allowed:false,fingerprint,
     parameters:{type:'object',properties:{repository:{type:'string'},path:{type:'string'}},required:['repository','path'],additionalProperties:false},review:null
   }]};
-  let connected=false,posted,reviewed;
+  let connected=false,posted,reviewed,enabled;
   lab.intercept=(path,opts)=>{
     if(path==='/api/mcp/connections')return response([]);
     if(path==='/api/mcp/direct'&&opts.method==='POST'){
@@ -265,7 +265,10 @@ test('direct MCP discovery and review remain separate from write execution',asyn
     }
     if(path==='/api/mcp/direct')return response(connected?[connector]:[]);
     if(path==='/api/mcp/direct/'+connector.id+'/review'){
-      reviewed=JSON.parse(opts.body);connector.tools[0].review={mode:reviewed.mode,project:reviewed.project_id,fixed:{repository:reviewed.repository}};return response(connector);
+      reviewed=JSON.parse(opts.body);connector.tools[0].review={mode:reviewed.mode,project:reviewed.project_id,fixed:{}};return response(connector);
+    }
+    if(path==='/api/mcp/direct/'+connector.id+'/enable-bridge'){
+      enabled=JSON.parse(opts.body);return response(connector);
     }
   };
   await lab.element('plugins-open').onclick();await lab.element('mcp-manage').onclick();
@@ -278,10 +281,15 @@ test('direct MCP discovery and review remain separate from write execution',asyn
   assert.equal(reviewed,undefined);
   const section=lab.element('mcp-direct-list').children[1];
   const card=section.children.find(x=>x.className==='plugin-card');
-  card.children.find(x=>x.tag==='select').value='crew-dev-bridge';
+  assert.equal(card.children.some(x=>x.tag==='select'),false);
   card.children.find(x=>x.textContent==='Enable with approval').onclick();
   await tick();
-  assert.deepEqual(reviewed,{name:'crew_write_file',mode:'approval',project_id:'personal',fingerprint,repository:'crew-dev-bridge'});
+  assert.deepEqual(reviewed,{name:'crew_write_file',mode:'approval',project_id:'personal',fingerprint,repository:null});
+  assert.equal(enabled,undefined);
+  const refreshed=lab.element('mcp-direct-list').children[1];
+  refreshed.children.find(x=>x.textContent==='Enable all Bridge tools').onclick();
+  await tick();
+  assert.deepEqual(enabled,{project_id:'personal'});
   assert.equal(lab.requests.filter(x=>x.path.includes('/api/mcp/write/proposals')&&x.options.method==='POST').length,0);
   assert.equal(lab.requests.filter(x=>x.path.startsWith('/api/projects/')&&x.options.method==='PATCH').length,0);
 });
@@ -294,7 +302,7 @@ test('write proposals show exact arguments and require a separate explicit appro
     if(path==='/api/mcp/write/grants?project_id=personal')return Promise.resolve(response([{key:'scoped'}]));
     if(path==='/api/mcp/write/proposals?project_id=personal')return Promise.resolve(response([proposal]));
     if(path==='/api/mcp/write/proposals/'+proposal.id+'/approve?project_id=personal'){
-      approved.push(JSON.parse(opts.body));proposal={...proposal,state:'acknowledged',result_digest:'b'.repeat(64)};return Promise.resolve(response(proposal));
+      approved.push(JSON.parse(opts.body));proposal={...proposal,state:'acknowledged',result_digest:'b'.repeat(64),result_text:'{"job_id":"fixture-job","message":"<script>untrusted</script>"}'};return Promise.resolve(response(proposal));
     }
   };
   await lab.element('mcp-writes').onclick();
@@ -306,4 +314,6 @@ test('write proposals show exact arguments and require a separate explicit appro
   detail.open=true;detail.listeners.toggle();assert.equal(button.disabled,false);
   await button.click();assert.deepEqual(approved,[{digest}]);
   assert.equal(lab.element('mcp-write-list').children[0].children.some(e=>e.tag==='button'),false);
+  const returned=lab.element('mcp-write-list').children[0].children.find(e=>e.tag==='details'&&e.children[0].textContent==='Provider response (untrusted output)');
+  assert.match(returned.children.find(e=>e.tag==='pre').textContent,/fixture-job/);
 });

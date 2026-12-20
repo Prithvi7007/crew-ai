@@ -23,7 +23,24 @@ import plugin_registry
 
 LOCAL='http://127.0.0.1:8777/mcp'
 VERSIONS=('2025-11-25','2025-06-18','2025-03-26',transport.PROTOCOL)
-BRIDGE_READ={'crew_repo_status','crew_read_file','crew_diff','crew_check_status'}
+# Only reviewed non-mutating Bridge operations may run without an exact
+# approval. This is a risk classification, not a discovery allowlist.
+BRIDGE_READ={
+    'crew_repo_status','crew_read_file','crew_diff','crew_check_status','crew_verify_file_scoped',
+    'crew_production_health','crew_ops_capabilities','crew_release_preflight','crew_deploy_plan',
+    'crew_deploy_status','crew_db_query','crew_vps_exec','crew_vps_terminal_capabilities',
+    'crew_vps_job_status','crew_release_capabilities','crew_release_plan','crew_release_status',
+    'crew_auto_release_status','crew_maint_capabilities','crew_maint_dashboard','crew_maint_assets',
+    'crew_maint_incidents','crew_maint_status','crew_maint_plan_asset_repair','crew_maint_plan_restart',
+    'crew_maint_code_release_plan','wedding_db_report','wedding_release_capabilities',
+    'wedding_release_plan','wedding_release_status','rea_bridge_capabilities','rea_bridge_status',
+    'rea_vault_list','rea_vault_info','rea_vault_upload_status','rea_lab_capabilities',
+    'rea_web_compare','rea_lab_status','rea_lab_search','rea_lab_report','rea_lab_list',
+    'rea_lab_summary','rea_lab_index_status','rea_lab_index_search','rea_lab_graph',
+    'rea_lab_investigate','rea_lab_source',
+}
+BRIDGE_MAX_ARGS=1024*1024
+BRIDGE_MAX_RESPONSE=2*1024*1024
 BRIDGE_WRITE={'crew_create_branch','crew_write_file','crew_apply_patch','crew_start_check','crew_commit_and_push','crew_open_draft_pr'}
 REPOSITORIES=('crew_games','crew-dev-bridge','wedding','career-intelligence','bolt-ai')
 ID=re.compile(r'direct-[0-9a-f]{16}')
@@ -68,8 +85,8 @@ class Session:
         rid=uuid.uuid4().hex
         body={'jsonrpc':'2.0','method':method,'params':params}
         if not notification:body['id']=rid
-        data=json.dumps(body,allow_nan=False,separators=(',',':')).encode()
-        if len(data)>65536:raise Unavailable('MCP request too large')
+        data=json.dumps(body,allow_nan=False,ensure_ascii=False,separators=(',',':')).encode()
+        if len(data)>(BRIDGE_MAX_ARGS+4096 if self.url==LOCAL else 65536):raise Unavailable('MCP request too large')
         headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream','Accept-Encoding':'identity'}
         if self.hostname:headers['Host']=self.hostname
         if self.token:headers['Authorization']='Bearer '+self.token
@@ -93,7 +110,7 @@ class Session:
                 if content=='application/json':
                     async for chunk in r.aiter_bytes():
                         raw.extend(chunk)
-                        if len(raw)>transport.MAX_RESPONSE:raise ValueError()
+                        if len(raw)>(BRIDGE_MAX_RESPONSE if self.url==LOCAL else transport.MAX_RESPONSE):raise ValueError()
                     reply=transport.strict_json(raw)
                 elif content=='text/event-stream':
                     # Parse bounded SSE until our JSON-RPC response, ignoring
@@ -101,7 +118,7 @@ class Session:
                     event=[]; pending=b''; seen=0; reply=None
                     async for chunk in r.aiter_bytes():
                         seen+=len(chunk)
-                        if seen>transport.MAX_RESPONSE:raise ValueError()
+                        if seen>(BRIDGE_MAX_RESPONSE if self.url==LOCAL else transport.MAX_RESPONSE):raise ValueError()
                         pending+=chunk
                         while b'\n' in pending:
                             line,pending=pending.split(b'\n',1);line=line.rstrip(b'\r')
@@ -135,8 +152,8 @@ async def request(record,method,params,*,expected=None):
         raise Unavailable('An exact reviewed tool contract is required')
     url,hostname=await target(record['endpoint'])
     try:
-        async with asyncio.timeout(35):
-            async with httpx.AsyncClient(timeout=8,trust_env=False,follow_redirects=False) as c:
+        async with asyncio.timeout(150 if url==LOCAL and method=='tools/call' else 35):
+            async with httpx.AsyncClient(timeout=120 if url==LOCAL and method=='tools/call' else 8,trust_env=False,follow_redirects=False) as c:
                 s=Session(c,url,hostname,record['token'])
                 await s.initialize()
                 try:
@@ -164,12 +181,58 @@ async def request(record,method,params,*,expected=None):
                 finally:await s.close()
     except (TimeoutError,httpx.HTTPError):raise Unavailable('MCP request timed out or failed') from None
 
+def bridge_property(value):
+    """Normalize the Bridge's primitive, array and nullable FastMCP schemas.
+    An untyped array item accepts JSON values (e.g. bound SQL parameters).
+    The Bridge remains the authority on operation and repository validation.
+    """
+    if not isinstance(value,dict) or set(value)-{'type','title','description','default','enum','anyOf','items'}:
+        raise ValueError('Unsupported Bridge parameter')
+    out={k:v for k,v in value.items() if k in ('type','description','enum')}
+    if 'description' in out and (not isinstance(out['description'],str) or len(out['description'])>1000):
+        raise ValueError('Invalid description')
+    if 'anyOf' in value:
+        if 'type' in value or not isinstance(value['anyOf'],list) or not value['anyOf']:
+            raise ValueError('Invalid union')
+        out['anyOf']=[bridge_property(x) for x in value['anyOf']]
+    elif value.get('type')=='array':
+        out['items']=bridge_property(value.get('items',{}))
+    elif value.get('type') not in ('string','integer','number','boolean','null') and value:
+        raise ValueError('Unsupported Bridge parameter type')
+    if 'enum' in out and (not isinstance(out['enum'],list) or not out['enum']):
+        raise ValueError('Invalid enum')
+    return out
+
+
+def bridge_value(schema,value):
+    if 'enum' in schema and value not in schema['enum']:return False
+    if 'anyOf' in schema:return any(bridge_value(s,value) for s in schema['anyOf'])
+    kind=schema.get('type')
+    if kind is None:return True  # JSON-only input; canonical encoding rejects non-JSON values.
+    if kind=='array':return isinstance(value,list) and all(bridge_value(schema['items'],x) for x in value)
+    if kind=='null':return value is None
+    try:
+        plugin_registry.validate_arguments({'type':'object','properties':{'v':{'type':kind}}},{'v':value})
+        return True
+    except ValueError:return False
+
+
+def validate_bridge_arguments(schema,args):
+    props=schema['properties']
+    if not isinstance(args,dict) or set(args)-set(props) or set(schema.get('required',[]))-set(args):
+        raise ValueError('Bridge arguments do not match schema')
+    if not all(bridge_value(props[k],v) for k,v in args.items()):
+        raise ValueError('Invalid Bridge parameter')
+    # Also reject nonfinite values, non-JSON data and excessive nesting.
+    json.dumps(args,allow_nan=False)
+
+
 def normalized(t,local):
     name=t['name']
     if not NAME.fullmatch(name):return None
-    # The existing Bridge includes root commands, release and host maintenance.
-    # Those are intentionally outside the in-app connector, even with approval.
-    if (local or name.startswith('crew_')) and name not in BRIDGE_READ|BRIDGE_WRITE:return None
+    # Discover every supported tool on the specifically trusted local Bridge.
+    # Unknown operations default to approval, regardless of remote hints.
+    if not local and name.startswith('crew_') and name not in {'crew_repo_status','crew_read_file','crew_diff','crew_check_status'}|BRIDGE_WRITE:return None
     annotations=t.get('annotations',{})
     if not isinstance(annotations,dict):return None
     read=(name in BRIDGE_READ if local else annotations.get('readOnlyHint') is True)
@@ -177,17 +240,21 @@ def normalized(t,local):
     if name in BRIDGE_WRITE:read=False
     raw=t.get('inputSchema')
     if not isinstance(raw,dict) or set(raw)-{'type','properties','required','additionalProperties','title','description'} or raw.get('type')!='object' or raw.get('additionalProperties',False) is not False or not isinstance(raw.get('properties'),dict):return None
-    props={}
-    for k,v in raw['properties'].items():
-        if not isinstance(v,dict) or set(v)-{'type','title','description','default','enum'}:return None
-        props[k]={a:b for a,b in v.items() if a in ('type','description','enum')}
-    required=raw.get('required',[])
-    if not isinstance(required,list) or any(not isinstance(k,str) for k in required):return None
-    if (local or name.startswith('crew_')) and 'repository' in props and 'repository' not in required:
-        required=[*required,'repository']
-    schema={'type':'object','properties':props,'required':required,'additionalProperties':False}
     try:
-        plugin_registry.validate_schema(schema)
+        props={}
+        for k,v in raw['properties'].items():
+            if not isinstance(k,str) or not re.fullmatch('[a-zA-Z_][a-zA-Z0-9_]{0,63}',k):return None
+            if local:props[k]=bridge_property(v)
+            else:
+                if not isinstance(v,dict) or set(v)-{'type','title','description','default','enum'}:return None
+                props[k]={a:b for a,b in v.items() if a in ('type','description','enum')}
+        required=raw.get('required',[])
+        if not isinstance(required,list) or any(not isinstance(k,str) or k not in props for k in required):return None
+        # Always make the target explicit for source operations, never default to crew_games.
+        if (local or name.startswith('crew_')) and 'repository' in props and 'repository' not in required:
+            required=[*required,'repository']
+        schema={'type':'object','properties':props,'required':required,'additionalProperties':False}
+        if not local:plugin_registry.validate_schema(schema)
         if len(json.dumps(schema,ensure_ascii=False).encode())>8192:return None
         desc=t.get('description') or name
         if not isinstance(desc,str):return None
@@ -276,12 +343,47 @@ async def review(identifier,name,mode,project,fingerprint,repository=None):
         if not t or mode=='read' and not t['read_allowed']:raise Unavailable('Tool changed or cannot run without approval')
         fixed={}
         if mode=='approval' and (r['endpoint']==LOCAL or name.startswith('crew_')) and 'repository' in t['parameters']['properties']:
-            if repository not in REPOSITORIES:raise Unavailable('Select an authorized development repository')
-            fixed={'repository':repository}
+            if r['endpoint']==LOCAL and repository is None:
+                # The exact proposal must specify its repository; the Bridge
+                # itself enforces the current authorized repository inventory.
+                fixed={}
+            else:
+                if r['endpoint']==LOCAL:
+                    if not isinstance(repository,str) or not repository.strip() or len(repository)>120:raise Unavailable('Invalid repository')
+                elif repository not in REPOSITORIES:raise Unavailable('Select an authorized development repository')
+                fixed={'repository':repository}
         elif repository is not None:raise Unavailable('Repository scope does not match tool')
         r['tools']=fresh
         r['reviews'][name]={'mode':mode,'project':project,'fingerprint':fingerprint,'epoch':secrets.token_hex(32),'fixed':fixed}
         save(r);return view(r)
+
+async def review_bridge(identifier,project,enable_reads):
+    """Explicit single-project bulk review, no tool dispatch.
+    Existing reviews for other projects are never moved or revoked.
+    """
+    async with LOCK:
+        r=load(identifier)
+        if not r or r['endpoint']!=LOCAL:raise Unavailable('Not the private Development Bridge')
+        if any(v['project']!=project for v in r['reviews'].values()):
+            raise Unavailable('Bridge reviews belong to another project')
+        fresh=await discover(r)
+        if load(identifier)!=r or {(t['name'],t['fingerprint']) for t in fresh}!={(t['name'],t['fingerprint']) for t in r['tools']}:
+            raise Unavailable('Bridge catalog changed; refresh and review it')
+        old=r
+        reviews={}
+        for t in fresh:
+            v={'mode':'read' if t['read_allowed'] else 'approval','project':project,'fingerprint':t['fingerprint'],'fixed':{}}
+            prior=r['reviews'].get(t['name'],{})
+            v['epoch']=prior['epoch'] if all(prior.get(k)==x for k,x in v.items()) else secrets.token_hex(32)
+            reviews[t['name']]=v
+        r={**r,'tools':fresh,'reviews':reviews}
+        save(r)
+        try:enable_reads([t['key'] for t in descriptors(r)])
+        except BaseException:
+            save(old)
+            raise
+        return view(r)
+
 
 async def refresh(identifier):
     async with LOCK:

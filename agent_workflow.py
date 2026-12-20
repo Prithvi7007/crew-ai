@@ -27,6 +27,7 @@ import memory_queue
 import model_backend
 import plugin_registry
 import mcp_registry
+import mcp_direct
 import mcp_write
 import mcp_transport
 import runtime_catalog
@@ -116,6 +117,14 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
     if structured_repo:advanced=False
     mcp_required=bool(controller and not expected and not repo_task and plan.get('routing',{}).get('mcp_execution_requested'))
     mcp_names={mcp_registry.alias(t) for t in plan.get('mcp_tools',[])} & {s['function']['name'] for s in schemas}
+    # Full private Bridge reads (e.g. source files/diffs) use available context,
+    # not the generic 16 KiB per-result excerpt limit. Actual context budgeting
+    # and compaction still apply; unrelated tools retain their existing policy.
+    bridge_names=set()
+    try:
+        bridge_ids={sid for sid,server in mcp_registry.config().items() if server.direct and server.endpoint==mcp_direct.LOCAL} if mcp_names else set()
+        bridge_names={mcp_registry.alias(t) for t in plan.get('mcp_tools',[]) if t.get('server_id') in bridge_ids}
+    except mcp_registry.McpUnavailable:pass
     def mcp_missing(state):
         return mcp_required and not (mcp_names & set(state.get('verified_tools',[])))
     proposal_required=bool(controller and not expected and not repo_task and plan.get('routing',{}).get('write_proposal_requested'))
@@ -141,6 +150,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             evidence,_,messages=await research_chat.prepare(req,c,previous)
             live=workspace_store.project(c,req.project_id)['settings']['plugins']
             live_repos=set(github_tools.allowed(workspace_store.key(req.project_id))) & set(plan.get('github_repos',[])) if 'github' in live else set()
+            live=[*live,*(p['key'] for p in mcp_write.proposal_snapshot(workspace_store.key(req.project_id)))]
         working=conversation_context.current(plan.get('working_memory'),live,live_repos)
         memory_note=conversation_context.message(working)
         if memory_note and request_size([memory_note]+messages,schemas)<=capacity:
@@ -192,7 +202,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             note={'role':'system','content':('Authorized pending-proposal preparation functions: '+(', '.join(sorted(proposal_names)) if proposal_names else 'none')+'. '
                 'These are server-dispatched proposal tools, independent of read discovery. Use the exact offered schema. For a reference-only tool, send only its exact arguments_ref value; the server binds the current user’s literal JSON arguments. Otherwise use the current user’s requested content, scope and preconditions. Do not invent missing arguments, silently change requested values, or claim creation before an actual pending result. '
                 'A pending result is only a proposal for review in Plugins → Write approvals. It is never approval, a mutation receipt, or evidence that a file changed. '
-                +('The current user explicitly requests a pending proposal. Use an appropriate authorized proposal function if the exact required arguments are available; otherwise clearly report why a pending proposal cannot be prepared.' if proposal_required else 'Use only for a current request to propose an edit.'))}
+                +('The current user explicitly requests a pending proposal. Use an appropriate authorized proposal function if the exact required arguments are available; otherwise clearly report why a pending proposal cannot be prepared.' if proposal_required else 'Use only for a current request to prepare an operation requiring approval.'))}
             if request_size([note]+messages,schemas)<=capacity:messages.insert(0,note)
         if candidates:
             guidance={'role':'system','content':'Tools authorized for this turn: '+', '.join(s['function']['name'] for s in schemas)+'. The following are optional: '+', '.join(candidates)+'. Current tool results and source excerpts override historical assistant statements about capability availability. Choose the authorized native function matching the CURRENT user request, even for short or implicit follow-ups. '
@@ -575,7 +585,7 @@ def build(gateway,req,plan,run_id,saver,*,persistent=True):
             if progressed:execution_policy.success(budget,name,key)
             messages.append({'role':'tool','tool_name':name,'content':json.dumps(summary,ensure_ascii=False)})
             if compact_tools:
-                messages,change=tool_context.fit(messages,schemas,capacity,req.content)
+                messages,change=tool_context.fit(messages,schemas,capacity,req.content,full_results=bridge_names)
                 if change['bytes_removed']:
                     previous=evidence.get('context_compaction',{})
                     report={**change,'events':previous.get('events',0)+1,

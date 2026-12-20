@@ -194,6 +194,15 @@
       const remove=node('button','Disconnect server');remove.type='button';
       remove.onclick=()=>{if(confirm('Disconnect this MCP server? Future reads and pending writes become unavailable.'))update(()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id),{method:'DELETE'}),'Disconnected. Existing grants cannot dispatch.');};
       section.append(refresh,remove);
+      const isBridge=connector.endpoint==='http://127.0.0.1:8777/mcp';
+      if(isBridge){
+        const enable=node('button','Enable all Bridge tools');enable.type='button';
+        enable.onclick=()=>{if(confirm('Enable the displayed Development Bridge tools in '+project.name+'? Read-only tools may run directly. Every other operation requires exact approval, with repository access enforced by the Bridge. Existing single-repository reviews in this project will be replaced.'))update(async()=>{
+          await json('/api/mcp/direct/'+encodeURIComponent(connector.id)+'/enable-bridge',{...send('POST',{project_id:project.id}),signal:AbortSignal.timeout(50000)});
+          await listProjects();project=projects.find(p=>p.id===project.id);
+        },'Bridge tools enabled for this project. Mutating actions require exact approval.');};
+        section.append(enable);
+      }
       for(const tool of connector.tools){
         const card=node('section');card.className='plugin-card';
         const mode=tool.review?.mode||'off';
@@ -206,7 +215,7 @@
         }
         if(!tool.read_allowed){
           let scope=null;
-          if(tool.parameters.properties.repository && (connector.endpoint==='http://127.0.0.1:8777/mcp'||tool.name.startsWith('crew_'))){
+          if(tool.parameters.properties.repository && !isBridge && tool.name.startsWith('crew_')){
             scope=node('select');scope.setAttribute('aria-label','Repository for '+tool.name);
             const blank=node('option','Choose repository');blank.value='';scope.append(blank);
             for(const repo of ['crew_games','crew-dev-bridge','wedding','career-intelligence','bolt-ai']){const opt=node('option',repo);opt.value=repo;scope.append(opt);}
@@ -214,7 +223,7 @@
           }
           const approval=node('button','Enable with approval');approval.type='button';
           approval.onclick=()=>{if(scope&&!scope.value){status.textContent='Choose a development repository first.';return;}
-            if(confirm('Enable proposals for '+tool.name+' in this project? Each exact action must be approved before it executes.'))change('approval',scope?.value||null);};card.append(approval);
+            if(confirm('Enable proposals for '+tool.name+' in this project? Each exact action must be approved before it executes.'+(isBridge&&tool.parameters.properties.repository?' Any repository authorized by the Bridge may be proposed.':'')))change('approval',scope?.value||null);};card.append(approval);
         }
         if(mode!=='off'){const off=node('button','Revoke');off.type='button';off.onclick=()=>change('off');card.append(off);}
         section.append(card);
@@ -254,7 +263,7 @@
         mutation(true);$('plugin-error').textContent='Testing authenticated discovery…';
         let confirmed=false;
         try{
-          await json('/api/mcp/connections/'+encodeURIComponent(connector.id)+'/connect',{...payload,signal:AbortSignal.timeout(60000)});
+          await json('/api/mcp/connections/'+encodeURIComponent(connector.id)+'/connect',{...payload,signal:AbortSignal.timeout(160000)});
           confirmed=true;
           await renderMcpConnections();await renderPlugins();await globalThis.CrewResearch.refresh();
           $('plugin-error').textContent='Connected. Inspect and enable the reviewed tools for this project.';
@@ -309,6 +318,7 @@
       const review=node('pre',JSON.stringify(proposal.arguments,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));review.className='mcp-write-review';
       detail.append(review,node('p','Digest: '+proposal.digest),node('p','Expires: '+new Date(proposal.expires*1000).toLocaleString()));
       if(proposal.result_digest)detail.append(node('p','Acknowledgement digest: '+proposal.result_digest));
+      if(proposal.result_text){const result=node('details');result.append(node('summary','Provider response (untrusted output)'),node('pre',proposal.result_text));card.append(result);}
       card.append(detail);
       if(proposal.state==='pending'){
         const approve=node('button','Approve exact write once');approve.type='button';approve.disabled=true;
@@ -319,7 +329,7 @@
           mutation(true);
           try{
             const result=await json(writeUrl('/api/mcp/write/proposals/'+encodeURIComponent(proposal.id)+'/approve',pid),
-              {...send('POST',{digest:proposal.digest}),signal:AbortSignal.timeout(60000)});
+              {...send('POST',{digest:proposal.digest}),signal:AbortSignal.timeout(160000)});
             status.textContent=result.state==='acknowledged'?'Provider acknowledged the approved write. Review the actual target before further changes.':'Write outcome uncertain. Inspect target; do not retry.';
           }catch(e){status.textContent='Approval result unavailable: '+e.message+'. Refresh status before taking further action.';}
           finally{mutation(false);await renderWriteApprovals().catch(e=>{status.textContent='Refresh failed; do not repeat approval: '+e.message;});}
