@@ -164,3 +164,9 @@ The Bridge retains repository authorization, host approval and release gates.
 Approved Bridge responses are saved as bounded provider receipts; they do not
 prove an external mutation succeeded. Existing operator-configured connectors
 and scoped write relays remain unchanged.
+
+### v0.16.0 reliability
+
+Durable chat runs pause at a linked exact MCP write proposal. Approve or reject in the current chat (or the Plugins audit view). The worker resumes from the checkpoint with the actual project-bound provider receipt; acknowledgement does not establish independent target verification. Rejected, expired or unknown outcomes stop dependent operations. Pending operations survive refresh and same-revision restart. A run is not resumed automatically across application revisions. Never retry an uncertain external mutation.
+
+Set `CREW_MEMORY_EMBED_MODEL` to an installed local embedding model. Optionally set the operator-controlled private `CREW_MEMORY_EMBED_URL` to a separate CPU embedding service so the chat model is not displaced. Semantic recall caches normalized vectors per note/version/model, lazily backfills 48 notes per turn, ranks the complete indexed project corpus, and retains lexical matching for exact identifiers and partial backfill. If embedding is unavailable the UI reports lexical fallback; no hosted service or model download is automatic. Existing memory text, provenance, deletion and project scope remain intact. Activation requires verifying the real embedding endpoint.

@@ -428,7 +428,7 @@
       choose.onchange=()=>{choose.checked?compared.add(run.id):compared.delete(run.id);};
       const open=node('button',run.title+' · '+run.state);open.type='button';open.onclick=()=>openRun(run.id);
       row.append(choose,open,node('small',run.model+' · '+new Date(run.created*1000).toLocaleString()));
-      if(['queued','running'].includes(run.state)) {
+      if(['queued','running','awaiting_approval'].includes(run.state)) {
         const cancel=node('button','Cancel run');cancel.type='button';cancel.onclick=async()=>{
           cancel.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/cancel'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);cancel.disabled=false;}
         };row.append(cancel);
@@ -456,7 +456,7 @@
       const runs=await json(url('/api/runs',id));if(own!==epoch)return;
       const signature=JSON.stringify(runs);
       const runLabel=$('runs-label');
-      runLabel.textContent='Runs'+(runs.some(r=>['queued','running'].includes(r.state))?' · active':'');
+      runLabel.textContent='Runs'+(runs.some(r=>['queued','running','awaiting_approval'].includes(r.state))?' · active':'');
       if($('runs-dialog').open && (force || signature!==listSignature)){await renderRuns(runs);listSignature=signature;}
       const changed=runs.find(r=>r.id===view);
       if(view && changed && String(changed.updated)!==runVersion) {
@@ -521,7 +521,7 @@
       const run=await json(url('/api/runs/'+encodeURIComponent(active.id)+'?compact=true',active.project),{signal:AbortSignal.timeout(15000),cache:'no-store'});
       if(pendingChat!==active || active.project!==project.id)return;
       await ui.showDurableChat(run);resetChatRetry();
-      if(!['queued','running'].includes(run.state)){
+      if(!['queued','running','awaiting_approval'].includes(run.state)){
         if(run.state==='cancelled' && !$('prompt').value)$('prompt').value=run.request.content;
         clearChat();
         if(run.state==='completed')try{await ui.history();}catch{}
@@ -571,7 +571,7 @@
     try{
       const runs=await json(url('/api/runs',id),{signal:AbortSignal.timeout(10000),cache:'no-store'});
       if(own!==epoch || pendingChat || ui.cid() || $('prompt').value.trim())return;
-      const run=runs.find(r=>r.chat_view && ['queued','running'].includes(r.state));
+      const run=runs.find(r=>r.chat_view && ['queued','running','awaiting_approval'].includes(r.state));
       if(run){pendingChat={project:id,key:run.id,id:run.id};saveChat();ui.setBusy(true);await pollChat();}
     }catch{}
   }

@@ -31,7 +31,18 @@ function updateToolbar() {
   $('btn-rename').disabled = dis;
   $('btn-delete').disabled = dis;
 }
-function scroll() { $('messages').scrollTop = $('messages').scrollHeight; }
+let followTail=true;
+const chatMessages=$('messages');
+function scroll(force=false) {
+  if(force)followTail=true;
+  if(followTail)chatMessages.scrollTop=chatMessages.scrollHeight;
+  const jump=$('jump-to-bottom');if(jump)jump.hidden=followTail;
+}
+chatMessages.addEventListener('scroll',()=>{
+  followTail=chatMessages.scrollHeight-chatMessages.clientHeight-chatMessages.scrollTop<80;
+  const jump=$('jump-to-bottom');if(jump)jump.hidden=followTail;
+});
+if($('jump-to-bottom'))$('jump-to-bottom').onclick=()=>scroll(true);
 function sidebarEntry(id) {
   return [...$('history').querySelectorAll('button')].find(button => button.dataset.conversationId === id);
 }
@@ -248,7 +259,7 @@ async function openChat(id) {
     if (seq !== chatViewSeq) return;
     cid = id;
     selectedTitle = conversation.title;
-    $('messages').replaceChildren();
+    $('messages').replaceChildren();followTail=true;
     if ([...$('model').options].some(option => option.value === conversation.model)) {
       $('model').value = conversation.model;
     }
@@ -269,7 +280,7 @@ $('new').onclick = () => {
   cid = null;
   selectedTitle = '';
   globalThis.CrewResearch?.reset();
-  $('messages').innerHTML = welcome;
+  $('messages').innerHTML = welcome;followTail=true;
   updateToolbar();
   status('');
   refreshHistory().catch(error => status(error.message));
@@ -549,7 +560,7 @@ $('dlg-delete').querySelector('form').onsubmit = async (e) => {
     if (cid === targetCid) {
       cid = null;
       selectedTitle = '';
-      $('messages').innerHTML = welcome;
+      $('messages').innerHTML = welcome;followTail=true;
       updateToolbar();
     }
     $('dlg-delete').close();
@@ -577,7 +588,7 @@ document.querySelectorAll('dialog').forEach(dialog => {
 globalThis.CrewChatUI = {
   history: refreshHistory, status, turn, renderMarkdown, api, setBusy, openChat,
   cid:()=>cid,
-  reset() { durableView=null;++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;updateToolbar(); },
+  reset() { durableView=null;++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;followTail=true;updateToolbar(); },
   async showDurableChat(run) {
     const finished=run.state==='completed';
     const priorId=run.request.conversation_id;
@@ -587,7 +598,7 @@ globalThis.CrewChatUI = {
       let conversation=null;
       if(target) conversation=await (await api(scoped('/api/conversations/'+encodeURIComponent(target)))).json();
       if(seq!==chatViewSeq)return;
-      $('messages').replaceChildren();
+      $('messages').replaceChildren();followTail=true;
       cid=conversation?.id || null;
       selectedTitle=conversation?.title || '';
       let output;
@@ -603,18 +614,26 @@ globalThis.CrewChatUI = {
       updateToolbar();
     }
     const output=durableView.output;
-    renderMarkdown(output.body,run.response || '',finished);
-    for(const child of [...output.element.children].slice(2))child.remove();
-    globalThis.CrewResearch?.render(output.element,run.evidence);
+    // Keep card review/focus stable while the run is polled. Avoid repainting unchanged Markdown.
+    const response=run.response || '';
+    if(durableView.response!==response || durableView.renderedFinished!==finished){
+      renderMarkdown(output.body,response,finished);durableView.response=response;durableView.renderedFinished=finished;
+    }
+    const evidenceKey=JSON.stringify(run.evidence || {});
+    if(durableView.evidenceKey!==evidenceKey){
+      for(const child of [...output.element.children].slice(2))if(!child.classList.contains('write-proposal-evidence'))child.remove();
+      globalThis.CrewResearch?.render(output.element,run.evidence || {});durableView.evidenceKey=evidenceKey;
+    } else globalThis.CrewResearch?.refreshApprovals(output.element);
     if(finished) {
       cid=run.conversation_id;updateToolbar();
       const m=run.metrics || {};
       const label=document.createElement('details');label.className='metrics';
       label.append(Object.assign(document.createElement('summary'),{textContent:'Response details'}));
       label.append(Object.assign(document.createElement('p'),{textContent:`${m.tps ?? '—'} tokens/s · first token ${m.ttft_s ?? '—'}s · total ${m.wall_s ?? '—'}s · load ${m.load_s ?? '—'}s`}));
-      output.element.append(label);
+      if(!output.element.querySelector('.response-details')){label.classList.add('response-details');output.element.append(label);}
       status('Saved to history');
-    } else if(run.state==='queued')status('Waiting for inference slot…');
+    } else if(run.state==='awaiting_approval')status('Waiting for your approval · review the operation in this chat');
+    else if(run.state==='queued')status('Waiting for inference slot…');
     else if(run.state==='running'){
       const phase=run.progress==='Generating response'?'Generating…':(run.progress || 'Waiting for inference slot…');
       const p=run.model_progress;
@@ -634,7 +653,7 @@ globalThis.CrewChatUI = {
     scroll();
   },
   showRun(run) {
-    durableView=null;++chatViewSeq;cid=null;selectedTitle='';updateToolbar();$('messages').replaceChildren();
+    durableView=null;++chatViewSeq;cid=null;selectedTitle='';updateToolbar();$('messages').replaceChildren();followTail=true;
     turn('user',run.request.content);
     const output=turn('assistant',run.response || 'Waiting for the inference slot…');
     globalThis.CrewResearch?.render(output.element,run.evidence);

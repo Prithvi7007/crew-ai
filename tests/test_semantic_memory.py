@@ -49,7 +49,9 @@ def test_local_model_unavailable_falls_back(monkeypatch):
     monkeypatch.setenv('CREW_MEMORY_EMBED_MODEL','fixture-embed')
     class Conn:
         def close(self):pass
-    monkeypatch.setattr(semantic,'candidates',lambda *a:[{'key':'budget','text':'note'}])
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    monkeypatch.setattr(semantic,'corpus',lambda *a:([{'id':1,'key':'budget','text':'note'}],{}))
     async def fail(*args):raise ValueError('bad embedding response')
     monkeypatch.setattr(semantic,'embeddings',fail)
     lexical=[{'id':1}]
@@ -62,10 +64,49 @@ def test_revision_change_discards_semantic_snapshot(monkeypatch):
     monkeypatch.setenv('CREW_MEMORY_EMBED_MODEL','fixture-embed')
     class Conn:
         def close(self):pass
-    monkeypatch.setattr(semantic,'candidates',lambda *a:[{'key':'budget','text':'note'}])
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    monkeypatch.setattr(semantic,'corpus',lambda *a:([{'id':1,'key':'budget','text':'note'}],{}))
     monkeypatch.setattr(memory_store,'epoch',lambda *a:2)
     async def vectors(*args):return [[1,0],[1,0]]
     monkeypatch.setattr(semantic,'embeddings',vectors)
     result,meta=asyncio.run(semantic.recall({'db':Conn,'OLLAMA':'http://localhost:11434'},SimpleNamespace(project_id='personal',content='query'),100,[{'id':1}],1,'auto'))
     assert result==[]
     assert meta['method']=='lexical'
+
+
+
+def test_persistent_embeddings_search_old_notes_and_invalidate(tmp_path,monkeypatch):
+    file=tmp_path/'memory.db'
+    def db():
+        c=sqlite3.connect(file);c.row_factory=sqlite3.Row;c.execute('PRAGMA foreign_keys=ON');return c
+    with db() as c:
+        c.execute('CREATE TABLE projects(id TEXT PRIMARY KEY)')
+        c.execute('CREATE TABLE conversations(id TEXT PRIMARY KEY)')
+        c.execute('CREATE TABLE messages(id INTEGER PRIMARY KEY)')
+        c.executemany('INSERT INTO projects VALUES (?)',[('personal',),('other',)])
+        memory_store.schema(c)
+        note=memory_store.save(c,'personal','old','The cap is 500 dollars.')
+        for i in range(30):memory_store.save(c,'personal',f'irrelevant{i}','Unrelated color preference')
+        memory_store.save(c,'other','private','Other workspace secret')
+        revision=memory_store.epoch(c,'personal')
+    monkeypatch.setenv('CREW_MEMORY_EMBED_MODEL','fixture-embed')
+    monkeypatch.delenv('CREW_MEMORY_EMBED_URL',raising=False)
+    calls=[]
+    async def embed(endpoint,model,texts):
+        calls.append(texts)
+        assert not any('Other workspace' in t for t in texts)
+        return [[1,0] if 'limit' in t or '500' in t else [0,1] for t in texts]
+    monkeypatch.setattr(semantic,'embeddings',embed)
+    req=SimpleNamespace(project_id='personal',content='What is my spending limit?')
+    gateway={'db':db,'OLLAMA':'http://localhost:11434'}
+    result,meta=asyncio.run(semantic.recall(gateway,req,4096,[],revision,'auto'))
+    assert result[0]['id']==note['id'] and meta['indexed']==31
+    result,meta=asyncio.run(semantic.recall(gateway,req,4096,[],revision,'auto'))
+    assert len(calls[-1])==1 and result[0]['id']==note['id']
+    with db() as c:
+        memory_store.edit(c,'personal',note['id'],note['version'],'The cap is 600 dollars.')
+        assert not c.execute('SELECT 1 FROM project_memory_vectors WHERE memory_id=?',(note['id'],)).fetchone()
+        revision=memory_store.epoch(c,'personal')
+    asyncio.run(semantic.recall(gateway,req,4096,[],revision,'auto'))
+    assert len(calls[-1])==2
