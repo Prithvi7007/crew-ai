@@ -107,6 +107,8 @@ def main():
     mode.add_argument('--bridge-read',action='store_true')
     parser.add_argument('--browser-executable',help='Optional installed Chromium executable for --browser')
     args=parser.parse_args()
+    if args.bridge_read:
+        parser.error('In-product Development Bridge acceptance is retired in CREW AI 0.18. Use the synthetic connector acceptance instead.')
     root=Path(__file__).resolve().parents[1]
     sys.path.insert(0,str(root))
     # Clear every inherited application/connector credential and service setting.
@@ -130,10 +132,6 @@ def main():
 
         check(gateway.DB==directory/'acceptance.sqlite','Database isolation failed')
         check(runtime.available(),'V2 dependencies unavailable')
-        if args.bridge_read:
-            from scripts.engine_v2_bridge_acceptance import run_bridge_read
-            run_bridge_read(gateway,password)
-            return
         sid='acceptance-fixture'
         rev='acceptance-connection-v1'
         schema={'type':'object','properties':{'value':{'type':'string'}},'required':['value'],'additionalProperties':False}
@@ -153,6 +151,8 @@ def main():
         class Fixture:
             snapshots=[registry.ConnectorCatalog(sid,rev,tools)]
             diagnostics=[]
+            def validate_arguments(self,server,name,arguments):
+                check(server==sid and name in aliases,'Unexpected connector argument scope')
             async def prepare_invoke(self,server,name):
                 check(server==sid and name in aliases,'Unexpected fixture preflight')
             async def invoke(self,server,name,arguments):
@@ -275,7 +275,7 @@ def main():
                 return
             with open_client() as client:
                 status=send(client,'GET','/api/engine-v2/status')
-                check(status['enabled'] and status['available'] and status['default']=='v1','V2 status contract')
+                check(status['enabled'] and status['available'] and status['default']=='v2','V2 status contract')
                 check(client.get('/assets/engine-v2.js').status_code==200,'V2 JS asset unavailable')
                 check(client.get('/assets/engine-v2.css').status_code==200,'V2 CSS asset unavailable')
                 send(client,'PATCH','/api/projects/personal',{'settings':{'plugins':[],'memory_mode':'off'}})

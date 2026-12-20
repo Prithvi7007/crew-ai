@@ -1,5 +1,6 @@
 """Operator queue/API integration tests (no external service or SDK needed)."""
 import json
+import importlib.util
 import os
 import sqlite3
 import tempfile
@@ -81,6 +82,45 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual(response.json(),{'approvals':[]})
 
 
+    @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('mcp','jsonschema','referencing')),
+                         'Optional Engine V2 connector SDK unavailable in this offline runner')
+    def test_explicit_batch_review_atomic_and_project_scoped(self):
+        from contextlib import asynccontextmanager
+        from engine_v2.catalog import normalize_catalog
+        from engine_v2.registry import ConnectorCatalog,index_catalogs
+        from engine_v2 import connectors,grant_store
+        catalog=normalize_catalog('direct-test',[
+            {'name':'read','inputSchema':{'type':'object'},'annotations':{'readOnlyHint':True}},
+            {'name':'write','inputSchema':{'type':'object'}},
+            {'name':'new','inputSchema':{'type':'object'}}])
+        snapshot=ConnectorCatalog('direct-test','connection',catalog,{t.name:'a'*64 for t in catalog.tools})
+        @asynccontextmanager
+        async def manager(ids):
+            self.assertEqual(ids,{'direct-test'})
+            from types import SimpleNamespace
+            yield SimpleNamespace(snapshots=[snapshot])
+        live,_=index_catalogs([snapshot])
+        def request(name):
+            tool,revision=live[('direct-test',name)]
+            return {'tool_name':name,'schema_digest':tool.schema_digest,'connector_revision':revision,
+                    'expected_risk':tool.risk,'expected_revision':None}
+        body={'project_id':'personal','server_id':'direct-test','tools':[request('read'),request('write')]}
+        path='/api/engine-v2/review-connector'
+        with patch.object(connectors,'open_catalogs',side_effect=manager):
+            self.assertEqual(self.client.post(path,json=body).status_code,401)
+            self.assertEqual(self.client.post(path,json=body,headers={'X-Test-Auth':'operator'}).status_code,403)
+            stale={**body,'tools':[request('read'),{**request('write'),'connector_revision':'stale'}]}
+            self.assertEqual(self.client.post(path,json=stale,headers=self.headers).status_code,409)
+            with closing(self.db()) as c:self.assertEqual(grant_store.list_grants(c,'personal'),[])
+            response=self.client.post(path,json=body,headers=self.headers)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(self.client.post(path,json=body,headers=self.headers).status_code,409)
+            with closing(self.db()) as c:
+                grants=grant_store.list_grants(c,'personal')
+                self.assertEqual([(g.review.tool_name,g.review.risk) for g in grants],[('read','read'),('write','approval_required')])
+                self.assertEqual(grant_store.list_grants(c,self.other),[])
+
+
 class ResultContextTests(unittest.TestCase):
     def test_large_mcp_receipt_remains_complete_and_prompt_compacts(self):
         import tool_context
@@ -122,3 +162,29 @@ class ResultContextTests(unittest.TestCase):
             self.assertNotIn(value,result['message']['content'])
         self.assertEqual(result['evidence']['tool_receipts'][0]['result'],receipt['result'])
         self.assertEqual(result['evidence']['mcp'][0]['result'],receipt['result'])
+
+
+class GroundedReplyTests(unittest.TestCase):
+    def test_no_connector_call_is_not_verified_live_data(self):
+        evidence={'sources':[],'external_attempts':[]}
+        self.assertEqual(runtime.ground_answer('General answer.',evidence),'General answer.')
+        self.assertEqual(evidence['verification']['status'],'not_used')
+        answer=runtime.ground_answer('I verified branch fake [G1].',evidence)
+        self.assertNotIn('fake',answer)
+        self.assertIn('No successful connector result',answer)
+
+    def test_failed_external_attempt_cannot_be_rendered_as_success(self):
+        evidence={'sources':[],'external_attempts':[{'tool':'github_read','status':'blocked'}]}
+        answer=runtime.ground_answer('The repository says imaginary data.',evidence)
+        self.assertNotIn('imaginary',answer)
+        self.assertEqual(evidence['verification']['status'],'no_result')
+
+    def test_successful_current_native_github_receipt_is_distinguished_from_prose(self):
+        evidence={'sources':[{'kind':'github','label':'G1','name':'github_read','text':'{"repository":"owner/repo","version":"real-version"}'}],
+                  'external_attempts':[{'tool':'github_read','status':'returned','label':'G1'}]}
+        self.assertEqual(runtime.ground_answer('Actual version: real-version [G1].',evidence),'Actual version: real-version [G1].')
+        self.assertEqual(evidence['verification']['status'],'returned')
+        for unsupported in ['Fake version [G2].','Fake version without citation.']:
+            answer=runtime.ground_answer(unsupported,evidence)
+            self.assertIn('real-version',answer)
+            self.assertNotIn('Fake version',answer)

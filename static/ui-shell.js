@@ -50,12 +50,13 @@
   sidebar.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (mobile.matches && button && !button.disabled && (button.closest('#history') ||
-        ['new', 'project-new', 'project-settings', 'plugins-open', 'runs-open', 'memory-open'].includes(button.id))) closeNavigation();
+        ['new', 'project-new', 'project-settings', 'chats-open', 'plugins-open', 'tasks-open', 'runs-open', 'memory-open'].includes(button.id))) closeNavigation();
   }, true);
   $('project-select').addEventListener('change', () => { if (mobile.matches) closeNavigation(); });
   mobile.addEventListener('change', reconcile);
+  $('chats-open').onclick = () => { closeNavigation(); $('prompt').focus(); };
   $('files-open').onclick = () => $('files-dialog').showModal();
-  for(const id of ['project-dialog','plugin-dialog','runs-dialog','compare-dialog','memory-dialog'])$(id).addEventListener('close',()=>{
+  for(const id of ['project-dialog','plugin-dialog','runs-dialog','compare-dialog','memory-dialog','tasks-dialog'])$(id).addEventListener('close',()=>{
     if(mobile.matches && !dialog.open && document.activeElement===document.body)toggle.focus();
   });
   function countBadge(id, count) { $(id).textContent = String(count); $(id).hidden = count === 0; }
@@ -66,7 +67,7 @@
   function connection(connected, description = '') {
     $('health-panel').classList.toggle('is-connected', connected);
     $('health-label').textContent = /No models/i.test(description) ? 'No models' : /Connecting/i.test(description) ? 'Connecting…' : connected ? 'Connected' : 'Offline';
-    $('health-toggle').setAttribute('aria-label','Connection details: '+$('health-label').textContent);
+    $('health-toggle').setAttribute('aria-label','Connection details: '+$('health-label').textContent+($('health-activity').hidden?'':' · '+$('health-activity').title));
   }
   globalThis.CrewShell = {
     closeNavigation, refreshTools, connection,

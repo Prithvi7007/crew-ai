@@ -7,6 +7,13 @@ import unittest
 
 
 class AcceptanceDriverTests(unittest.TestCase):
+    def test_retired_bridge_flag_fails_before_product_connection(self):
+        root=Path(__file__).resolve().parents[1]
+        result=subprocess.run([sys.executable,str(root/'scripts/engine_v2_acceptance.py'),'--bridge-read'],
+                              cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=10)
+        self.assertEqual(result.returncode,2,result.stdout)
+        self.assertIn('In-product Development Bridge acceptance is retired',result.stdout)
+
     def test_script_compiles(self):
         script=Path(__file__).resolve().parents[1]/'scripts/engine_v2_acceptance.py'
         compile(script.read_text(),str(script),'exec')

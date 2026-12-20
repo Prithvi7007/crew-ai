@@ -208,7 +208,7 @@ function turn(role, text = '') {
   element.className = `turn ${role}`;
   const label = document.createElement('div');
   label.className = 'role';
-  label.textContent = role === 'user' ? 'YOU' : 'ASSISTANT';
+  label.textContent = role === 'user' ? 'You' : 'CREW AI';
   const body = document.createElement('div');
   body.className = 'body';
   if (role === 'assistant') renderMarkdown(body, text);
@@ -222,7 +222,7 @@ async function refreshHistory() {
   clearTimeout(searchTimer);
   currentQuery = $('history-search').value.trim();
   const seq = ++searchSeq;
-  const q = currentQuery;
+  const q = currentQuery,pid=globalThis.CrewWorkspace?.project?.id;
   let items;
   try {
     items = await (await api(scoped('/api/conversations' + (q ? '?q=' + encodeURIComponent(q) : '')))).json();
@@ -244,7 +244,7 @@ async function refreshHistory() {
     button.textContent = item.title;
     button.title = item.title;
     button.className = item.id === cid ? 'active' : '';
-    button.onclick = () => openChat(item.id);
+    button.onclick = () => { if(pid===globalThis.CrewWorkspace?.project?.id && button.isConnected!==false)return openChat(item.id); };
     $('history').append(button);
   }
   updateToolbar();
@@ -271,7 +271,7 @@ async function openChat(id) {
     updateToolbar();
     await refreshHistory();
     status('');
-  } catch (error) { status(error.message); }
+  } catch (error) { if(seq===chatViewSeq)status(error.message); }
 }
 $('new').onclick = () => {
   if (busy) return;
@@ -312,6 +312,9 @@ function connectionControls() {
 }
 function renderActivity(inference) {
   const requests = [...(inference.active ? [inference.active] : []), ...inference.queued];
+  $('health-activity').hidden=!requests.length;
+  $('health-activity').textContent=String(requests.length);
+  $('health-activity').title=requests.length+' inference request(s)';
   $('activity-count').textContent = inference.active
     ? `${inference.active.kind === 'development' ? 'Coding task' : 'Chat'} ${inference.active.state} · ${inference.queued.length} waiting`
     : `${inference.state === 'busy' ? 'Model busy' : 'Idle'} · ${inference.queued.length} waiting`;
@@ -384,7 +387,7 @@ async function pollHealth() {
     $('connection').textContent = 'Gateway unavailable';
     $('health-summary').textContent = 'Gateway unavailable · connection status unknown';
     $('health-detail').textContent = 'Cannot reach CREW AI. Your draft and displayed history are kept. Automatic checks will retry.';
-    $('activity-count').textContent = 'Activity unknown';
+    $('activity-count').textContent = 'Activity unknown';$('health-activity').hidden=true;
     connectionControls();
   } finally {
     healthPending = false;
@@ -447,18 +450,35 @@ function setBusy(value) {
   for (const name of ['new', 'model', 'context', 'think', 'retry']) $(name).disabled = value;
   updateToolbar();
 }
+let submitting = false;
 $('form').onsubmit = async event => {
   event.preventDefault();
-  if (busy || !connected) return;
+  if (busy || submitting || !connected) return;
   const content = $('prompt').value.trim();
   if (!content || !$('model').value) return;
   let tools = {};
   try { tools = globalThis.CrewResearch?.snapshot() || {}; } catch (error) { status(error.message); return; }
   const chat={conversation_id:cid,model:$('model').value,content,...tools};
-  const engine=globalThis.CrewEngineV2?.engine();
-  if(engine==='v2')chat.execution_engine='v2';
-  if (globalThis.CrewWorkspace?.background()) await globalThis.CrewWorkspace.submit(chat);
-  else await globalThis.CrewWorkspace.submitChat(chat);
+  const workspace=globalThis.CrewWorkspace, pid=workspace?.project?.id, conversation=cid;
+  const frozenSettings=workspace?.settings?.(), background=workspace?.background();
+  submitting=true;
+  try {
+    if(!globalThis.CrewEngineV2?.prepare)throw Error('Engine status unavailable. Reload to retry. Your draft is kept.');
+    const engine=await globalThis.CrewEngineV2.prepare();
+    if(pid!==globalThis.CrewWorkspace?.project?.id || conversation!==cid || busy || !connected)return;
+    chat.execution_engine=engine;
+    if (background) await workspace.submit(chat,frozenSettings);
+    else await workspace.submitChat(chat,frozenSettings);
+  } catch(error){status(error.message);$('retry-engine').hidden=false;} finally { submitting=false; }
+};
+$('retry-engine').onclick=async()=>{
+  const button=$('retry-engine');button.disabled=true;
+  try{
+    if(!globalThis.CrewEngineV2?.retryStatus)throw Error('Engine check unavailable. Reload to retry.');
+    const state=await globalThis.CrewEngineV2.retryStatus();
+    status(state==='ready'?'Engine V2 connected. Send your draft when ready.':state==='disabled'?'Compatibility mode available. Send your draft when ready.':'Engine V2 unavailable. Your draft is kept.');
+  }catch(error){status(error.message);}
+  finally{button.disabled=false;}
 };
 $('stop').onclick = () => globalThis.CrewWorkspace?.cancelChat();
 $('prompt').addEventListener('keydown', event => {
@@ -590,7 +610,7 @@ document.querySelectorAll('dialog').forEach(dialog => {
 globalThis.CrewChatUI = {
   history: refreshHistory, status, turn, renderMarkdown, api, setBusy, openChat,
   cid:()=>cid,
-  reset() { durableView=null;++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('messages').innerHTML=welcome;followTail=true;updateToolbar(); },
+  reset() { durableView=null;++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('history').replaceChildren();$('messages').innerHTML=welcome;followTail=true;updateToolbar(); },
   async showDurableChat(run) {
     const finished=run.state==='completed';
     const priorId=run.request.conversation_id;
@@ -634,7 +654,7 @@ globalThis.CrewChatUI = {
       label.append(Object.assign(document.createElement('p'),{textContent:`${m.tps ?? '—'} tokens/s · first token ${m.ttft_s ?? '—'}s · total ${m.wall_s ?? '—'}s · load ${m.load_s ?? '—'}s`}));
       if(!output.element.querySelector('.response-details')){label.classList.add('response-details');output.element.append(label);}
       status('Saved to history');
-    } else if(run.state==='awaiting_approval')status('Waiting for your approval · review the operation in this chat');
+    } else if(run.state==='awaiting_approval')status('Waiting for your approval');
     else if(run.state==='queued')status('Waiting for inference slot…');
     else if(run.state==='running'){
       const phase=run.progress==='Generating response'?'Generating…':(run.progress || 'Waiting for inference slot…');
@@ -645,7 +665,7 @@ globalThis.CrewChatUI = {
       } else status(phase);
     }
     else {
-      status(`${run.state} · ${run.error || 'Partial response retained in Runs.'}`);
+      status(`${run.state} · ${run.error || 'Partial response retained in task activity.'}`);
       if(run.state==='interrupted' && run.resumable){
         const resume=document.createElement('button');resume.type='button';resume.textContent='Resume saved steps';
         resume.onclick=()=>globalThis.CrewWorkspace?.resumeChat(run.id,resume);

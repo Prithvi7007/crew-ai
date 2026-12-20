@@ -126,6 +126,23 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(c.ConnectorUnavailable):
                     await manager.invoke(SID, name, {})
 
+    async def test_development_bridge_tools_not_exposed_even_if_advertised(self):
+        self.sessions[SID].tools.extend([tool("crew_repo_status"),tool("rea_lab_status"),tool("wedding_db_report")])
+        async with c.open_catalogs() as manager:
+            self.assertEqual([t.name for t in manager.snapshots[0].catalog.tools],["lookup"])
+            for name in ("crew_repo_status","rea_lab_status","wedding_db_report"):
+                with self.assertRaises(c.ConnectorUnavailable):
+                    await manager.invoke(SID,name,{})
+        self.assertEqual(self.sessions[SID].calls,[])
+
+    async def test_connector_credentials_are_not_arguments(self):
+        self.bindings[OTHER]=binding(OTHER,token="other-secret")
+        async with c.open_catalogs() as manager:
+            for value in (TOKEN,"other-secret"):
+                with self.assertRaises(c.ConnectorUnavailable):
+                    manager.validate_arguments(SID,"lookup",{"id":value})
+                self.assertEqual(self.sessions[SID].calls,[])
+
     async def test_failed_dispatch_is_not_retried(self):
         self.sessions[SID].fail = True
         async with c.open_catalogs() as manager:
@@ -204,18 +221,12 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                     await client.post("https://8.8.8.8/mcp")
             self.assertTrue(raw.closed)
 
-    async def test_loopback_bridge_no_ambient_auth(self):
-        sent = []
-        def responder(request):
-            sent.append(request)
-            return httpx.Response(200, stream=RawStream([b"ok"]))
-        transport = c._PinnedTransport(c.LOCAL, None, "", bridge=True,
-                                       inner=httpx.MockTransport(responder))
-        async with httpx.AsyncClient(transport=transport) as client:
-            await client.post(c.LOCAL, headers={"Authorization": "bad"})
-        self.assertEqual(sent[0].headers["Host"], "127.0.0.1:8777")
-        self.assertNotIn("authorization", sent[0].headers)
-        self.assertNotIn("sni_hostname", sent[0].extensions)
+    async def test_loopback_bridge_is_not_a_product_transport(self):
+        with self.assertRaises(c.ConnectorUnavailable):
+            c._PinnedTransport(c.LOCAL,None,"",inner=httpx.MockTransport(lambda _:self.fail("network called")))
+        with self.assertRaises(c.ConnectorUnavailable):
+            async with c._open_session(c._Binding(SID,c.LOCAL,"a"*64,"")):
+                self.fail("bridge connection opened")
 
 
 class OfficialSdkTests(unittest.IsolatedAsyncioTestCase):

@@ -24,7 +24,7 @@ class Element {
 async function client(search=''){
   const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   // Preserve the real dialog ancestry so mutation() reaches plugin controls.
-  element('plugin-dialog').append(element('plugin-list'),element('mcp-manager'));element('mcp-manager').append(element('mcp-direct-list'),element('mcp-connection-list'));element('mcp-manager').hidden=true;element('plugin-dialog').append(element('mcp-write-panel'));element('mcp-write-panel').append(element('mcp-write-list'));element('mcp-write-panel').hidden=true;
+  element('plugin-dialog').append(element('plugin-list'),element('mcp-direct-list'),element('mcp-direct-form'),element('package-connector'));element('mcp-direct-form').append(element('mcp-endpoint'),element('mcp-token'));
   const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
   const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
   const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();
@@ -33,6 +33,7 @@ async function client(search=''){
     lab.requests.push({path,options});const held=lab.intercept?.(path,options);if(held)return held;
     const u=new URL(path,'https://fixture.invalid');
     if(u.pathname==='/api/projects')return response(projects);
+    if(u.pathname==='/api/mcp/direct')return response([]);
     if(u.pathname==='/api/plugins')return response([{key:'github',id:'github',name:'GitHub',version:'builtin',runtime:'builtin',description:'GitHub read access',access:'Read only'}]);
     if(u.pathname==='/api/github/status')return response({configured:true,connected:true,account:'fixture-owner',repository_count:1,install_url:'https://github.com/apps/fixture/installations/new'});
     if(u.pathname==='/api/runs')return response(options.method==='POST'?{...lab.saved,id:'saved'}:lab.runs);
@@ -87,6 +88,49 @@ test('delayed comparison cannot open results in a different project',async()=>{
   assert.notEqual(lab.element('compare-dialog').open,true);assert.equal(lab.workspace.project.id,'p2');
 });
 
+test('project switch clears memory list and drafts; stale old-project Save cannot dispatch',async()=>{
+  const lab=await client();await lab.switch('p1');
+  let reject;
+  const delayed=new Promise((_resolve,fail)=>{reject=fail;});
+  lab.intercept=path=>{
+    if(path.startsWith('/api/memory?')&&path.includes('project_id=p1'))
+      return response({items:[{key:'PRIVATE A',id:'old',origin:'manual',text:'Old note',kind:'fact',version:1}],next:null});
+    if(path.startsWith('/api/memory?')&&path.includes('project_id=p2'))return delayed;
+  };
+  lab.element('memory-open').onclick();await tick();
+  const old=lab.element('memory-list').children[0];
+  assert.equal(old.children[0].textContent,'PRIVATE A');
+  const save=old.children.find(el=>el.textContent==='Save correction');
+  lab.element('memory-key').value='Unsaved A';lab.element('memory-text').value='A draft';
+  lab.element('memory-dialog').close();await lab.switch('p2');
+  lab.element('memory-open').onclick();
+  assert.equal(lab.element('memory-list').children.length,0);
+  assert.equal(lab.element('memory-key').value,'');assert.equal(lab.element('memory-text').value,'');
+  await save.onclick();
+  assert.equal(lab.requests.filter(r=>r.path.includes('/api/memory/old')&&r.options.method==='PATCH').length,0);
+  reject(Error('B unavailable'));await tick();
+  assert.equal(lab.element('memory-list').children.length,0);
+  assert.match(lab.element('memory-error').textContent,/B unavailable/);
+});
+
+test('old built-in tool checkbox is not actionable after a project switch',async()=>{
+  const lab=await client();await lab.switch('p1');
+  let finish;const delayed=new Promise(resolve=>{finish=resolve;});
+  const plugin={key:'web',name:'Web',version:'builtin',runtime:'builtin',description:'Search',access:'Read'};
+  lab.intercept=path=>{
+    if(path==='/api/plugins?project_id=p1')return response([plugin]);
+    if(path==='/api/plugins?project_id=p2')return delayed;
+  };
+  await lab.element('plugins-open').onclick();
+  const checkbox=lab.element('plugin-list').children[0].children[0].children[0];
+  lab.element('plugin-dialog').close();await lab.switch('p2');
+  const opening=lab.element('plugins-open').onclick();
+  assert.equal(lab.element('plugin-list').children.some(el=>el.className==='plugin-card'),false);
+  await checkbox.onchange();
+  assert.equal(lab.requests.filter(r=>r.path.startsWith('/api/projects/')&&r.options.method==='PATCH').length,0);
+  finish(response([]));await opening;
+});
+
 test('durable normal chat retries a lost acknowledgement with the exact same key and preserves a newer draft',async()=>{
   const lab=await client();lab.saved={...saved,chat_view:true,conversation_id:'conversation'};
   let first=true;const bodies=[];
@@ -116,7 +160,7 @@ test('GitHub OAuth return selects the authorized workspace and clears callback p
   assert.equal(lab.element('plugin-dialog').open,true);
   assert.match(lab.element('plugin-error').textContent,/GitHub connected/);
   assert.ok(lab.requests.some(r=>r.path==='/api/github/status?project_id=p2'));
-  const section=lab.element('plugin-list').children[0];
+  const section=lab.element('mcp-direct-list').children.find(el=>el.className==='connector-card');
   assert.ok(section.children.some(x=>x.textContent.includes('fixture-owner')));
 });
 
@@ -143,7 +187,7 @@ test('legacy write-permission returns request reconnection without permission do
 test('GitHub connection action validates navigation and allows retry on failure',async()=>{
   const lab=await client();
   await lab.element('plugins-open').onclick();
-  const section=lab.element('plugin-list').children[0];
+  const section=lab.element('mcp-direct-list').children.find(el=>el.className==='connector-card');
   const connect=section.children.find(x=>x.tag==='button'&&/connect github/i.test(x.textContent));
   let finish;const held=new Promise(resolve=>{finish=resolve;});
   lab.intercept=(path)=>path==='/api/github/connect'?held:undefined;
@@ -202,118 +246,214 @@ test('persistent server errors pause polling and explicit retry reuses original 
 });
 
 
-test('managed MCP UI clears credentials and requires separate project grant',async()=>{
-  const lab=await client();let connected=false;const token='fixture-secret-for-mcp';
-  const tool={key:'mcp:warehouse:stock:epoch',id:'stock',name:'warehouse: stock',version:'epoch',runtime:'mcp_read',description:'Reviewed stock',access:'Read only'};
-  let posted,disconnected=false;
+test('direct connection clears credentials and does not grant tool access',async()=>{
+  const lab=await client(),token='fixture-direct-secret';
+  let connected=false,posted,disconnected=false;
+  const connector={id:'direct-1234567890abcdef',endpoint:'https://fixture.invalid/mcp',name:'Fixture',tools:[]};
   lab.intercept=(path,opts)=>{
-    if(path==='/api/mcp/connections')return response([{id:'warehouse',connected,needs_reconnect:false,approved_tools:1}]);
-    if(path==='/api/mcp/connections/warehouse/connect'){
-      assert.equal(opts.method,'POST');posted=JSON.parse(opts.body);connected=true;return response({tools:[tool]});
-    }
-    if(path==='/api/mcp/connections/warehouse'&&opts.method==='DELETE'){connected=false;disconnected=true;return response({connected:false});}
-    if(path==='/api/plugins')return response(connected?[tool]:[]);
+    if(path==='/api/mcp/direct'&&opts.method==='POST'){posted=JSON.parse(opts.body);connected=true;return response(connector);}
+    if(path==='/api/mcp/direct')return response(connected?[connector]:[]);
+    if(path==='/api/mcp/direct/'+connector.id&&opts.method==='DELETE'){disconnected=true;connected=false;return response({});}
   };
   await lab.element('plugins-open').onclick();
-  await lab.element('mcp-manage').onclick();
-  const form=lab.element('mcp-connection-list').children[0].children.find(x=>x.tag==='form');
-  assert.equal(form.children[0].type,'password');form.children[0].value=token;
-  await form.onsubmit({preventDefault(){}});
-  assert.deepEqual(posted,{token});assert.equal(form.children[0].value,'');
-  assert.equal(lab.element('plugin-list').children[0].children[0].children[0].checked,false);
-  assert.equal(lab.requests.filter(x=>x.path.startsWith('/api/projects/')&&x.options.method==='PATCH').length,0);
-  const section=lab.element('mcp-connection-list').children[0];
-  await section.children.find(x=>x.textContent==='Disconnect').onclick();
-  assert.equal(disconnected,true);
-  assert.match(lab.element('plugin-error').textContent,/Disconnected/);
-  lab.element('plugin-dialog').listeners.close();
-  assert.equal(lab.element('mcp-manager').hidden,true);
-  assert.equal(lab.element('mcp-connection-list').children.length,0);
+  lab.element('mcp-endpoint').value=connector.endpoint;lab.element('mcp-token').value=token;
+  await lab.element('mcp-direct-form').onsubmit({preventDefault(){}});
+  assert.deepEqual(posted,{endpoint:connector.endpoint,token});
+  assert.equal(lab.element('mcp-token').value,'');
+  assert.equal(lab.requests.filter(x=>x.path.includes('/review')||x.path.includes('/api/mcp/write')).length,0);
+  const section=lab.element('mcp-direct-list').children.find(el=>el.dataset.serverId===connector.id);
+  const actions=section.children.find(x=>x.className==='tool-actions');
+  actions.children.find(x=>x.textContent==='Disconnect').onclick();await tick();
+  assert.equal(disconnected,true);assert.match(lab.element('plugin-error').textContent,/Disconnected/);
+  assert.equal(lab.requests.filter(x=>x.options.method==='PATCH').length,0);
 });
 
-test('managed MCP mutation acknowledgement survives a failed refresh',async()=>{
+test('confirmed connector mutations survive failed list refresh',async()=>{
   const lab=await client();let connected=false,failRefresh=false,mutations=0;
+  const connector={id:'direct-1234567890abcdef',endpoint:'https://fixture.invalid/mcp',name:'Fixture',tools:[]};
   lab.intercept=(path,opts)=>{
-    if(path==='/api/mcp/connections')return failRefresh?Promise.reject(Error('offline')):response([{id:'warehouse',connected,needs_reconnect:false,approved_tools:1}]);
-    if(path==='/api/mcp/connections/warehouse/connect'){connected=true;mutations++;failRefresh=true;return response({connected:true});}
-    if(path==='/api/mcp/connections/warehouse'&&opts.method==='DELETE'){connected=false;mutations++;failRefresh=true;return response({connected:false});}
+    if(path==='/api/mcp/direct'&&opts.method==='POST'){connected=true;mutations++;failRefresh=true;return response(connector);}
+    if(path==='/api/mcp/direct')return failRefresh?Promise.reject(Error('offline')):response(connected?[connector]:[]);
+    if(path==='/api/mcp/direct/'+connector.id&&opts.method==='DELETE'){connected=false;mutations++;failRefresh=true;return response({});}
   };
-  await lab.element('plugins-open').onclick();await lab.element('mcp-manage').onclick();
-  const form=lab.element('mcp-connection-list').children[0].children.find(x=>x.tag==='form');
-  form.children[0].value='fixture-secret';
-  await form.onsubmit({preventDefault(){}});
-  assert.match(lab.element('plugin-error').textContent,/^Connected\. Refresh failed/);
-  failRefresh=false;lab.element('plugin-dialog').listeners.close();await lab.element('plugins-open').onclick();await lab.element('mcp-manage').onclick();
-  const section=lab.element('mcp-connection-list').children[0];
-  await section.children.find(x=>x.textContent==='Disconnect').onclick();
+  await lab.element('plugins-open').onclick();
+  lab.element('mcp-endpoint').value=connector.endpoint;lab.element('mcp-token').value='fixture-secret';
+  await lab.element('mcp-direct-form').onsubmit({preventDefault(){}});
+  assert.match(lab.element('plugin-error').textContent,/^Connected\..*Refresh failed/);
+  failRefresh=false;await lab.element('plugins-open').onclick();
+  const section=lab.element('mcp-direct-list').children.find(el=>el.dataset.serverId===connector.id);
+  section.children.find(x=>x.className==='tool-actions').children.find(x=>x.textContent==='Disconnect').onclick();await tick();
   assert.match(lab.element('plugin-error').textContent,/^Disconnected\. Refresh failed/);
   assert.equal(mutations,2);
 });
 
-
-test('direct MCP discovery and review remain separate from write execution',async()=>{
-  const lab=await client(),token='fixture-direct-secret',fingerprint='f'.repeat(64);
-  const connector={id:'direct-1234567890abcdef',endpoint:'http://127.0.0.1:8777/mcp',tools:[{
-    name:'crew_write_file',description:'Write development file',read_allowed:false,fingerprint,
-    parameters:{type:'object',properties:{repository:{type:'string'},path:{type:'string'}},required:['repository','path'],additionalProperties:false},review:null
-  }]};
-  let connected=false,posted,reviewed,enabled;
+test('pasted package credential is submitted once, erased, and not granted automatically',async()=>{
+  const lab=await client(),secret='fixture-google-maps-secret';let submitted;
   lab.intercept=(path,opts)=>{
-    if(path==='/api/mcp/connections')return response([]);
-    if(path==='/api/mcp/direct'&&opts.method==='POST'){
-      posted=JSON.parse(opts.body);connected=true;return response(connector);
-    }
-    if(path==='/api/mcp/direct')return response(connected?[connector]:[]);
-    if(path==='/api/mcp/direct/'+connector.id+'/review'){
-      reviewed=JSON.parse(opts.body);connector.tools[0].review={mode:reviewed.mode,project:reviewed.project_id,fixed:{}};return response(connector);
-    }
-    if(path==='/api/mcp/direct/'+connector.id+'/enable-bridge'){
-      enabled=JSON.parse(opts.body);return response(connector);
+    if(path==='/api/mcp/direct/package'){
+      submitted=JSON.parse(opts.body);return response({id:'direct-1234567890abcdef'});
     }
   };
-  await lab.element('plugins-open').onclick();await lab.element('mcp-manage').onclick();
-  const form=lab.element('mcp-direct-list').children[0];
-  form.children.find(x=>x.textContent==='Use Development Bridge').onclick();
-  form.children[1].value=token;
-  await form.onsubmit({preventDefault(){}});
-  assert.deepEqual(posted,{endpoint:connector.endpoint,token});
-  assert.equal(form.children[1].value,'');
-  assert.equal(reviewed,undefined);
-  const section=lab.element('mcp-direct-list').children[1];
-  const card=section.children.find(x=>x.className==='plugin-card');
-  assert.equal(card.children.some(x=>x.tag==='select'),false);
-  card.children.find(x=>x.textContent==='Enable with approval').onclick();
-  await tick();
-  assert.deepEqual(reviewed,{name:'crew_write_file',mode:'approval',project_id:'personal',fingerprint,repository:null});
-  assert.equal(enabled,undefined);
-  const refreshed=lab.element('mcp-direct-list').children[1];
-  refreshed.children.find(x=>x.textContent==='Enable all Bridge tools').onclick();
-  await tick();
-  assert.deepEqual(enabled,{project_id:'personal'});
-  assert.equal(lab.requests.filter(x=>x.path.includes('/api/mcp/write/proposals')&&x.options.method==='POST').length,0);
-  assert.equal(lab.requests.filter(x=>x.path.startsWith('/api/projects/')&&x.options.method==='PATCH').length,0);
+  await lab.element('plugins-open').onclick();
+  const details=lab.element('package-connector').children[0],form=details.children.find(x=>x.tag==='form');
+  const field=form.children[0].children[0];
+  const config={mcpServers:{maps:{command:'npx',args:['-y','@cablate/mcp-google-map','--stdio'],env:{GOOGLE_MAPS_API_KEY:secret}}}};
+  field.value=JSON.stringify(config);await form.onsubmit({preventDefault(){}});
+  assert.deepEqual(submitted,{config});
+  assert.equal(field.value,'');
+  assert.equal(lab.requests.filter(x=>x.path==='/api/mcp/direct/package').length,1);
+  assert.equal(lab.requests.filter(x=>x.path.includes('/review')||x.path.includes('/api/mcp/write')).length,0);
 });
 
-test('write proposals show exact arguments and require a separate explicit approval',async()=>{
-  const lab=await client(),digest='a'.repeat(64);
-  let proposal={id:'1'.repeat(48),state:'pending',description:'Scoped edit',tool_name:'crew_write_file_scoped',arguments:{path:'notes.md',content:'<script>untrusted</script>'},digest,expires:2000};
-  const approved=[];
-  lab.intercept=(path,opts)=>{
-    if(path==='/api/mcp/write/grants?project_id=personal')return Promise.resolve(response([{key:'scoped'}]));
-    if(path==='/api/mcp/write/proposals?project_id=personal')return Promise.resolve(response([proposal]));
-    if(path==='/api/mcp/write/proposals/'+proposal.id+'/approve?project_id=personal'){
-      approved.push(JSON.parse(opts.body));proposal={...proposal,state:'acknowledged',result_digest:'b'.repeat(64),result_text:'{"job_id":"fixture-job","message":"<script>untrusted</script>"}'};return Promise.resolve(response(proposal));
-    }
+
+// Engine V2 connector review and exact approval UI fixtures.
+{
+const source=readFileSync(new URL('../static/engine-v2.js',import.meta.url),'utf8');
+const tick=()=>setImmediate();
+const digest='a'.repeat(64);
+class Element {
+  constructor(tag='div',text='') {
+    Object.assign(this,{tag,children:[],dataset:{},listeners:{},textContent:text,hidden:false,disabled:false,checked:false,open:false,isConnected:true,className:''});
+    this.classList={toggle:()=>{}};
+  }
+  append(...items){this.children.push(...items);}
+  replaceChildren(...items){this.children=[];this.append(...items);}
+  setAttribute(k,v){this[k]=v;}
+  addEventListener(k,v){this.listeners[k]=v;}
+  insertAdjacentElement(_where,element){this.append(element);}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.listeners.close?.();}
+  focus(){}
+  getClientRects(){return [1];}
+  querySelectorAll(selector){
+    let items=this.children.flatMap(x=>[x,...x.querySelectorAll('*')]);
+    if(selector==='*')return items;
+    if(selector==='[data-server-id]')return items.filter(x=>x.dataset.serverId);
+    if(selector==='button[data-engine-action]')return items.filter(x=>x.tag==='button'&&x.dataset.engineAction);
+    if(selector==='.connector-review')return items.filter(x=>x.className==='connector-review');
+    return [];
+  }
+  querySelector(selector){return this.querySelectorAll(selector)[0];}
+}
+async function fixture(engineStatus={enabled:true,available:true}){
+  const root=new Element(), nodes={}, get=id=>nodes[id] ||= new Element();
+  for(const id of ['status','engine-status','sidebar-toggle','plugin-dialog','plugin-error','connector-reviews','connector-diagnostics','navigation-dialog'])root.append(get(id));
+  const remote=new Element('section');remote.dataset.serverId='example';
+  const reviews=new Element();reviews.className='connector-review';remote.append(reviews);root.append(remote);
+  const row={server_id:'example',tool_name:'write',schema_digest:digest,connector_revision:'r1',risk:'approval_required',grant_revision:null,
+    description:'Change an external value',input_schema:{type:'object'},status:'unreviewed'};
+  const approval={project_id:'personal',server_id:'example',tool_name:'write',run_id:'run',operation_id:'operation',state:'pending',run_state:'awaiting_approval',
+    digest,arguments_digest:digest,schema_digest:digest,connector_revision:'r1',grant_revision:'g1',arguments_json:'{"value":"<script>untrusted</script>"}'};
+  const lab={confirm:false,requests:[],row,approval,remote,reviews,root,mutating:false,engineStatus};
+  const response=body=>({json:async()=>body});
+  let context;
+  const api=async(path,opts={})=>{
+    lab.requests.push({path,opts});
+    if(path.endsWith('/status')){if(lab.engineStatus instanceof Error)throw lab.engineStatus;return response(lab.engineStatus);}
+    if(path.includes('catalog?'))return response({tools:[row],diagnostics:[],migration:[{legacy_key:'hidden'}]});
+    if(path.includes('approvals?'))return response({approvals:[approval]});
+    if(path.endsWith('/review-connector')){row.status='reviewed';row.grant_revision='g1';return response({});}
+    if(path.endsWith('/decision')){approval.state='completed';return response({});}
+    throw Error(path);
   };
-  await lab.element('mcp-writes').onclick();
-  const card=lab.element('mcp-write-list').children[0];
-  const detail=card.children.find(e=>e.tag==='details'),button=card.children.find(e=>e.tag==='button');
-  assert.equal(button.disabled,true);
-  assert.match(detail.children.find(e=>e.tag==='pre').textContent,/<script>untrusted<\/script>/);
-  assert.equal(approved.length,0);
-  detail.open=true;detail.listeners.toggle();assert.equal(button.disabled,false);
-  await button.click();assert.deepEqual(approved,[{digest}]);
-  assert.equal(lab.element('mcp-write-list').children[0].children.some(e=>e.tag==='button'),false);
-  const returned=lab.element('mcp-write-list').children[0].children.find(e=>e.tag==='details'&&e.children[0].textContent==='Provider response (untrusted output)');
-  assert.match(returned.children.find(e=>e.tag==='pre').textContent,/fixture-job/);
+  const document={getElementById:id=>nodes[id]||root.querySelectorAll('*').find(x=>x.id===id),querySelector:()=>root,createElement:tag=>new Element(tag),
+    querySelectorAll:selector=>root.querySelectorAll(selector),body:root,hidden:false,addEventListener(){}};
+  const workspace={project:{id:'personal',name:'Personal'},ready:true,get mutating(){return lab.mutating;},setToolMutation(v){lab.mutating=v;}};
+  context=vm.createContext({document,CrewChatUI:{api},CrewWorkspace:workspace,window:{addEventListener(){},confirm:()=>lab.confirm},
+    confirm:()=>lab.confirm,MutationObserver:class{observe(){}},Date,AbortSignal,setInterval(){}});
+  vm.runInContext(source,context);await tick();await context.CrewEngineV2.refresh();
+  lab.get=id=>document.getElementById(id);lab.engine=context.CrewEngineV2;
+  lab.find=(base,text)=>base.querySelectorAll('*').find(el=>el.textContent===text);
+  return lab;
+}
+test('one engine defaults to V2, connector grant requires explicit reviewed payload',async()=>{
+  const lab=await fixture();
+  assert.equal(lab.engine.engine(),'v2');assert.equal(lab.get('engine-status').textContent,'Engine V2');
+  assert.equal(lab.get('engine-v2-opt-in'),undefined);
+  lab.get('plugin-dialog').open=true;await lab.engine.refreshCatalog();
+  const select=lab.reviews.querySelectorAll('*').find(el=>el.tag==='input'&&el.type==='checkbox');
+  assert.equal(select.checked,false);
+  select.checked=true;select.onchange();
+  const review=lab.find(lab.reviews,'Review 1 selected tool');
+  await review.onclick();assert.equal(lab.requests.filter(x=>x.path.endsWith('/review-connector')).length,0);
+  lab.confirm=true;await review.onclick();
+  const posts=lab.requests.filter(x=>x.path.endsWith('/review-connector'));
+  assert.equal(posts.length,1);
+  assert.deepEqual(JSON.parse(posts[0].opts.body),{project_id:'personal',server_id:'example',tools:[{
+    tool_name:'write',schema_digest:digest,connector_revision:'r1',expected_risk:'approval_required',expected_revision:null
+  }]});
+  assert.equal(lab.row.status,'reviewed');
+  assert.equal(lab.requests.filter(x=>x.path.endsWith('/decision')).length,0);
+});
+test('exact approval is readable as text and separate from grants; cancellation sends no decision',async()=>{
+  const lab=await fixture();
+  const notice=lab.get('engine-v2-notice');assert.equal(notice.hidden,false);
+  await notice.onclick();
+  const dialog=lab.get('engine-v2-dialog');
+  assert.equal(dialog.open,true);
+  const exact=dialog.querySelectorAll('*').find(el=>el.tag==='pre'&&el['aria-label']==='Exact operation arguments');
+  assert.equal(exact.textContent,lab.approval.arguments_json);
+  const approve=lab.find(dialog,'Approve exact operation');
+  assert.equal(approve.disabled,false);await approve.onclick();
+  assert.equal(lab.requests.filter(x=>x.path.endsWith('/decision')).length,0);
+  lab.confirm=true;await approve.onclick();
+  const posts=lab.requests.filter(x=>x.path.endsWith('/decision'));
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].path,'/api/engine-v2/approvals/run/operation/decision');
+  assert.deepEqual(JSON.parse(posts[0].opts.body),{project_id:'personal',digest,approved:true});
+  assert.equal(lab.approval.state,'completed');
+});
+
+test('engine status fails closed until V2 is available; explicit operator disable is compatibility mode',async()=>{
+  for(const status of [new Error('offline'),{enabled:true,available:false},{enabled:true}]){
+    const lab=await fixture(status);
+    assert.equal(lab.get('engine-status').textContent,'Engine unavailable');
+    assert.equal(lab.engine.engine(),null);
+    await assert.rejects(lab.engine.prepare(),/Engine V2 is not ready/);
+    lab.engineStatus={enabled:true,available:true};
+    assert.equal(await lab.engine.retryStatus(),'ready');
+    assert.equal(await lab.engine.prepare(),'v2');
+  }
+  const disabled=await fixture({enabled:false,available:false});
+  assert.equal(disabled.get('engine-status').textContent,'Compatibility mode');
+  assert.equal(await disabled.engine.prepare(),'graph');
+});
+
+}
+
+
+test('project-change research reset removes previous files and capabilities, preserves same-project file listing',async()=>{
+  const source=readFileSync(new URL('../static/research.js',import.meta.url),'utf8');
+  const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  const requests=[];
+  let project={id:'p1',settings:{plugins:['files','web']}},holdB,failB;
+  const delayed=new Promise((_resolve,fail)=>{failB=fail;});holdB=delayed;
+  const fetch=async(path,options={})=>{
+    requests.push({path,options});
+    if(path.includes('project_id=p1')){
+      if(path.startsWith('/api/capabilities'))return {ok:true,json:async()=>({upload_bytes:1048576,search:true})};
+      if(path.startsWith('/api/files'))return {ok:true,json:async()=>[{id:'file-A',name:'Private A.csv',size:14}]};
+    }
+    if(path.includes('project_id=p2'))return holdB;
+    throw Error('Unexpected '+path);
+  };
+  const workspace={get project(){return project;},url:path=>path+(path.includes('?')?'&':'?')+'project_id='+project.id,setUploading(){}};
+  const context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag)},CrewWorkspace:workspace,fetch,confirm:()=>true,URL});
+  vm.runInContext(source,context);await tick();
+  const item=element('file-list').children[0];
+  assert.match(item.children[0].children[1].textContent,/Private A/);
+  const oldRemove=item.children.find(el=>el.textContent==='Delete');
+  context.CrewResearch.reset();
+  assert.match(element('file-list').children[0].children[0].children[1].textContent,/Private A/);
+  project={id:'p2',settings:{plugins:['files','web']}};
+  context.CrewResearch.reset({projectChanged:true});
+  assert.equal(element('file-list').children[0].textContent,'Upload files to use them in a message.');
+  assert.equal(element('file-picker').disabled,true);
+  assert.equal(element('web-search').disabled,true);
+  const refresh=context.CrewResearch.refresh();
+  await oldRemove.onclick();
+  assert.equal(requests.filter(r=>r.options.method==='DELETE').length,0);
+  failB(Error('B unavailable'));await refresh;
+  assert.equal(element('file-picker').disabled,true);
+  assert.equal(element('web-search').disabled,true);
 });

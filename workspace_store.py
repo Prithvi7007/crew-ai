@@ -11,6 +11,16 @@ DEFAULTS = {'model': '', 'context': 4096, 'output_tokens': 1024, 'think': False,
             'context_mode': 'strict', 'memory_mode': 'auto', 'file_ids': [], 'plugins': ['files', 'web', 'python']}
 
 
+def initial_settings():
+    # Old databases and API request fingerprints retain their recorded defaults.
+    # New Engine V2 workspaces prefer bounded, summary-aware continuity.
+    settings = deepcopy(DEFAULTS)
+    settings['memory_mode'] = os.getenv('CREW_MEMORY_DEFAULT_MODE', 'auto')
+    if os.getenv('CREW_ENGINE', 'v1') == 'v2':
+        settings['context_mode'] = 'summary'
+    return settings
+
+
 def key(identifier):
     return identifier or 'personal'
 
@@ -37,7 +47,7 @@ def schema(c):
     if not c.execute("SELECT 1 FROM projects WHERE id='personal'").fetchone():
         now = time.time()
         c.execute('INSERT OR IGNORE INTO projects VALUES (?,?,?,?,?,?)',
-                  ('personal','Personal','',json.dumps({**DEFAULTS,'memory_mode':os.getenv('CREW_MEMORY_DEFAULT_MODE','auto')}),now,now))
+                  ('personal','Personal','',json.dumps(initial_settings()),now,now))
         c.commit()
 
 
@@ -82,7 +92,7 @@ def file_busy(c, identifier):
 def create(c, name):
     identifier,now = str(uuid4()),time.time()
     c.execute('INSERT INTO projects VALUES (?,?,?,?,?,?)',
-              (identifier,name,'',json.dumps({**DEFAULTS,'memory_mode':os.getenv('CREW_MEMORY_DEFAULT_MODE','auto')}),now,now))
+              (identifier,name,'',json.dumps(initial_settings()),now,now))
     return project(c,identifier)
 
 

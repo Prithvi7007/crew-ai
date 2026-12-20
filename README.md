@@ -1,8 +1,10 @@
 # CREW AI
 
-Standalone private chat with desktop local inference (Ollama or Betelgeuse), a FastAPI gateway, a browser client, and SQLite history. The v0.9 release candidate uses LangGraph for new foreground and durable chat runs, with permission-bounded tool routing, structured task planning, evidence checks, prompt compaction and deferred automatic memory capture. Source changes do not activate a production deployment.
+CREW AI is a private assistant powered by your existing local inference provider, with a FastAPI gateway, LangGraph, SQLite persistence, and a clean browser interface.
 
-Read [CONTEXT.md](CONTEXT.md) for working agreements and [docs/roadmap.md](docs/roadmap.md) for scope and evidence.
+**v0.18.0** focuses on Chat, Memory, Tools, Tasks, and Settings. New browser chats select Engine V2 when the enabled runtime is available. The two-account installation runs the same code in two separately authenticated, privately stored runtime profiles while sharing the existing model backend. Production is not changed by a source release.
+
+Read [the v0.18.0 release guide](docs/crew-ai-simple-0.18.0.md) first for the new workflow, deployment boundaries, and acceptance checklist. The historical sections below explain preserved legacy APIs and previous capabilities, not the current default UI.
 
 ## Run locally
 
@@ -13,6 +15,7 @@ make setup
 export CREW_AI_USER=crew
 export CREW_AI_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 # Store this password securely so you can enter it in the browser.
+export CREW_ENGINE=v2
 export OLLAMA_URL=http://127.0.0.1:11434
 make run
 ```
@@ -44,7 +47,7 @@ The app displays version and revision and exposes the same identity through auth
 
 Follow [deploy/README.md](deploy/README.md) before deploying. Production credentials, database backups, and deployment permissions stay outside GitHub Actions.
 
-## Current user behavior
+## Historical capabilities retained in the codebase
 
 - Installed-model discovery and selection; initially select the smallest model with known size.
 - Context selection, optional thinking, visible token streaming, and cancellation.

@@ -1,0 +1,44 @@
+# Intentionally not installed automatically. Deny all IP egress until a
+# separately reviewed, narrow network allowlist is provisioned.
+[Unit]
+Description=Reviewed CREW AI Google Maps worker (primary)
+
+[Service]
+Type=simple
+User=crew-maps-primary
+Group=crew-maps-primary
+RootDirectory=/opt/crew-ai-package-jails/primary
+WorkingDirectory=/tmp
+ExecStart=/usr/bin/python3 /opt/crew-maps/worker.py primary
+StandardInput=socket
+StandardOutput=inherit
+StandardError=null
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+SystemCallArchitectures=native
+IPAddressDeny=any
+MemoryMax=384M
+TasksMax=64
+LimitNOFILE=64
+CPUQuota=100%
+RuntimeMaxSec=15min
+TimeoutStopSec=3s
+KillMode=control-group
+Restart=no

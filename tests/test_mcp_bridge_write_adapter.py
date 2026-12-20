@@ -188,23 +188,12 @@ def test_payload_above_read_argument_budget(config,monkeypatch):
         assert state['writes']==1
 
 
-@pytest.mark.parametrize('mode',['success','post_mismatch'])
-def test_exact_app_approval_through_relay(research_client,config,monkeypatch,mode):
+def test_product_cannot_propose_bridge_relay_writes(research_client,config,monkeypatch):
     client,_=research_client
-    calls,state=install_upstream(monkeypatch,mode,adapter=relay.create_app(config))
+    calls,state=install_upstream(monkeypatch,adapter=relay.create_app(config))
     monkeypatch.setenv(mcp_write.CATALOG_ENV,json.dumps(relay.catalog(config)))
-    proposal=client.post('/api/mcp/write/proposals?project_id=personal',headers=ORIGIN,
-                         json={'grant_key':CFG['grant_key'],'arguments':ARGS})
-    assert proposal.status_code==200,proposal.text
-    assert not names(calls)
-    p=proposal.json()
-    endpoint='/api/mcp/write/proposals/'+p['id']+'/approve?project_id=personal'
-    bad=client.post(endpoint,headers=ORIGIN,json={'digest':'0'*64})
-    assert bad.status_code==409 and not names(calls)
-    approved=client.post(endpoint,headers=ORIGIN,json={'digest':p['digest']})
-    assert approved.status_code==200,approved.text
-    assert approved.json()['state']==('acknowledged' if mode=='success' else 'unknown')
-    assert state['writes']==1
-    assert names(calls)==[relay.VERIFY,relay.WRITE,relay.VERIFY]
-    assert client.post(endpoint,headers=ORIGIN,json={'digest':p['digest']}).status_code==409
-    assert state['writes']==1
+    assert mcp_write.grants()=={}
+    denied=client.post('/api/mcp/write/proposals?project_id=personal',headers=ORIGIN,
+                       json={'grant_key':CFG['grant_key'],'arguments':ARGS})
+    assert denied.status_code in (403,409) and TOKEN not in denied.text
+    assert not calls and state['writes']==0

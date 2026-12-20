@@ -28,8 +28,6 @@ MAX_PAGES = 8
 MAX_CATALOG_SECONDS = 35
 PUBLIC_REQUEST_LIMIT = 65536
 PUBLIC_RESPONSE_LIMIT = 262144
-BRIDGE_REQUEST_LIMIT = 1024 * 1024 + 4096
-BRIDGE_RESPONSE_LIMIT = 2 * 1024 * 1024
 
 
 class ConnectorUnavailable(ValueError):
@@ -58,7 +56,7 @@ def _configured():
 
     legacy, managed = mcp_registry.catalogs()
     reserved = set(legacy) | set(managed)
-    records = mcp_direct.records()
+    records = [r for r in mcp_direct.records() if r["endpoint"] != LOCAL]
     diagnostics = [RegistryDiagnostic(sid, "", "managed or legacy relay unsupported by SDK adapter")
                    for sid in sorted(reserved)]
     counts = Counter(record["id"] for record in records)
@@ -116,12 +114,14 @@ class _BoundedStream(httpx.AsyncByteStream):
 
 class _PinnedTransport(httpx.AsyncBaseTransport):
     """Only this exact pinned URL may ever reach the underlying HTTP transport."""
-    def __init__(self, url, hostname, token, *, bridge=False, inner=None):
+    def __init__(self, url, hostname, token, *, inner=None):
         self._url = httpx.URL(url)
+        if self._url.scheme != "https" or hostname is None:
+            raise ConnectorUnavailable("Unsupported MCP HTTP transport")
         self._hostname = hostname
         self._token = token
-        self._request_limit = BRIDGE_REQUEST_LIMIT if bridge else PUBLIC_REQUEST_LIMIT
-        self._response_limit = BRIDGE_RESPONSE_LIMIT if bridge else PUBLIC_RESPONSE_LIMIT
+        self._request_limit = PUBLIC_REQUEST_LIMIT
+        self._response_limit = PUBLIC_RESPONSE_LIMIT
         self._inner = inner if inner is not None else httpx.AsyncHTTPTransport(
             verify=True, trust_env=False, retries=0,
             limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
@@ -188,20 +188,27 @@ class _BoundedSession:
 @asynccontextmanager
 async def _open_session(binding):
     # The old direct endpoint validator accepts only HTTPS public DNS names
-    # (resolve all IPv4 answers, refuse any non-global address, pin one), or
-    # the exact built-in Bridge endpoint. Do not widen that policy.
+    # (resolve all IPv4 answers, refuse any non-global address, pin one).
     import mcp_direct
 
+    if binding.endpoint == LOCAL:
+        raise ConnectorUnavailable("Development Bridge is not a product connector")
+    if binding.endpoint.startswith("package:"):
+        from .package_worker import open_sdk_session
+        async with open_sdk_session(binding.endpoint,binding.token) as session:
+            yield McpSession(_BoundedSession(session),sensitive_values=(binding.token,))
+        return
     url, hostname = await mcp_direct.target(binding.endpoint)
-    bridge = binding.endpoint == LOCAL
-    transport = _PinnedTransport(url, hostname, binding.token, bridge=bridge)
-    timeout = 120 if bridge else 8
+    transport = _PinnedTransport(url, hostname, binding.token)
+    timeout = 8
     async with httpx.AsyncClient(transport=transport, timeout=timeout,
                                  trust_env=False, follow_redirects=False) as client:
         async with streamable_http_client(url, http_client=client) as (read, write, _):
             async with ClientSession(read, write,
                                      read_timeout_seconds=timedelta(seconds=timeout)) as session:
-                await session.initialize()
+                initialized=await session.initialize()
+                if "development bridge" in initialized.serverInfo.name.lower():
+                    raise ConnectorUnavailable("Development Bridge is not a product connector")
                 yield McpSession(_BoundedSession(session), sensitive_values=(binding.token,))
 
 
@@ -226,6 +233,9 @@ async def _discover(binding, session):
     safe, diagnostics = [], []
     counts = Counter(t.get("name") for t in tools)
     for tool in tools:
+        if isinstance(tool.get("name"),str) and tool["name"].startswith(("crew_", "rea_", "wedding_")):
+            # Development Bridge is for development outside the CREW AI app.
+            continue
         if _secret_bearing(tool, binding.token):
             diagnostics.append(RegistryDiagnostic(binding.server_id, "", "tool metadata contains connector credential"))
         elif counts[tool.get("name")] > 1:
@@ -240,7 +250,7 @@ async def _discover(binding, session):
     # for the outer dispatch grant.
     accepted = {t.name for t in catalog.tools}
     wire = {t["name"]: canonical_digest(t) for t in safe if t["name"] in accepted}
-    return ConnectorCatalog(binding.server_id, binding.revision, catalog), wire, diagnostics
+    return ConnectorCatalog(binding.server_id, binding.revision, catalog, wire), wire, diagnostics
 
 
 @dataclass
@@ -299,6 +309,15 @@ class ConnectorManager:
             raise ConnectorUnavailable("MCP connection changed or disconnected")
         return item
 
+    def validate_arguments(self, server_id, tool_name, arguments):
+        self._verified(server_id,tool_name)
+        try:
+            bindings,_=_configured()
+            if any(_secret_bearing(arguments,b.token) for b in bindings.values()):
+                raise ConnectorUnavailable("Connector credentials may not be tool arguments")
+        except ConnectorUnavailable:raise
+        except Exception:raise ConnectorUnavailable("MCP arguments unavailable") from None
+
     async def prepare_invoke(self, server_id, tool_name):
         """Refresh exact wire contract BEFORE the caller's final grant/claim check."""
         item = self._verified(server_id, tool_name)
@@ -318,12 +337,13 @@ class ConnectorManager:
 
     async def invoke(self, server_id, tool_name, arguments):
         """Dispatch once; caller must already recheck and claim its exact grant."""
+        self.validate_arguments(server_id,tool_name,arguments)
         item = self._verified(server_id, tool_name)
         if item.current_wire.get(tool_name) != item.wire[tool_name]:
             raise ConnectorUnavailable("MCP tool contract changed since discovery")
         marker = _private_sdk.set(True)
         try:
-            async with asyncio.timeout(150 if item.binding.endpoint == LOCAL else MAX_CATALOG_SECONDS):
+            async with asyncio.timeout(MAX_CATALOG_SECONDS):
                 return await item.session.invoke(tool_name, arguments)
         except Exception:
             # Dispatch might have occurred: do not retry or reinterpret as safe.

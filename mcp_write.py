@@ -73,6 +73,7 @@ def grants():
             key, project, endpoint, token_ref, policy, tool, desc, schema, fixed = (
                 g[k] for k in ('key', 'project_id', 'endpoint', 'token_env', 'relay_policy',
                                'tool_name', 'description', 'input_schema', 'fixed_arguments'))
+            if endpoint==mcp_direct.LOCAL or mcp_direct.bridge_tool(tool):continue
             if not isinstance(key, str) or not KEY.fullmatch(key) or key in seen:
                 raise ValueError()
             seen.add(key)
@@ -125,17 +126,14 @@ def authorized(project, key):
 
 def validate(grant, args):
     try:
-        import mcp_direct
-        bridge=grant.direct_id and grant.endpoint==mcp_direct.LOCAL
-        if bridge:mcp_direct.validate_bridge_arguments(grant.parameters,args)
-        else:plugin_registry.validate_arguments(grant.parameters,args)
+        plugin_registry.validate_arguments(grant.parameters,args)
         payload = mcp_registry.canonical(args)
         def contains_token(value):
             if isinstance(value,str):return bool(grant.token and grant.token in value)
             if isinstance(value,list):return any(contains_token(v) for v in value)
             if isinstance(value,dict):return any(contains_token(k) or contains_token(v) for k,v in value.items())
             return False
-        if len(payload) > (mcp_direct.BRIDGE_MAX_ARGS if bridge else MAX_ARGS) or contains_token(args):
+        if len(payload) > MAX_ARGS or contains_token(args):
             raise ValueError()
         if any(mcp_registry.canonical(args[k]) != mcp_registry.canonical(v)
                for k, v in grant.fixed_arguments.items()):
@@ -357,10 +355,7 @@ def proposal_model_arguments(descriptor, args):
     if 'exact_arguments' in descriptor:
         plugin_registry.validate_arguments(REFERENCE_SCHEMA, args)
         args = descriptor['exact_arguments']
-    if descriptor['grant_key'].startswith('direct-'):
-        import mcp_direct
-        mcp_direct.validate_bridge_arguments(descriptor['parameters'],args)
-    else:plugin_registry.validate_arguments(descriptor['parameters'],args)
+    plugin_registry.validate_arguments(descriptor['parameters'],args)
     return args
 
 
@@ -532,9 +527,8 @@ def install(app, gateway):
                 if result.get('isError') is False:
                     result_digest = mcp_registry.digest(result)
                     state = 'acknowledged'
-                # Bounded approved direct-connector response for linked runs; retain existing legacy Bridge behavior.
-                import mcp_direct
-                if dict(row).get('run_id') or (grant.direct_id and grant.endpoint==mcp_direct.LOCAL):
+                # Bounded approved direct-connector response for linked runs.
+                if dict(row).get('run_id'):
                     text='\n'.join(p['text'] for p in content)
                     if grant.token:text=text.replace(grant.token,'[REDACTED]')
                     data=text.encode()
@@ -545,7 +539,7 @@ def install(app, gateway):
         except asyncio.CancelledError:
             raise
         finally:
-            # Only bounded, explicitly approved private Bridge results enter receipts.
+            # Only bounded, explicitly approved linked results enter receipts.
             with closing(gateway['db']()) as c, c:
                 c.execute("""UPDATE mcp_write_proposals SET state=?,result_digest=?,result_text=?,updated=?
                     WHERE id=? AND project_id=? AND state='dispatching'""",

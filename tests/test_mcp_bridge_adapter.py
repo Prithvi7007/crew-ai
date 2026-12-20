@@ -121,71 +121,27 @@ def test_protected_source_path(config,monkeypatch,path):
 def test_config_rejects_unsupported_policy(config,change):
     with pytest.raises(bridge.BridgeConfigError):bridge.parse_config(json.dumps({**CONFIG,**change}))
 
-def test_catalog_binding(config,monkeypatch):
+def test_bridge_catalog_excluded_from_product_registry(config,monkeypatch):
     catalog=bridge.catalog(config)
     assert INGRESS not in json.dumps(catalog)
-    first=registry.parse_config(json.dumps(catalog))['development-bridge']
-    second=registry.parse_config(json.dumps(bridge.catalog(bridge.parse_config(json.dumps({**CONFIG,'repository':'crew_games'})))))['development-bridge']
-    assert registry.catalog_hash(first)!=registry.catalog_hash(second)
-    assert not {t['key'] for t in first.tools}&{t['key'] for t in second.tools}
+    monkeypatch.setenv('CREW_MCP_MANAGER_CATALOG_JSON',json.dumps(catalog))
+    monkeypatch.delenv('CREW_MCP_REGISTRY_JSON',raising=False)
+    assert registry.catalogs()==({}, {})
 
 
-def test_managed_bridge_model_dispatch_receipt_and_disconnect(config,research_client,monkeypatch):
+def test_product_cannot_connect_or_discover_bridge(config,research_client,monkeypatch):
     import app as a
-    import model_backend
     client,_=research_client
     monkeypatch.setenv('CREW_AI_DB',str(a.DB))
     monkeypatch.setenv('CREW_MCP_MANAGER_CATALOG_JSON',json.dumps(bridge.catalog(config)))
     monkeypatch.delenv('CREW_MCP_REGISTRY_JSON',raising=False)
     monkeypatch.setattr(registry,'_CACHE',{})
-    monkeypatch.setattr(registry,'_MANAGER_LOCK',asyncio.Lock())
-    monkeypatch.setattr(a,'lock',asyncio.Lock())
     calls=mock_bridge(monkeypatch,adapter_app=bridge.create_app(config))
-    connected=client.post('/api/mcp/connections/development-bridge/connect',json={'token':INGRESS})
-    assert connected.status_code==200,connected.text
-    assert INGRESS not in connected.text
-    tool=next(t for t in connected.json()['tools'] if t['tool_name']=='crew_repo_status')
-    name=registry.alias(tool)
-    assert client.patch('/api/projects/personal',json={'settings':{'plugins':[tool['key']]}}).status_code==200
-    async def stream(ollama,req,messages,**kwargs):
-        if any(t['function']['name']==name for t in kwargs.get('tools') or []) and not any(m.get('tool_name')==name for m in messages):
-            yield {'type':'model_result','text':'','tool_calls':[{'function':{'name':name,'arguments':{}}}],'metrics':{},'done_reason':'stop'}
-        else:
-            yield {'type':'delta','content':'Checkout: feature/test [M1].'}
-            yield {'type':'model_result','text':'Checkout: feature/test [M1].','tool_calls':[],'metrics':{},'done_reason':'stop'}
-    monkeypatch.setattr(model_backend,'stream_turn',stream)
-    # Repository vocabulary must not force GitHub or block a granted MCP.
-    response=client.post('/api/chat',json={'model':'test','content':'Use the enabled read-only Development Bridge repository status tool now, with no arguments. Retrieve the current branch and exact HEAD commit of the scoped development checkout.','tool_mode':'auto','context':8192})
-    assert INGRESS not in response.text
-    events=[json.loads(x) for x in response.text.splitlines()]
-    assert events[-1]['type']=='done',events
-    evidence=client.get('/api/conversations/'+events[-1]['conversation_id']).json()['messages'][-1]['evidence']
-    assert evidence['runtime_receipts']==[{'tool':name,'status':'verified','source_labels':['M1']}]
-    assert INGRESS not in json.dumps(evidence)
-    # Explicit GitHub requests still require their own permission. A generic
-    # MCP grant cannot authorize GitHub, and a negative MCP request stays blocked.
-    assert client.post('/api/chat',json={'model':'test','content':'List my GitHub repositories','tool_mode':'auto','context':8192}).status_code==403
-    assert client.post('/api/chat',json={'model':'test','content':'Read the repository status without MCP','tool_mode':'auto','context':8192}).status_code==403
-    # With both independently authorized, generic repository requests offer
-    # both native capabilities instead of forcing a GitHub evidence contract.
-    import github_tools
-    import workspace_api
-    from contextlib import closing
-    monkeypatch.setattr(github_tools,'configured',lambda project_id:True)
-    monkeypatch.setattr(github_tools,'allowed',lambda project_id:['owner/repo'])
-    assert client.patch('/api/projects/personal',json={'settings':{'plugins':[tool['key'],'github']}}).status_code==200
-    with closing(a.db()) as db:
-        plan=workspace_api.freeze(db,a.Chat(model='test',content='Retrieve repository status and HEAD commit',tool_mode='auto'))
-        assert not plan['routing']['github'] and 'repository_task' not in plan['routing']
-        assert {name,'github_read'} <= set(plan['routing']['semantic_candidates'])
-        assert plan['github_repos']==['owner/repo']
-        explicit=workspace_api.freeze(db,a.Chat(model='test',content='List my GitHub repositories',tool_mode='auto'))
-        assert explicit['routing']['github']
-    assert client.patch('/api/projects/personal',json={'settings':{'plugins':[tool['key']]}}).status_code==200
-    target=asyncio.run(registry.prepare_call(tool,{}))
-    assert client.delete('/api/mcp/connections/development-bridge').status_code==200
-    with pytest.raises(registry.McpUnavailable):asyncio.run(registry.call(target,tool,{}))
-    assert sum(c['method']=='tools/call' for c in calls)==1
+    denied=client.post('/api/mcp/connections/development-bridge/connect',json={'token':INGRESS})
+    assert denied.status_code==404 and INGRESS not in denied.text
+    assert all(x['id']!='development-bridge' for x in client.get('/api/mcp/connections').json())
+    assert registry.snapshot()==[]
+    assert calls==[]
 
 
 def test_read_file_and_error_result_are_scoped(config,monkeypatch):

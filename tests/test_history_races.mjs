@@ -72,6 +72,8 @@ async function client() {
   await element('history').children[0].onclick();
   lab.poll = () => vm.runInContext('pollHealth()', context);
   lab.setWorkspace=value=>{context.CrewWorkspace=value;};
+  lab.setEngine=value=>{context.CrewEngineV2=value;};
+  lab.setEngine({prepare:async()=>'graph'});
   lab.input = query => { element('history-search').value = query; element('history-search').listeners.input(); };
   lab.runTimers = async () => {
     const queued = [...timers.entries()];
@@ -150,6 +152,39 @@ test('failed or cancelled submission preserves a newer unsent draft', async () =
   assert.equal(submitted.content,'Original request');
   assert.equal(submitted.model,'fixture-model');
   assert.equal(lab.element('prompt').value, 'A newer unsent draft');
+});
+
+test('engine preflight freezes model and settings and leaves newer draft intact',async()=>{
+  const lab=await client();let submitted=null,finish;
+  let options={context:4096,output_tokens:512};
+  const gate=new Promise(resolve=>{finish=resolve;});
+  lab.setWorkspace({background:()=>false,settings:()=>({...options}),submitChat:async(chat,settings)=>{submitted={chat,settings};}});
+  lab.setEngine({prepare:()=>gate});
+  lab.element('prompt').value='original';lab.element('model').value='fixture-model';
+  const sending=lab.element('form').onsubmit({preventDefault(){}});
+  options.context=8192;lab.element('prompt').value='new draft';
+  finish('v2');await sending;
+  assert.equal(submitted.chat.content,'original');
+  assert.equal(submitted.settings.context,4096);
+  assert.equal(lab.element('prompt').value,'new draft');
+});
+
+test('engine handshake failure retains the draft and offers retry rather than submitting compatibility mode',async()=>{
+  const lab=await client();let submitted=null;
+  lab.setWorkspace({background:()=>false,submitChat:async chat=>{submitted=chat;}});
+  lab.setEngine({prepare:async()=>{throw Error('Engine V2 is not ready. Your draft is kept.');},retryStatus:async()=>'ready'});
+  lab.element('prompt').value='Keep this draft';
+  await lab.element('form').onsubmit({preventDefault(){}});
+  assert.equal(submitted,null);
+  assert.equal(lab.element('prompt').value,'Keep this draft');
+  assert.match(lab.element('status').textContent,/Engine V2 is not ready/);
+  assert.equal(lab.element('retry-engine').hidden,false);
+  await lab.element('retry-engine').onclick();
+  assert.match(lab.element('status').textContent,/Engine V2 connected/);
+  lab.setEngine({prepare:async()=>'v2'});
+  await lab.element('form').onsubmit({preventDefault(){}});
+  assert.equal(submitted.content,'Keep this draft');
+  assert.equal(submitted.execution_engine,'v2');
 });
 
 for (const operation of ['rename', 'delete']) {

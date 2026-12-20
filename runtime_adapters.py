@@ -84,7 +84,8 @@ async def _handle_mcp(request: DispatchRequest, *, writer, db) -> dict:
     if not frozen:
         return {'kind':'mcp','result':{'error':'Missing pinned MCP tool'}}
     try:
-        server=await mcp_registry.prepare_call(frozen,request.args)
+        with closing(db()) as c:project_id=workspace_store.project(c,request.project_id)['id']
+        server=await mcp_registry.prepare_call(frozen,request.args,project_id=project_id)
     except (ValueError,TypeError):
         return {'kind':'mcp','result':{'error':'MCP tool unavailable or schema changed'}}
     with closing(db()) as c:
@@ -93,7 +94,7 @@ async def _handle_mcp(request: DispatchRequest, *, writer, db) -> dict:
         return {'kind':'mcp','result':{'error':'MCP grant revoked'}}
     writer({'type':'workflow','step':'Calling authorized MCP connector'})
     try:
-        result=await mcp_registry.call(server,frozen,request.args)
+        result=await mcp_registry.call(server,frozen,request.args,project_id=project_id)
     except mcp_registry.McpUnavailable:
         result={'error':'MCP configuration or credential changed'}
     except mcp_transport.McpTransportError:

@@ -84,6 +84,16 @@ def finish(c,job,status,pending=None):
     elif status=='completed' and pending is not None:
         saved=memory_store.capture(c,job['project_id'],job['conversation_id'],job['message_id'],
                                    pending['items'],source(c,job),pending['revision'])
+        if saved:
+            # A successful job may be followed by newer committed turns that
+            # froze the same revision while automatic capture was deferred.
+            # Move only those queued jobs forward atomically with this
+            # automatic write. Manual edits/clears or a synchronous remember
+            # still invalidate stale jobs; older sources cannot overwrite a
+            # later correction.
+            c.execute("""UPDATE memory_capture_jobs SET revision=?,updated=?
+                         WHERE project_id=? AND state='queued' AND revision=? AND message_id>?""",
+                      (memory_store.epoch(c,job['project_id']),time.time(),job['project_id'],job['revision'],job['message_id']))
         metrics=pending['metrics'];elapsed=pending['maintenance_s'];warnings=pending['warnings']
         if warnings and not saved:status='skipped'
     elif status=='failed':

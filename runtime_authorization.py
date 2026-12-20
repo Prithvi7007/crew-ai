@@ -21,7 +21,7 @@ def current_decision(connection, *, name, project_id, plan, offered_names, decla
             frozen_scope=plan.get('write_scope',()))
     if declaration.grant not in runtime_adapter_policy.BUILTIN_ADAPTERS and declaration.grant in grants:
         try:
-            live=(mcp_registry.snapshot([declaration.grant]) if declaration.adapter=='mcp_read'
+            live=(mcp_registry.snapshot([declaration.grant],project_id=workspace_store.project(connection,project_id)['id']) if declaration.adapter=='mcp_read'
                   else plugin_registry.resolve(connection,[declaration.grant]))
         except ValueError:
             return runtime_permissions.PermissionDecision(False,'live_plugin_unavailable')

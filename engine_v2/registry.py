@@ -12,6 +12,7 @@ class ConnectorCatalog:
     server_id: str
     connection_revision: str
     catalog: Catalog
+    wire_digests: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,17 @@ def index_catalogs(snapshots: list[ConnectorCatalog]):
             if tool.server_id != sid or not intact:
                 diagnostics.append(RegistryDiagnostic(sid, tool.name, "tool identity or schema invalid"))
                 continue
-            rows.append((tool, snapshot.connection_revision))
+            revision=snapshot.connection_revision
+            if snapshot.wire_digests is not None:
+                # Bind the operator review to the exact per-tool advertised
+                # contract as well as the credential connection. A new sibling
+                # tool does not invalidate unchanged reviewed tools.
+                wire=snapshot.wire_digests.get(tool.name)
+                if not isinstance(wire,str) or len(wire)!=64:
+                    diagnostics.append(RegistryDiagnostic(sid,tool.name,"exact wire contract unavailable"))
+                    continue
+                revision=canonical_digest([revision,wire])
+            rows.append((tool, revision))
     identities = Counter((tool.server_id, tool.name) for tool, _ in rows)
     aliases = Counter(tool.alias for tool, _ in rows)
     result = {}
@@ -96,6 +107,13 @@ def review_tool(db, snapshots: list[ConnectorCatalog], *, project_id: str, serve
     The model and discovered tool metadata cannot call this function.
     """
     live, _ = index_catalogs(snapshots)
+    return _review_indexed(db,live,project_id=project_id,server_id=server_id,tool_name=tool_name,
+                           schema_digest=schema_digest,connection_revision=connection_revision,expected_risk=expected_risk,
+                           risk_override=risk_override,expected_revision=expected_revision)
+
+
+def _review_indexed(db,live,*,project_id,server_id,tool_name,schema_digest,connection_revision,
+                    expected_risk,risk_override=None,expected_revision=None):
     match = live.get((server_id, tool_name))
     if not match:
         raise ValueError("tool no longer in verified catalog")
@@ -108,3 +126,13 @@ def review_tool(db, snapshots: list[ConnectorCatalog], *, project_id: str, serve
                               tool_name=tool_name, schema_digest=schema_digest,
                               connector_revision=connection_revision, risk=risk,
                               risk_override=risk_override, expected_revision=expected_revision)
+
+
+def review_tools(db, snapshots: list[ConnectorCatalog], *, project_id: str,
+                 server_id: str, tools: list[dict]) -> list[grant_store.BoundGrant]:
+    """One explicit batch, transaction owned by the caller. Never grant merely
+    discovered siblings or silently reconcile concurrent reviews."""
+    if not tools or len(tools)>256 or len({t['tool_name'] for t in tools})!=len(tools):
+        raise ValueError("review must contain distinct selected tools")
+    live,_=index_catalogs(snapshots)
+    return [_review_indexed(db,live,project_id=project_id,server_id=server_id,**t) for t in tools]

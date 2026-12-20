@@ -12,6 +12,8 @@ check:
 	node --check static/workspace.js
 	node --check static/ui-shell.js
 	node --check static/disclosure.js
+	node --check static/engine-v2.js
+	node --check static/tasks.js
 	node --test tests/test_history_races.mjs tests/test_workspace_races.mjs tests/test_disclosure.mjs
 
 browser:

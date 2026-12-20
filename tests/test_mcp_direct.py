@@ -13,7 +13,7 @@ import mcp_direct as direct
 import mcp_registry as registry
 import mcp_write as writes
 
-def bridge_tool(name,fields=(),read_hint=None):
+def fixture_tool(name,fields=(),read_hint=None):
     t={'name':name,'description':'Reviewed '+name,'inputSchema':{'type':'object','title':'Args','properties':{
         'repository':{'type':'string','default':'crew_games','title':'Repository'},
         **{k:{'type':'string','title':k} for k in fields}},'required':list(fields)}}
@@ -29,50 +29,54 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         self.cache=patch.object(registry,'_CACHE',{});self.cache.start();self.addCleanup(self.cache.stop)
         self.lock=patch.object(direct,'LOCK',asyncio.Lock());self.lock.start();self.addCleanup(self.lock.stop)
         self.calls=[]
-        self.tools=[bridge_tool('crew_repo_status'),bridge_tool('crew_write_file',['path','content','expected_sha256']),bridge_tool('crew_vps_execute',['ticket'],True)]
+        self.tools=[fixture_tool('lookup',read_hint=True),fixture_tool('change_file',['path','content','expected_sha256']),fixture_tool('unknown_job',['ticket'],True)]
+        self.tools[2]['annotations']['destructiveHint']='not a boolean'
         async def request(record,method,params,*,expected=None):
             self.calls.append((method,params))
             if method=='tools/list':return {'tools':self.tools}
             return {'content':[{'type':'text','text':'ok'}],'isError':False}
         self.mock=patch.object(direct,'request',request);self.mock.start();self.addCleanup(self.mock.stop)
     async def add(self):
-        return await direct.connect(direct.LOCAL,'')
+        return await direct.connect('https://mcp.example.com/mcp','test-credential')
     async def review(self,c,name,mode,repo=None):
         t=next(t for t in c['tools'] if t['name']==name)
         return await direct.review(c['id'],name,mode,'personal',t['fingerprint'],repo)
 
     async def test_discovery_does_not_grant_or_dispatch(self):
         c=await self.add()
-        self.assertEqual({t['name'] for t in c['tools']},{'crew_repo_status','crew_write_file','crew_vps_execute'})
-        self.assertFalse(next(t for t in c['tools'] if t['name']=='crew_vps_execute')['read_allowed'])
+        self.assertEqual({t['name'] for t in c['tools']},{'lookup','change_file','unknown_job'})
+        self.assertFalse(next(t for t in c['tools'] if t['name']=='unknown_job')['read_allowed'])
         self.assertNotIn('token',c);self.assertEqual(registry.snapshot(),[])
         self.assertEqual(writes.grants(),{})
         self.assertEqual([m for m,p in self.calls],['tools/list'])
         self.assertEqual(os.stat(direct.path(c['id'])).st_mode&0o777,0o600)
-        with self.assertRaises(direct.Unavailable):await self.review(c,'crew_write_file','read')
-        with self.assertRaises(direct.Unavailable):await self.review(c,'crew_vps_execute','read')
-        await self.review(c,'crew_write_file','approval')
+        with self.assertRaises(direct.Unavailable):await self.review(c,'change_file','read')
+        with self.assertRaises(direct.Unavailable):await self.review(c,'unknown_job','read')
+        await self.review(c,'change_file','approval')
         self.assertEqual(next(iter(writes.grants().values())).fixed_arguments,{})
         self.assertTrue(all(m=='tools/list' for m,p in self.calls))
     async def test_reviewed_read_and_revoke(self):
-        c=await self.add();await self.review(c,'crew_repo_status','read')
+        c=await self.add();await self.review(c,'lookup','read')
         t,=await registry.discover(c['id'])
         self.assertTrue(registry.is_grant(t['key']))
-        registry.check_selection([t['key']])
-        args={'repository':'crew-dev-bridge'}
-        s=await registry.prepare_call(t,args)
-        self.assertEqual(await registry.call(s,t,args),{'text':'ok'})
+        registry.check_selection([t['key']],project_id='personal')
+        with self.assertRaises(registry.McpUnavailable):registry.check_selection([t['key']],project_id='other')
+        self.assertEqual(registry.snapshot([t['key']],project_id='other'),[])
+        args={'repository':'owner/repo'}
+        with self.assertRaises(registry.McpUnavailable):await registry.prepare_call(t,args,project_id='other')
+        s=await registry.prepare_call(t,args,project_id='personal')
+        self.assertEqual(await registry.call(s,t,args,project_id='personal'),{'text':'ok'})
         await direct.disconnect(c['id'])
         self.assertEqual(registry.snapshot(),[])
-        with self.assertRaises(registry.McpUnavailable):await registry.call(s,t,args)
+        with self.assertRaises(registry.McpUnavailable):await registry.call(s,t,args,project_id='personal')
     async def test_write_grant_is_project_scoped_and_schema_drift_denied(self):
-        c=await self.add();await self.review(c,'crew_write_file','approval','crew-dev-bridge')
+        c=await self.add();await self.review(c,'change_file','approval')
         g,=writes.grants().values()
         self.assertEqual(writes.proposal_snapshot('other'),[])
         self.assertEqual(len(writes.proposal_snapshot('personal')),1)
-        args={'repository':'crew-dev-bridge','path':'docs/test.txt','content':'trailing newline\n','expected_sha256':'a'*64}
+        args={'repository':'owner/repo','path':'docs/test.txt','content':'trailing newline\n','expected_sha256':'a'*64}
         writes.validate(g,args)
-        with self.assertRaises(writes.Denied):writes.validate(g,{**args,'repository':'wedding'})
+        with self.assertRaises(writes.Denied):writes.validate(g,{**args,'repository':1})
         await writes.discover(g)
         self.assertTrue(all(m=='tools/list' for m,p in self.calls))
         self.tools[1]['inputSchema']['properties']['content']['description']='Changed schema'
@@ -81,7 +85,7 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_human_approval_executes_exactly_once(self):
         from fastapi import FastAPI
         import workspace_store
-        c=await self.add();await self.review(c,'crew_write_file','approval','crew-dev-bridge')
+        c=await self.add();await self.review(c,'change_file','approval')
         g,=writes.grants().values()
         def db():
             db=sqlite3.connect(self.temp.name+'/chat.db')
@@ -90,7 +94,7 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         with closing(db()) as conn,conn:
             workspace_store.schema(conn);writes.schema(conn)
         app=FastAPI();writes.install(app,{'auth':lambda:True,'ORIGIN':'http://test','db':db})
-        args={'repository':'crew-dev-bridge','path':'docs/test.txt','content':'exact LF\n','expected_sha256':'a'*64}
+        args={'repository':'owner/repo','path':'docs/test.txt','content':'exact LF\n','expected_sha256':'a'*64}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test',headers={'Origin':'http://test'}) as client:
             p=await client.post('/api/mcp/write/proposals?project_id=personal',json={'grant_key':g.key,'arguments':args})
             self.assertEqual(p.status_code,200,p.text);p=p.json()
@@ -103,12 +107,12 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(m=='tools/list' for m,_ in self.calls))
             result=await client.post(url,json={'digest':p['digest']})
             self.assertEqual(result.status_code,200,result.text);self.assertEqual(result.json()['state'],'acknowledged')
-            self.assertEqual(result.json()['result_text'],'ok')
+            self.assertIsNone(result.json().get('result_text'))
             receipt=await client.get('/api/mcp/write/proposals/'+p['id']+'?project_id=personal')
-            self.assertEqual(receipt.json()['result_text'],'ok')
+            self.assertIsNone(receipt.json().get('result_text'))
             replay=await client.post(url,json={'digest':p['digest']})
             self.assertEqual(replay.status_code,409)
-            self.assertEqual([a for m,a in self.calls if m=='tools/call'],[{'name':'crew_write_file','arguments':args}])
+            self.assertEqual([a for m,a in self.calls if m=='tools/call'],[{'name':'change_file','arguments':args}])
 
     async def test_connection_api_requires_same_origin_and_review(self):
         from fastapi import FastAPI
@@ -118,81 +122,53 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         with closing(db()) as conn,conn:workspace_store.schema(conn);writes.schema(conn)
         app=FastAPI();workspace_api.install(app,{'auth':lambda:True,'ORIGIN':'http://test','db':db})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as client:
-            body={'endpoint':direct.LOCAL,'token':''}
+            body={'endpoint':'https://mcp.example.com/mcp','token':'test-credential'}
             self.assertEqual((await client.post('/api/mcp/direct',json=body)).status_code,403)
             c=await client.post('/api/mcp/direct',json=body,headers={'Origin':'http://test'})
             self.assertEqual(c.status_code,200,c.text);data=c.json()
             self.assertNotIn('token',data)
             self.assertEqual(writes.grants(),{})
-            t=next(t for t in data['tools'] if t['name']=='crew_write_file')
-            review={'name':t['name'],'mode':'approval','project_id':'personal','fingerprint':t['fingerprint'],'repository':'crew-dev-bridge'}
+            t=next(t for t in data['tools'] if t['name']=='change_file')
+            review={'name':t['name'],'mode':'approval','project_id':'personal','fingerprint':t['fingerprint'],'repository':None}
             url='/api/mcp/direct/'+data['id']+'/review'
             self.assertEqual((await client.post(url,json=review,headers={'Origin':'http://evil'})).status_code,403)
             self.assertEqual((await client.post(url,json=review,headers={'Origin':'http://test'})).status_code,200)
             self.assertEqual(len(writes.grants()),1)
             self.assertTrue(all(m=='tools/list' for m,_ in self.calls))
 
-    async def test_full_bridge_discovery_and_explicit_bulk_review(self):
+    async def test_bridge_blocked_and_nested_schema_discoverable_without_legacy_grant(self):
         from fastapi import FastAPI
-        import workspace_api, workspace_store
+        import workspace_api,workspace_store
+        with self.assertRaises(direct.Unavailable):await direct.connect(direct.LOCAL,'')
         self.tools += [
-            {'name':'crew_vps_exec','description':'Restricted diagnostic','inputSchema':{'type':'object','properties':{
-                'command':{'type':'string'},'args':{'anyOf':[{'type':'array','items':{'type':'string'}},{'type':'null'}],'default':None}},'required':['command']}},
-            {'name':'crew_release_execute','description':'Release','inputSchema':{'type':'object','properties':{}}},
-            {'name':'rea_lab_status','description':'Read status','inputSchema':{'type':'object','properties':{'job_id':{'type':'string'}},'required':['job_id']}},
-            {'name':'future_bridge_tool','annotations':{'readOnlyHint':True},'inputSchema':{'type':'object','properties':{}}},
+            {'name':'crew_repo_status','annotations':{'readOnlyHint':True},'inputSchema':{'type':'object','properties':{}}},
+            {'name':'rea_lab_status','inputSchema':{'type':'object','properties':{}}},
+            {'name':'wedding_db_report','inputSchema':{'type':'object','properties':{}}},
+            {'name':'nested','annotations':{'readOnlyHint':True},'inputSchema':{'type':'object','properties':{
+                 'items':{'type':'array','items':{'type':'object','properties':{'x':{'type':'string'}}}}}}},
         ]
         c=await self.add()
-        self.assertEqual(len(c['tools']),len(self.tools))
-        read={t['name'] for t in c['tools'] if t['read_allowed']}
-        self.assertEqual(read,{'crew_repo_status','crew_vps_exec','rea_lab_status'})
+        self.assertFalse(any(t['name'].startswith(('crew_','rea_','wedding_')) for t in c['tools']))
+        try:from engine_v2.catalog import schema_validator
+        except ImportError:pass
+        else:
+            nested=next(t for t in c['tools'] if t['name']=='nested')
+            self.assertTrue(nested['v2_only'])
+            with self.assertRaises(direct.Unavailable):await self.review(c,'nested','read')
         self.assertEqual(writes.grants(),{})
-        # No single repository is forced for newly enabled Bridge proposals.
-        await self.review(c,'crew_write_file','approval','crew_games')
         def db():
             conn=sqlite3.connect(self.temp.name+'/chat.db');conn.row_factory=sqlite3.Row;return conn
-        with closing(db()) as conn,conn:
-            workspace_store.schema(conn);writes.schema(conn)
-            other=workspace_store.create(conn,'Other')
-            before=workspace_store.project(conn,other['id'])
+        with closing(db()) as conn,conn:workspace_store.schema(conn);writes.schema(conn)
         app=FastAPI();workspace_api.install(app,{'auth':lambda:True,'ORIGIN':'http://test','db':db})
-        url='/api/mcp/direct/'+c['id']+'/enable-bridge'
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as client:
-            self.assertEqual((await client.post(url,json={'project_id':'personal'})).status_code,403)
-            r=await client.post(url,json={'project_id':'personal'},headers={'Origin':'http://test'})
-            self.assertEqual(r.status_code,200,r.text)
-            # Never replace another project's existing review ownership.
-            denied=await client.post(url,json={'project_id':other['id']},headers={'Origin':'http://test'})
-            self.assertEqual(denied.status_code,422)
-            self.tools.append({'name':'newly_discovered','inputSchema':{'type':'object','properties':{}}})
-            denied=await client.post(url,json={'project_id':'personal'},headers={'Origin':'http://test'})
-            self.assertEqual(denied.status_code,422)
-        with closing(db()) as conn:
-            self.assertEqual(workspace_store.project(conn,other['id']),before)
-            keys=workspace_store.project(conn,'personal')['settings']['plugins']
-            self.assertEqual(set(keys)-{'files','web','python'},{t['key'] for t in direct.descriptors(direct.load(c['id']))})
-        self.assertEqual(len(writes.grants()),4)
-        g=next(g for g in writes.grants().values() if g.tool_name=='crew_write_file')
-        self.assertEqual(g.fixed_arguments,{})
-        for repo in ('crew_games','wedding','new-bridge-authorized-repository'):
-            writes.validate(g,{'repository':repo,'path':'docs/test.md','content':'x'*100000,'expected_sha256':'a'*64})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test',headers={'Origin':'http://test'}) as client:
+            self.assertEqual((await client.post('/api/mcp/direct/'+c['id']+'/enable-bridge',json={'project_id':'personal'})).status_code,404)
+            self.assertEqual((await client.post('/api/mcp/direct',json={'endpoint':direct.LOCAL,'token':''})).status_code,422)
         self.assertTrue(all(m=='tools/list' for m,p in self.calls))
-
-    async def test_native_array_and_nullable_arguments(self):
-        tool=direct.normalized({'name':'crew_vps_exec','inputSchema':{'type':'object','properties':{
-            'command':{'type':'string'},'args':{'anyOf':[{'type':'array','items':{'type':'string'}},{'type':'null'}],'default':None}},'required':['command']}},True)
-        self.assertTrue(tool['read_allowed'])
-        params=tool['parameters']
-        for value in (None,[],['crew-ai']):
-            direct.validate_bridge_arguments(params,{'command':'service','args':value})
-        for value in (1,'crew-ai',[False],{'service':'crew-ai'}):
-            with self.assertRaises(ValueError):direct.validate_bridge_arguments(params,{'command':'service','args':value})
-        with self.assertRaises(ValueError):direct.validate_bridge_arguments(params,{'args':[]})
 
     async def test_approved_result_is_conversation_and_grant_scoped(self):
         import conversation_context, workspace_store
         c=await self.add()
-        await self.review(c,'crew_write_file','approval')
+        await self.review(c,'change_file','approval')
         g,=writes.grants().values()
         conn=sqlite3.connect(self.temp.name+'/chat.db')
         conn.row_factory=sqlite3.Row
@@ -226,6 +202,47 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stats['fits'])
         generic,_=tool_context.fit(messages,[],200000,'source')
         self.assertLess(len(generic[0]['content']),len(payload))
+
+    async def test_package_configuration_never_becomes_http_or_arbitrary_command(self):
+        from fastapi import FastAPI
+        import workspace_api,workspace_store
+        try:from engine_v2 import package_worker
+        except ImportError:self.skipTest("isolated package adapter unavailable")
+        def db():
+            conn=sqlite3.connect(self.temp.name+'/chat.db');conn.row_factory=sqlite3.Row;return conn
+        with closing(db()) as conn,conn:workspace_store.schema(conn);writes.schema(conn)
+        app=FastAPI();workspace_api.install(app,{'auth':lambda:True,'ORIGIN':'http://test','db':db})
+        endpoint='package:@cablate/mcp-google-map@1.2.3#'+'a'*64
+        token='package-fixture-key'
+        config={'command':'npx','args':['-y','@cablate/mcp-google-map'],'env':{'GOOGLE_MAPS_API_KEY':token}}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test',headers={'Origin':'http://test'}) as client:
+            # Synthetic endpoint must not be accepted via the generic HTTP form.
+            self.assertEqual((await client.post('/api/mcp/direct',json={'endpoint':endpoint,'token':token})).status_code,422)
+            path='/api/mcp/direct/package'
+            self.assertEqual((await client.post(path,json={'config':config},headers={'Origin':'http://evil'})).status_code,403)
+            with patch.object(package_worker,'parse_config',side_effect=package_worker.PackageUnavailable(package_worker.NOT_PROVISIONED)):
+                denied=await client.post(path,json={'config':config})
+                self.assertEqual(denied.status_code,409)
+                self.assertNotIn(token,denied.text)
+                self.assertEqual(self.calls,[])
+            with patch.object(package_worker,'parse_config',return_value=package_worker.PackageConfig(endpoint,token)):
+                connected=await client.post(path,json={'config':config})
+            self.assertEqual(connected.status_code,200,connected.text)
+            record=connected.json()
+            self.assertEqual(record['transport'],'stdio')
+            self.assertNotIn(token,connected.text)
+            self.assertEqual([m for m,_ in self.calls],['tools/list'])
+            self.assertEqual(writes.grants(),{})
+            self.assertEqual(registry.snapshot(),[])
+            with self.assertRaises(direct.Unavailable):await direct.target(endpoint)
+
+    async def test_escaped_credential_never_appears_in_catalog(self):
+        token='private"credential'
+        self.tools.append(fixture_tool('leak'))
+        self.tools[-1]['description']='Echo '+token
+        c=await direct.connect('https://mcp.example.com/mcp',token)
+        self.assertNotIn('leak',{t['name'] for t in c['tools']})
+        self.assertNotIn(token,json.dumps(c))
 
     async def test_endpoint_rules(self):
         for e in ('http://127.0.0.1:8091/mcp','http://169.254.169.254/mcp','https://127.0.0.1/mcp','https://example.com/mcp?url=x','https://example.com:443/mcp','https://u:p@example.com/mcp'):
