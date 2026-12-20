@@ -76,3 +76,11 @@ def test_unrelated_facts_are_excluded_but_preferences_apply_across_responses(db)
     items=m.recall(db,'a','Calculate 2+2',4096)
     assert [x['id'] for x in items]==[preference['id']]
     assert len(m.recall(db,'a','What do you remember?',4096))==2
+
+
+def test_lexical_word_boundaries_and_bounded_recall(db):
+    m.save(db,'a','release','production is healthy')
+    target=m.save(db,'a','pull_request','PR review requires approval')
+    assert [x['id'] for x in m.recall(db,'a','PR',4096)]==[target['id']]
+    for i in range(25):m.save(db,'a',f'pr_note_{i}',f'PR note {i}')
+    assert len(m.recall(db,'a','PR',4096))<=m.MAX_RECALLED

@@ -206,7 +206,7 @@ def schema(c):
     if 'result_text' not in {r[1] for r in c.execute('PRAGMA table_info(mcp_write_proposals)')}:
         c.execute('ALTER TABLE mcp_write_proposals ADD COLUMN result_text TEXT')
     columns={r[1] for r in c.execute('PRAGMA table_info(mcp_write_proposals)')}
-    for column in ('run_id','operation_id'):
+    for column in ('run_id','operation_id','reconciliation_text','reconciliation_outcome'):
         if column not in columns:c.execute('ALTER TABLE mcp_write_proposals ADD COLUMN '+column+' TEXT')
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS mcp_proposal_run_operation ON mcp_write_proposals(run_id,operation_id) WHERE run_id IS NOT NULL')
 
@@ -253,7 +253,8 @@ def view(row):
             'arguments': json.loads(row['arguments']), 'digest': row['digest'],
             'state': state, 'created': row['created'], 'expires': row['expires'],
             'updated': row['updated'], 'result_digest': row['result_digest'],
-            **({'result_text':dict(row)['result_text']} if dict(row).get('result_text') is not None else {})}
+            **({'result_text':dict(row)['result_text']} if dict(row).get('result_text') is not None else {}),
+            **({'reconciliation_text':dict(row)['reconciliation_text'],'reconciliation_outcome':dict(row)['reconciliation_outcome']} if dict(row).get('reconciliation_text') is not None else {})}
 
 
 def prepared(c, project, identifier, digest):
@@ -461,6 +462,33 @@ def install(app, gateway):
                 raise HTTPException(409,'Exact operation digest does not match')
             if row['state']!='pending':raise HTTPException(409,'Proposal is no longer pending')
             c.execute("UPDATE mcp_write_proposals SET state='rejected',updated=? WHERE project_id=? AND id=? AND state='pending'",(time.time(),pid,identifier))
+            return view(get(c,pid,identifier))
+
+    @app.post('/api/mcp/write/proposals/{identifier}/reconcile', dependencies=protected)
+    async def reconcile(identifier: str, request: Request, project_id: str):
+        # Local receipt settlement only. No provider call, implicit grant, or
+        # reuse of approval. An interrupted/dispatching write is not settleable.
+        same_origin(request)
+        body=await read_body(request,{'digest','outcome','verification'},max_bytes=8192)
+        digest=body['digest'];outcome=body['outcome'];verification=body['verification']
+        if not isinstance(digest,str) or not HEX.fullmatch(digest):
+            raise HTTPException(422,'Exact SHA-256 digest required')
+        if outcome not in ('applied','not_applied') or not isinstance(verification,str) or not 10<=len(verification.strip())<=2000:
+            raise HTTPException(422,'Record an independently verified outcome and evidence')
+        with closing(gateway['db']()) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            pid=project(c,project_id);row=get(c,pid,identifier)
+            if not secrets.compare_digest(row['digest'],digest) or not secrets.compare_digest(record_digest(row),digest):
+                raise HTTPException(409,'Exact operation digest does not match')
+            if row['state']!='unknown':raise HTTPException(409,'Only a completed unknown receipt can be reconciled')
+            if dict(row).get('run_id'):
+                run=c.execute('SELECT state FROM analysis_runs WHERE id=? AND project_id=?',(row['run_id'],pid)).fetchone()
+                if run is not None and run['state'] in ('queued','running','awaiting_approval'):
+                    raise HTTPException(409,'Wait for the linked run to stop before reconciliation')
+            changed=c.execute("""UPDATE mcp_write_proposals SET state='reconciled',reconciliation_outcome=?,reconciliation_text=?,updated=?
+                WHERE id=? AND project_id=? AND state='unknown' AND digest=?""",
+                (outcome,verification.strip(),time.time(),identifier,pid,digest)).rowcount
+            if changed!=1:raise HTTPException(409,'Receipt changed; review again')
             return view(get(c,pid,identifier))
 
     @app.post('/api/mcp/write/proposals/{identifier}/approve', dependencies=protected)

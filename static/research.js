@@ -143,7 +143,12 @@
       const args=node('pre'),digest=node('p'),receipt=node('pre'),actions=node('div',undefined,'approval-actions');
       detail.append(args,digest);receipt.hidden=true;const approve=node('button','Approve exact operation once'),reject=node('button','Reject');
       approve.type=reject.type='button';approve.disabled=reject.disabled=true;actions.append(approve,reject);
-      card.append(state,detail,actions,receipt);section.append(card);
+      const reconciliation=node('details'),reconSummary=node('summary','Reconcile verified outcome'),reconHint=node('p','Independently inspect the operation target first. This records your verification only; it never executes or retries a write.');
+      const outcome=node('select');for(const [value,label] of [['','Select verified outcome'],['not_applied','Verified not applied'],['applied','Verified applied']]){const opt=node('option',label);opt.value=value;outcome.append(opt);}
+      const verification=node('textarea');verification.placeholder='Describe the independent evidence (for example, a checked branch URL or exact read-back result).';verification.maxLength=2000;verification.setAttribute('aria-label','Independent verification evidence');
+      const settle=node('button','Record verified outcome');settle.type='button';settle.disabled=true;
+      reconciliation.append(reconSummary,reconHint,outcome,verification,settle);reconciliation.hidden=true;
+      card.append(state,detail,actions,receipt,reconciliation);section.append(card);
       let latest=null,pending=false,loading=false;
       const url='/api/mcp/write/proposals/'+encodeURIComponent(proposal.proposal_id)+'?project_id='+encodeURIComponent(pid);
       const current=()=>card.isConnected && (globalThis.CrewWorkspace?.project?.id || 'personal')===pid;
@@ -152,12 +157,14 @@
         latest=row;state.textContent=row.tool_name+' · '+row.state;
         args.textContent=JSON.stringify(row.arguments,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
         digest.textContent='SHA-256: '+row.digest+' · expires '+new Date(row.expires*1000).toLocaleString();
-        receipt.hidden=!row.result_text;receipt.textContent=row.result_text || '';
+        receipt.hidden=!(row.result_text||row.reconciliation_text);
+        receipt.textContent=[row.result_text,row.reconciliation_text?'User-verified '+row.reconciliation_outcome+': '+row.reconciliation_text:''].filter(Boolean).join('\n\n');
+        reconciliation.hidden=row.state!=='unknown';checkReconcile();
         actions.hidden=row.state!=='pending';approve.disabled=pending || !detail.open || row.state!=='pending';reject.disabled=pending || row.state!=='pending';
       }
       card.refreshApproval=async()=>{
         if(loading || pending || !current())return;
-        if(latest && !['pending','dispatching_or_unknown'].includes(latest.state))return;
+        if(latest && !['pending','dispatching_or_unknown','unknown'].includes(latest.state))return;
         loading=true;try{update(await (await request(url,{cache:'no-store'})).json());}catch(e){state.textContent='Approval status unavailable: '+e.message;}finally{loading=false;}
       };
       detail.addEventListener('toggle',()=>{approve.disabled=pending || !latest || latest.state!=='pending' || !detail.open;});
@@ -170,6 +177,17 @@
         catch(e){state.textContent='Outcome unavailable. Refresh status; do not repeat approval. '+e.message;latest=null;}
         finally{pending=false;await card.refreshApproval();if(latest)update(latest);}
       }
+      function checkReconcile(){settle.disabled=pending || !latest || latest.state!=='unknown' || !outcome.value || verification.value.trim().length<10 || !detail.open;}
+      detail.addEventListener('toggle',checkReconcile);outcome.addEventListener('change',checkReconcile);verification.addEventListener('input',checkReconcile);
+      settle.onclick=async()=>{
+        if(settle.disabled || !current())return;
+        if(!confirm('Record your independently verified outcome? This does not execute or resume the old write. New writes still need fresh approval.'))return;
+        pending=true;checkReconcile();
+        try{const target='/api/mcp/write/proposals/'+encodeURIComponent(proposal.proposal_id)+'/reconcile?project_id='+encodeURIComponent(pid);
+          update(await (await request(target,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({digest:proposal.digest,outcome:outcome.value,verification:verification.value.trim()})})).json());}
+        catch(e){state.textContent='Reconciliation failed: '+e.message;latest=null;}
+        finally{pending=false;await card.refreshApproval();if(latest)update(latest);}
+      };
       approve.onclick=()=>decide('approve');reject.onclick=()=>decide('reject');card.refreshApproval();
     }
   }

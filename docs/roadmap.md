@@ -420,3 +420,11 @@ Receipt continuation remains conversation-scoped and does not grant authority,
 prove a mutation, replay operations, or bypass independent Bridge host/release
 gates. Other MCP connectors retain their existing policy. CI and live staging
 must confirm the full running catalog; no live rollout is part of this change.
+
+### v0.16.1 — precision recall and safe receipt reconciliation
+
+- Bound automatic recalled notes to eight, rank semantic similarity relative to the strongest match, supplement with at most two strong exact lexical hits, and suppress duplicate topic notes in the recalled context (manual corrections first, newest otherwise). Retain existing project isolation, persisted embeddings, original notes, and byte budgets.
+- Downweight ubiquitous lexical words and use word boundaries. Retrieval still uses one embedding request, with no extra reasoning call. This is relevance ranking, not proof of resolution of every contradictory fact.
+- Add a user-authenticated, exact-digest reconciliation action on completed unknown write receipts, requiring independent verification evidence. Reconciliation records the user's attestation only; it neither replays the operation nor resumes the old run, and subsequent operations require fresh proposals and approval. In-flight dispatch remains blocked.
+- Use generic preflight guidance for provider-specific target identifiers and avoid irrelevant tool calls. No connector schema or grant changes. Read-only discovery verified the deployed Bridge accepts `crew-ai` but not `Prithvi7007/crew-ai`; the provider compatibility mismatch needs separate verification and release.
+- Verification: targeted ranking, isolation, budget, reconciliation, and no-replay regression tests; hosted CI and production deployment remain separate gates.
