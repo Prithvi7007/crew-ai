@@ -5,16 +5,7 @@ import math
 from .catalog import ToolRecord, APPROVAL_REQUIRED, READ, canonical_digest, classify_risk, schema_validator
 
 
-@dataclass(frozen=True)
-class ReviewedGrant:
-    project_id: str
-    server_id: str
-    tool_name: str
-    schema_digest: str
-    risk: str
-    revision: str
-    active: bool = True
-    risk_override: str | None = None
+from .grant_types import ReviewedGrant
 
 
 @dataclass(frozen=True)

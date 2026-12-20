@@ -484,3 +484,50 @@ Remaining: actual endpoint and credential lifecycle/reconnect integration,
 secure per-project grant migration, durable atomic dispatch, context-aware tool
 selection, LangGraph orchestration and checkpoints, UI diagnostics, real-model
 and production acceptance. V1 remains the only running engine.
+
+
+### Engine V2 Phase 2 — project grant registry and context-budgeted exposure (isolated)
+
+Base: merged Phase 1 PR #71, `30015f13e153851be6b8450b86755447fe13a69d`.
+See [Phase 2 plan](superpowers/plans/2026-12-20-engine-v2-phase-2.md).
+
+- `engine_v2/grant_store.py` defines an additive, caller-owned SQLite
+  schema for project/server/tool review, independent of the MCP SDK.
+  Reviews and revocations compare-and-swap exact revisions; connector
+  revision, schema digest and active state are bound to the grant.
+  Foreign key cascade follows the existing projects table.
+  It is NOT called on V1 database initialization or production.
+- `engine_v2/registry.py` intersects current validated catalog snapshots with
+  one current project-grant query; stale risk/schema/connection changes
+  require new review. An authenticated review adapter can bind explicit
+  review inputs to the current catalog before saving a grant.
+- `engine_v2/migration.py` is read-only. It maps the exact enabled V1
+  descriptor key and current owner/connection/review epoch to a matching
+  current tool; write and non-equivalent grants require fresh review.
+  It does not copy credentials, write scope, or permissions and does not apply
+  any migration. It operates on trusted caller-supplied V1 records and V2 snapshots.
+- `engine_v2/exposure.py` offers all authorized schemas if they fit; otherwise
+  ranks by provided semantic score or local lexical relevance, with a
+  `tool_search` capability for additional reviewed tools when it fits.
+  Budget is based on caller-supplied remaining context and policy fraction;
+  no fixed tool count, schema truncation, or regex intent routing.
+  Schema cost is exact serialized UTF-8 bytes, not model-token measurements.
+  Semantic embedding scores are an integration seam, not a verified live index.
+
+Evidence: local development executor ran **38 V2 tests passing**, including
+18 new Phase 2 tests; existing SDK warning persists. The SQLite tests use
+real SQLite with project FK and verify additive behavior, isolation, stale
+connector/schema denial, CAS/revocation and no V1 settings changes.
+The exposure test admits 150 tools when the budget fits without a hard
+count ceiling; overflow preserves the exact byte budget and only searches
+the supplied reviewed registry. Independent standards/spec reviews found
+a stale direct review epoch association and malformed schema digest failure;
+both reproduced and now pass regressions.
+
+No active routes, database migration, endpoint changes, deployed code, V1
+plugin policies, or inference configuration changed. Actual SDK clean-install
+compatibility is still unverified. UI preview, verified connector lifecycle,
+real semantic ranking measurements, atomic per-write claims and the
+new LangGraph run lifecycle remain integration gates. The reviewed grant
+store does not itself authenticate or dispatch; only trusted app code may
+call review/revoke with fresh catalog snapshots.
