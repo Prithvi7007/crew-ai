@@ -53,8 +53,7 @@ def unit(vector):
 
 async def embeddings(ollama,model,texts):
     async with httpx.AsyncClient(timeout=httpx.Timeout(20,connect=5),trust_env=False,follow_redirects=False) as client:
-        # The same configured private Ollama gateway used by chat. Do not pull
-        # models, send to another provider, or retain a second model in VRAM.
+        # Operator-selected private embedding endpoint. Never download models or forward notes elsewhere.
         response=await client.post(ollama+'/api/embed',json={'model':model,'input':[clip(t) for t in texts],'truncate':True,'keep_alive':0})
         response.raise_for_status()
         if len(response.content)>8*1024*1024:raise ValueError('Embedding response too large')
@@ -65,17 +64,41 @@ async def embeddings(ollama,model,texts):
     return vectors
 
 
-def choose(query_vector, rows, vectors, lexical, budget):
+def choose(query_vector, rows, vectors, lexical, budget, query=""):
     scores={r['id']:sum(a*b for a,b in zip(query_vector,v)) for r,v in zip(rows,vectors)}
-    lexical_ids={r['id'] for r in lexical}
-    eligible=[r for r in rows if scores[r['id']]>=MIN_SIMILARITY or r['id'] in lexical_ids or r['kind']=='preference']
-    # Keep lexical/manual preference fallback; use semantic relevance to
-    # retrieve paraphrased facts that keyword matching alone misses.
-    eligible.sort(key=lambda r:(scores[r['id']]+(0.12 if r['id'] in lexical_ids else 0.0),r['kind']=='preference',r['updated'],r['id']),reverse=True)
-    selected=[]
-    for r in eligible:
-        if len(memory_store.context(selected+[r]).encode())<=budget:selected.append(r)
-    return selected
+    vector_by_id={r['id']:v for r,v in zip(rows,vectors)}
+    lexical_scores=memory_store.lexical_scores(rows,query) if query else {r['id']:1 for r in lexical}
+    max_lex=max(lexical_scores.values(),default=0)
+    def lex(r):return lexical_scores.get(r['id'],0)/max_lex if max_lex else 0
+    best=max(scores.values(),default=0)
+    threshold=max(MIN_SIMILARITY,best-.18)
+    def priority(r):return (scores[r['id']]+.10*lex(r),r.get('origin')=='manual',r['updated'],r['id'])
+    ranked=sorted(rows,key=priority,reverse=True)
+    strong=[r for r in ranked if scores[r['id']]>=threshold]
+    # Exact identifiers can survive a weak embedding, but never append every
+    # keyword hit. Limit supplementary lexical notes to two.
+    exact=sorted([r for r in ranked if r not in strong and lex(r)>=.65],key=lambda r:(lex(r),priority(r)),reverse=True)[:2]
+    preferences=[r for r in sorted(ranked,key=lambda r:(r.get('origin')=='manual',r['updated'],r['id']),reverse=True)
+                 if r['kind']=='preference' and r not in strong and r not in exact][:memory_store.MAX_GLOBAL_PREFERENCES]
+    candidates=sorted(strong+exact,key=priority,reverse=True)
+    if memory_store.inventory(query):
+        candidates=sorted(rows,key=lambda r:(r.get('origin')=='manual',r['updated'],r['id']),reverse=True);preferences=[]
+    def duplicate(a,b):
+        if memory_store.canonical(a['text'])==memory_store.canonical(b['text']):return True
+        ka,kb=memory_store.terms(a['key']),memory_store.terms(b['key'])
+        same_topic=bool(ka and kb and len(ka&kb)/len(ka|kb)>=.6)
+        return same_topic and sum(x*y for x,y in zip(vector_by_id[a['id']],vector_by_id[b['id']]))>=.92
+    # Merge near-duplicate recall candidates, not the underlying stored facts.
+    # Prefer explicit corrections, otherwise the newest note on the same topic.
+    distinct=[]
+    for r in candidates+preferences:
+        match=next((i for i,p in enumerate(distinct) if duplicate(r,p)),None)
+        if match is None:distinct.append(r)
+        else:
+            old=distinct[match]
+            if (r.get('origin')=='manual',r['updated'],r['id'])>(old.get('origin')=='manual',old['updated'],old['id']):
+                distinct[match]=r
+    return memory_store.bounded(distinct,budget)
 
 
 def pack(vector):
@@ -128,10 +151,14 @@ async def recall(gateway, req, budget, lexical, revision, mode):
                 vectors[row['id']]=vector
         compatible=[r for r in rows if r['id'] in vectors and len(vectors[r['id']])==len(query)]
         # Exact cosine over the persisted project corpus; lexical and preferences remain eligible when backfill is incomplete.
-        by_id={r['id']:r for r in choose(query,compatible,[vectors[r['id']] for r in compatible],lexical,budget)}
-        chosen=list(by_id.values())
-        for row in lexical:
-            if row['id'] not in by_id and len(memory_store.context(chosen+[row]).encode())<=budget:chosen.append(row)
-        return chosen,{'method':'hybrid','model':model,'candidates':len(compatible),'indexed':len(compatible),'total':len(rows),'backfill_complete':len(compatible)==len(rows)}
+        chosen=choose(query,compatible,[vectors[r['id']] for r in compatible],lexical,budget,req.content)
+        # Unindexed notes can supplement only available slots on first backfill;
+        # indexed low-confidence keyword matches cannot bypass hybrid ranking.
+        known={r['id'] for r in compatible}
+        if len(chosen)<memory_store.MAX_RECALLED:
+            missing_lexical=[r for r in lexical if r['id'] not in known][:2]
+            chosen=memory_store.bounded(chosen+missing_lexical,budget)
+        return chosen,{'method':'hybrid','model':model,'candidates':len(compatible),'indexed':len(compatible),'total':len(rows),'selected':len(chosen),'backfill_complete':len(compatible)==len(rows),'ranking':'bounded semantic + exact lexical + deduplication'}
+
     except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError,asyncio.TimeoutError,struct.error):
         return lexical,{'method':'lexical','reason':'Local embedding retrieval unavailable'}

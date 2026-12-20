@@ -110,3 +110,30 @@ def test_persistent_embeddings_search_old_notes_and_invalidate(tmp_path,monkeypa
         revision=memory_store.epoch(c,'personal')
     asyncio.run(semantic.recall(gateway,req,4096,[],revision,'auto'))
     assert len(calls[-1])==2
+
+
+def test_recall_caps_and_deduplicates_relevant_history():
+    old={'id':1,'key':'deployment_version','text':'Current release is v0.15.0','kind':'fact','origin':'automatic','updated':1}
+    new={'id':2,'key':'deployment_current_version','text':'Current release is v0.16.0','kind':'fact','origin':'automatic','updated':2}
+    rows=[old,new]+[{'id':i,'key':f'project_note_{i}','text':f'Project fact {i}','kind':'fact','origin':'automatic','updated':i} for i in range(3,33)]
+    # The two release facts are semantic near duplicates on overlapping keys.
+    vectors=[[1,0],[1,0]]+[[.8,.6]]*30
+    selected=semantic.choose([1,0],rows,vectors,rows,4096,'What is the deployment version and project status?')
+    assert len(selected)<=memory_store.MAX_RECALLED
+    assert new in selected and old not in selected
+
+
+def test_unrelated_keyword_hits_do_not_expand_semantic_recall():
+    rows=[{'id':1,'key':'spending_limit','text':'The cap is 500 dollars.','kind':'fact','updated':1}]
+    rows.extend({'id':i,'key':f'operation_{i}','text':f'Project usage note {i}','kind':'fact','updated':i} for i in range(2,40))
+    selected=semantic.choose([1,0],rows,[[1,0]]+[[0,1]]*38,rows,4096,'Project spending limit')
+    assert selected[0]['id']==1
+    assert len(selected)<=3
+
+
+def test_manual_correction_wins_over_near_duplicate():
+    rows=[
+        {'id':1,'key':'preferred_model','text':'Use model A','kind':'preference','origin':'manual','updated':1},
+        {'id':2,'key':'preferred_model_name','text':'Use model B','kind':'preference','origin':'automatic','updated':2},
+    ]
+    assert semantic.choose([1,0],rows,[[1,0],[1,0]],[],4096,'preferred model')==[rows[0]]

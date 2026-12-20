@@ -2,6 +2,7 @@
 import json
 import re
 import time
+from collections import Counter
 from fastapi import HTTPException
 
 
@@ -115,24 +116,60 @@ def context(items):
     return json.dumps([{'id':x['id'],'key':x['key'],'text':x['text']} for x in items],ensure_ascii=False,separators=(',',':'))
 
 
+MAX_RECALLED = 8
+MAX_GLOBAL_PREFERENCES = 2
+STOP_WORDS = frozenset("""what is the for this that a an do you our my me of to and or how should we i
+please use make get can will could would your it all from with in on by be as at are was were
+have has had not no yes also then after before into about need want now test task run current
+actual only every each step first next same perform directly using results result""".split())
+
+
+def terms(text):
+    # Word boundaries avoid substring hits (e.g. "pr" inside "production").
+    return set(re.findall(r"[\w]+",str(text).casefold().replace("_"," "))) - STOP_WORDS
+
+
+def inventory(query):
+    return bool(re.search(r"^\s*(?:what (?:do you |did you )?remember|(?:list|show)(?: me)? (?:all |my |the )?(?:saved |project )?(?:memories|memory|notes))\b",query,re.I))
+
+
+def lexical_scores(rows,query):
+    q=terms(query)
+    if not q:return {}
+    # Discount terms appearing in most notes. Shared repository/project words
+    # cannot by themselves qualify every related historical instruction.
+    tokens={r['id']:terms(r['key']+' '+r['text']) for r in rows}
+    hits={i:q & words for i,words in tokens.items()}
+    frequencies=Counter(t for words in hits.values() for t in words)
+    return {i:sum(1/(1+frequencies[t])**.5 for t in words) for i,words in hits.items()}
+
+
+def canonical(text):
+    return ' '.join(re.findall(r'\w+',text.casefold()))
+
+
+def bounded(rows,budget,limit=MAX_RECALLED):
+    selected=[];seen=set()
+    for row in rows:
+        normalized=canonical(row.get('text',''))
+        if normalized and normalized in seen:continue
+        if len(context(selected+[row]).encode())<=budget:
+            selected.append(row);seen.add(normalized)
+        if len(selected)>=limit:break
+    return selected
+
+
 def recall(c,project_id,query,budget):
     pid=scope(c,project_id)
     if budget<2:return []
-    stop={'what','is','the','for','this','that','a','an','do','you','our','my','me','of','to','and','or','how','should','we','i'}
-    terms=[t for t in dict.fromkeys(re.findall(r'\w+',query.casefold())) if t not in stop]
-    inventory=bool(re.search(r'\b(remember|memories|memory)\b',query,re.I))
-    # json_each keeps SQL expression depth constant even for every word of a valid20K-character message.
-    rows=c.execute("""WITH ranked AS (
-        SELECT *, (SELECT count(*) FROM json_each(?) AS term
-                   WHERE instr(lower(project_memories.key||' '||project_memories.text),term.value)>0) AS relevance
-        FROM project_memories WHERE project_id=?)
-        SELECT * FROM ranked WHERE relevance>0 OR kind='preference' OR ?
-        ORDER BY relevance DESC,(kind='preference') DESC,updated DESC,id DESC""",(json.dumps(terms),pid,inventory))
-    chosen=[]
-    for row in rows:
-        item=dict(row)
-        if len(context(chosen+[item]).encode())<=budget:chosen.append(item)
-    return chosen
+    rows=[dict(r) for r in c.execute('SELECT * FROM project_memories WHERE project_id=? ORDER BY updated DESC,id DESC',(pid,))]
+    scores=lexical_scores(rows,query)
+    ranked=sorted(rows,key=lambda r:(scores.get(r['id'],0),r['origin']=='manual',r['updated'],r['id']),reverse=True)
+    if inventory(query):return bounded(ranked,budget)
+    best=max(scores.values(),default=0)
+    relevant=[r for r in ranked if scores.get(r['id'],0)>0 and scores[r['id']]>=best*.45]
+    prefs=[r for r in ranked if r['kind']=='preference' and r not in relevant][:MAX_GLOBAL_PREFERENCES]
+    return bounded(relevant[:MAX_RECALLED-len(prefs)]+prefs,budget)
 
 
 def capture(c,project_id,conversation_id,message_id,candidates,user_text,expected_epoch):

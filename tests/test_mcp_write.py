@@ -174,3 +174,31 @@ def test_invalid_catalog_fails_closed(setup, monkeypatch):
     assert client.get('/api/mcp/write/grants?project_id=personal').status_code == 503
     assert propose(client).status_code == 403
     assert not calls
+
+
+def test_unknown_reconciliation_records_user_evidence_without_dispatch(setup,monkeypatch):
+    client,calls=setup
+    p=propose(client).json()
+    url=BASE+'/'+p['id']+'/reconcile'
+    body={'digest':p['digest'],'outcome':'not_applied','verification':'Independently inspected the target; file was unchanged.'}
+    def reconcile(data=body,headers=ORIGIN,project='personal'):
+        return client.post(url,params={'project_id':project},headers=headers,json=data)
+    assert reconcile().status_code==409  # pending must never be reconciled
+    async def uncertain(endpoint,token,method,params,**kwargs):
+        calls.append((method,params))
+        if method=='tools/list':return {'tools':[REMOTE]}
+        return {'isError':True,'content':[{'type':'text','text':'Unsupported repository'}]}
+    monkeypatch.setattr(mcp_transport,'rpc',uncertain)
+    assert approval(client,p).json()['state']=='unknown'
+    assert propose(client).status_code==409
+    assert reconcile({**body,'digest':'0'*64}).status_code==409
+    assert reconcile({**body,'verification':'bad'}).status_code==422
+    assert reconcile(headers={}).status_code==403
+    other=client.post('/api/projects',json={'name':'Other'}).json()['id']
+    assert reconcile(project=other).status_code==404
+    r=reconcile();assert r.status_code==200,r.text
+    receipt=r.json();assert receipt['state']=='reconciled' and receipt['reconciliation_outcome']=='not_applied'
+    assert receipt['reconciliation_text']==body['verification'] and receipt['digest']==p['digest']
+    assert reconcile().status_code==409 and approval(client,p).status_code==409
+    q=propose(client).json();assert q['state']=='pending' and q['digest']!=p['digest']
+    assert len(writes(calls))==1
