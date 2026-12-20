@@ -1,0 +1,10 @@
+# Engine V2 browser and real connector acceptance
+
+Baseline: merged PR #74, c10ce9825d0d4a8df3f7a72a1774dbd77fb8d4d8. Production remains untouched.
+
+1. Run the combined dependency suite with no skips. Existing deterministic and live-Qwen synthetic Phase 6 evidence is retained.
+2. Run opt-in `python scripts/engine_v2_acceptance.py --browser` with real Chromium from the isolated staging environment. The browser renders the complete real application and sends real app API requests through an authenticated in-process ASGI TestClient. The deterministic model and synthetic connector are fixture-only; no deployed HTTP service, connection to the inference backend, or production data. Default-off, grant confirmation, model selection, read receipt, reload during approval, exact argument/digest, dismiss/accept, mobile dialog, single dispatch and JavaScript errors are checked. No cross-origin requests.
+3. Separately run opt-in `python scripts/engine_v2_acceptance.py --bridge-read` only with explicit user approval of the exact command. It configures the one existing local Development Bridge endpoint in a new credential-free temporary database. Real SDK discovery, review, exact scope, model-proposed `crew_repo_status({"repository":"crew-ai"})`, durable claim and result are verified. If the endpoint does not advertise read-only annotations, require an exact operation approval confined to that already user-approved status read. No write, retry, arbitrary command, alternate endpoint, production credential, or result payload logging. The test model is deterministic; it cannot select any other tool.
+4. Real authenticated third-party plugins and deployed staging HTTP remain separate gates. This does not change connector policy or production activation.
+
+Ruling: ASGI interception exercises the production browser bundle and authenticated API without opening an HTTP listener on the VPS; it validates browser behavior, not network proxy configuration. Ruling: use the existing local Bridge as the first actual connector, not production credentials or invented external credentials. A successful Bridge result does not establish third-party compatibility.
