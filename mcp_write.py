@@ -205,6 +205,23 @@ def schema(c):
         result_digest TEXT)""")
     if 'result_text' not in {r[1] for r in c.execute('PRAGMA table_info(mcp_write_proposals)')}:
         c.execute('ALTER TABLE mcp_write_proposals ADD COLUMN result_text TEXT')
+    columns={r[1] for r in c.execute('PRAGMA table_info(mcp_write_proposals)')}
+    for column in ('run_id','operation_id'):
+        if column not in columns:c.execute('ALTER TABLE mcp_write_proposals ADD COLUMN '+column+' TEXT')
+    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS mcp_proposal_run_operation ON mcp_write_proposals(run_id,operation_id) WHERE run_id IS NOT NULL')
+
+
+def run_receipts(c,project,run_id):
+    return [{**view(row),'revision':row['revision']} for row in c.execute('SELECT * FROM mcp_write_proposals WHERE project_id=? AND run_id=? ORDER BY created,id',(project,run_id))]
+
+
+def run_ready(c,project,run_id):
+    rows=run_receipts(c,project,run_id)
+    return bool(rows) and all(r['state'] not in ('pending','dispatching_or_unknown') for r in rows)
+
+
+def reject_run(c,project,run_id):
+    c.execute("UPDATE mcp_write_proposals SET state='rejected',updated=? WHERE project_id=? AND run_id=? AND state='pending'",(time.time(),project,run_id))
 
 
 def record_digest(row):
@@ -248,6 +265,10 @@ def prepared(c, project, identifier, digest):
     if c.execute("SELECT 1 FROM mcp_write_proposals WHERE project_id=? AND grant_key=? AND id<>? AND state IN ('unknown','dispatching')",
                  (project,row['grant_key'],identifier)).fetchone():
         raise HTTPException(409, 'Unresolved operation on this grant; reconcile before proceeding')
+    if dict(row).get('run_id'):
+        run=c.execute('SELECT state FROM analysis_runs WHERE project_id=? AND id=?',(project,row['run_id'])).fetchone()
+        if run is None or run['state'] not in ('running','awaiting_approval'):
+            raise HTTPException(409,'Associated run is not awaiting approval')
     grant = authorized(project, row['grant_key'])
     if grant.revision != row['revision'] or grant.tool_name != row['tool_name']:
         raise Denied('Write grant changed; review a new proposal')
@@ -342,7 +363,7 @@ def proposal_model_arguments(descriptor, args):
     return args
 
 
-async def create_proposal(db, pid, key, arguments, *, expected_revision=None):
+async def create_proposal(db, pid, key, arguments, *, expected_revision=None, run_id=None, operation_id=None):
     """Only discovery and durable pending recording. Never calls tools/call."""
     with closing(db()) as c:
         workspace_store.project(c, pid)
@@ -355,11 +376,19 @@ async def create_proposal(db, pid, key, arguments, *, expected_revision=None):
     row = {'id': secrets.token_hex(24), 'project_id': pid, 'grant_key': grant.key,
            'revision': grant.revision, 'tool_name': grant.tool_name, 'description': grant.description,
            'arguments': mcp_registry.canonical(arguments).decode(), 'state': 'pending',
-           'created': now, 'expires': now + TTL, 'updated': now, 'result_digest': None}
+           'created': now, 'expires': now + TTL, 'updated': now, 'result_digest': None, 'run_id':run_id, 'operation_id':operation_id}
     row['digest'] = record_digest(row)
     with closing(db()) as c, c:
         c.execute('BEGIN IMMEDIATE')
         workspace_store.project(c, pid)
+        if run_id:
+            run=c.execute('SELECT state FROM analysis_runs WHERE id=? AND project_id=?',(run_id,pid)).fetchone()
+            if not run or run['state']!='running' or not operation_id:raise Denied('Run is not active')
+            existing=c.execute('SELECT * FROM mcp_write_proposals WHERE project_id=? AND run_id=? AND operation_id=?',(pid,run_id,operation_id)).fetchone()
+            if existing:
+                if existing['grant_key']!=grant.key or existing['revision']!=grant.revision or existing['arguments']!=row['arguments']:
+                    raise Denied('Recorded proposal arguments changed')
+                return view(existing)
         if c.execute("""SELECT 1 FROM mcp_write_proposals WHERE project_id=? AND grant_key=?
             AND (state IN ('unknown','dispatching') OR (arguments=? AND state='pending' AND expires>?))""",
             (pid, grant.key, row['arguments'], now)).fetchone():
@@ -367,8 +396,8 @@ async def create_proposal(db, pid, key, arguments, *, expected_revision=None):
         if authorized(pid, grant.key) != grant:
             raise Denied('Write grant changed')
         c.execute("""INSERT INTO mcp_write_proposals
-            (id,project_id,grant_key,revision,tool_name,description,arguments,digest,state,created,expires,updated,result_digest)
-            VALUES (:id,:project_id,:grant_key,:revision,:tool_name,:description,:arguments,:digest,:state,:created,:expires,:updated,:result_digest)""", row)
+            (id,project_id,grant_key,revision,tool_name,description,arguments,digest,state,created,expires,updated,result_digest,run_id,operation_id)
+            VALUES (:id,:project_id,:grant_key,:revision,:tool_name,:description,:arguments,:digest,:state,:created,:expires,:updated,:result_digest,:run_id,:operation_id)""", row)
         return view(row)
 
 
@@ -421,6 +450,19 @@ def install(app, gateway):
         with closing(gateway['db']()) as c:
             return view(get(c, project(c, project_id), identifier))
 
+    @app.post('/api/mcp/write/proposals/{identifier}/reject', dependencies=protected)
+    async def reject(identifier: str, request: Request, project_id: str):
+        same_origin(request)
+        body=await read_body(request,{'digest'})
+        with closing(gateway['db']()) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            pid=project(c,project_id);row=get(c,pid,identifier)
+            if not isinstance(body['digest'],str) or not secrets.compare_digest(row['digest'],body['digest']):
+                raise HTTPException(409,'Exact operation digest does not match')
+            if row['state']!='pending':raise HTTPException(409,'Proposal is no longer pending')
+            c.execute("UPDATE mcp_write_proposals SET state='rejected',updated=? WHERE project_id=? AND id=? AND state='pending'",(time.time(),pid,identifier))
+            return view(get(c,pid,identifier))
+
     @app.post('/api/mcp/write/proposals/{identifier}/approve', dependencies=protected)
     async def approve(identifier: str, request: Request, project_id: str):
         same_origin(request)
@@ -438,6 +480,7 @@ def install(app, gateway):
                 c.execute('BEGIN IMMEDIATE')
                 project(c, pid)
                 latest, checked = prepared(c, pid, identifier, digest)
+                row=get(c,pid,identifier)
                 if latest != grant or checked != args:
                     raise Denied('Write policy or proposal changed')
                 changed = c.execute("""UPDATE mcp_write_proposals SET state='dispatching',updated=?
@@ -461,10 +504,9 @@ def install(app, gateway):
                 if result.get('isError') is False:
                     result_digest = mcp_registry.digest(result)
                     state = 'acknowledged'
-                # Only the private Bridge: keep bounded provider result text,
-                # including errors, so ticket/job IDs can be reconciled.
+                # Bounded approved direct-connector response for linked runs; retain existing legacy Bridge behavior.
                 import mcp_direct
-                if grant.direct_id and grant.endpoint==mcp_direct.LOCAL:
+                if dict(row).get('run_id') or (grant.direct_id and grant.endpoint==mcp_direct.LOCAL):
                     text='\n'.join(p['text'] for p in content)
                     if grant.token:text=text.replace(grant.token,'[REDACTED]')
                     data=text.encode()

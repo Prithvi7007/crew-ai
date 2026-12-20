@@ -29,6 +29,8 @@ class DispatchRequest:
     provenance: dict | None = None
     mcp_tool: dict | None = None
     write_proposal: dict | None = None
+    run_id: str | None = None
+    operation_id: str | None = None
 
 
 async def _handle_search(request: DispatchRequest, *, writer, db) -> dict:
@@ -105,10 +107,10 @@ async def _handle_proposal(request: DispatchRequest, *, writer, db) -> dict:
     try:
         if not frozen or not request.project_id:raise mcp_write.Denied('Missing pinned proposal scope')
         row=await mcp_write.create_proposal(db,request.project_id,frozen['grant_key'],request.args,
-                                           expected_revision=frozen['digest'])
+                                           expected_revision=frozen['digest'],run_id=request.run_id,operation_id=request.operation_id)
         # Never return credentials, mutation receipts or source content; this is only a pending record.
         result={'proposal_id':row['id'],'digest':row['digest'],'state':'pending',
-                'message':'No write executed. Review exact arguments in Plugins → Write approvals.'}
+                'message':'No write executed. Review the exact arguments in the chat approval card or Plugins → Write approvals.'}
     except (mcp_write.Denied,HTTPException) as exc:
         result={'error':str(exc.detail) if isinstance(exc,HTTPException) else str(exc)}
     return {'kind':'mcp_proposal','result':result}

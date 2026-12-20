@@ -69,11 +69,11 @@ def scope(kind, alias):
 
 
 def conversation_busy(c, identifier):
-    return any(json.loads(row[0]).get('conversation_id')==identifier for row in c.execute("SELECT request_json FROM analysis_runs WHERE state IN ('queued','running')"))
+    return any(json.loads(row[0]).get('conversation_id')==identifier for row in c.execute("SELECT request_json FROM analysis_runs WHERE state IN ('queued','running','awaiting_approval')"))
 
 
 def file_busy(c, identifier):
-    for row in c.execute("SELECT request_json FROM analysis_runs WHERE state IN ('queued','running')"):
+    for row in c.execute("SELECT request_json FROM analysis_runs WHERE state IN ('queued','running','awaiting_approval')"):
         if identifier in json.loads(row[0]).get('file_ids',[]):
             return True
     return False

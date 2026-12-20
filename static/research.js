@@ -128,15 +128,50 @@
     } catch { return null; }
   }
   function renderWriteProposals(parent,evidence){
-    parent.querySelector('.write-proposal-evidence')?.remove();
-    if(!evidence.write_proposals?.length)return;
-    const section=node('section',undefined,'write-proposal-evidence');
-    section.append(node('strong','Write proposal prepared — no write executed by the model'));
-    for(const proposal of evidence.write_proposals){
-      section.append(node('p','Proposal '+proposal.proposal_id+' · exact SHA-256 '+proposal.digest));
+    const proposals=evidence.write_proposals || [];
+    let section=parent.querySelector('.write-proposal-evidence');
+    if(!proposals.length){section?.remove();return;}
+    if(!section){section=node('section',undefined,'write-proposal-evidence');section.append(node('strong','Operation approvals'));parent.append(section);}
+    const pid=globalThis.CrewWorkspace?.project?.id || 'personal';
+    for(const proposal of proposals){
+      if(!proposal.proposal_id || !proposal.digest)continue;
+      let card=[...section.querySelectorAll('.approval-card')].find(el=>el.dataset.proposalId===proposal.proposal_id);
+      if(card){card.refreshApproval?.();continue;}
+      card=node('section',undefined,'approval-card');card.dataset.proposalId=proposal.proposal_id;
+      const state=node('p','Loading exact approved operation…'),detail=node('details');
+      const heading=node('summary','Review exact arguments and SHA-256');detail.append(heading);
+      const args=node('pre'),digest=node('p'),receipt=node('pre'),actions=node('div',undefined,'approval-actions');
+      detail.append(args,digest);receipt.hidden=true;const approve=node('button','Approve exact operation once'),reject=node('button','Reject');
+      approve.type=reject.type='button';approve.disabled=reject.disabled=true;actions.append(approve,reject);
+      card.append(state,detail,actions,receipt);section.append(card);
+      let latest=null,pending=false,loading=false;
+      const url='/api/mcp/write/proposals/'+encodeURIComponent(proposal.proposal_id)+'?project_id='+encodeURIComponent(pid);
+      const current=()=>card.isConnected && (globalThis.CrewWorkspace?.project?.id || 'personal')===pid;
+      function update(row){
+        if(!current() || row.id!==proposal.proposal_id || row.digest!==proposal.digest || row.project_id!==pid)return;
+        latest=row;state.textContent=row.tool_name+' · '+row.state;
+        args.textContent=JSON.stringify(row.arguments,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+        digest.textContent='SHA-256: '+row.digest+' · expires '+new Date(row.expires*1000).toLocaleString();
+        receipt.hidden=!row.result_text;receipt.textContent=row.result_text || '';
+        actions.hidden=row.state!=='pending';approve.disabled=pending || !detail.open || row.state!=='pending';reject.disabled=pending || row.state!=='pending';
+      }
+      card.refreshApproval=async()=>{
+        if(loading || pending || !current())return;
+        if(latest && !['pending','dispatching_or_unknown'].includes(latest.state))return;
+        loading=true;try{update(await (await request(url,{cache:'no-store'})).json());}catch(e){state.textContent='Approval status unavailable: '+e.message;}finally{loading=false;}
+      };
+      detail.addEventListener('toggle',()=>{approve.disabled=pending || !latest || latest.state!=='pending' || !detail.open;});
+      async function decide(action){
+        if(pending || !current() || !latest || latest.state!=='pending' || (action==='approve' && !detail.open))return;
+        if(action==='approve'&&!confirm('Execute the exact reviewed operation once? Unknown results must not be retried.'))return;
+        pending=true;approve.disabled=reject.disabled=true;
+        try{const target='/api/mcp/write/proposals/'+encodeURIComponent(proposal.proposal_id)+'/'+action+'?project_id='+encodeURIComponent(pid);
+          update(await (await request(target,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({digest:proposal.digest}),signal:AbortSignal.timeout(160000)})).json());}
+        catch(e){state.textContent='Outcome unavailable. Refresh status; do not repeat approval. '+e.message;latest=null;}
+        finally{pending=false;await card.refreshApproval();if(latest)update(latest);}
+      }
+      approve.onclick=()=>decide('approve');reject.onclick=()=>decide('reject');card.refreshApproval();
     }
-    section.append(node('p','Review the exact arguments and current status in Plugins → Write approvals.'));
-    parent.append(section);
   }
   function renderSources(parent, evidence) {
     renderWriteProposals(parent,evidence);
@@ -262,6 +297,7 @@
     refresh,
     setBusy(value) { busy = value; controls(); },
     reset() { ++refreshSeq; pending=false;selected.clear();byId('web-search').checked=false;byId('allow-python').checked=false;byId('github-read').checked=false;renderFiles(); },
+    refreshApprovals(parent){for(const card of parent.querySelectorAll('.approval-card'))card.refreshApproval?.();},
     render(parent, evidence) {
       if(evidence.context)renderContext(parent,evidence.context);
       renderMemory(parent,evidence.memory);

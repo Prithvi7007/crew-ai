@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 import workspace_store as store
 import agent_ledger
+import mcp_write
 import agent_workflow
 import model_backend
 import tool_routing
@@ -145,12 +146,14 @@ class Runs:
                     elif kind=='context':evidence['context']=item['allocation']
                     elif kind=='context_compaction':evidence['context_compaction']=item['report']
                     elif kind=='memory':evidence['memory']=item['memory']
+                    elif kind=='approval_wait':
+                        done=True;evidence.update(item['evidence']);updates.update(state='awaiting_approval',evidence_json=json.dumps(evidence,ensure_ascii=False))
                     elif kind=='done':
                         done=True;updates.update(state='completed',conversation_id=item['conversation_id'],metrics_json=json.dumps(item['metrics']))
                     elif kind=='error':updates.update(state='failed',error=str(item.get('message','Generation failed')))
                     elif kind=='cancelled':updates.update(state='cancelled',error=item.get('message'))
                     if kind in {'sources','tool_result','context','memory','context_compaction'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
-                    if first_delta or time.monotonic()-last>=.25 or kind in {'workflow','model_progress','tool_start','tool_result','done','error','cancelled'}:
+                    if first_delta or time.monotonic()-last>=.25 or kind in {'workflow','model_progress','tool_start','tool_result','done','error','cancelled','approval_wait'}:
                         self.flush(identifier,events,updates);last=time.monotonic()
             if not done and 'state' not in updates:
                 with closing(self.b['db']()) as c:
@@ -177,7 +180,10 @@ class Runs:
 
     async def worker(self):
         while not self.stopping:
-            with closing(self.b['db']()) as c:
+            with closing(self.b['db']()) as c,c:
+                for waiting in c.execute("SELECT id,project_id FROM analysis_runs WHERE state='awaiting_approval' AND application_revision=? ORDER BY updated",(self.b['REVISION'],)).fetchall():
+                    if mcp_write.run_ready(c,waiting['project_id'],waiting['id']):
+                        c.execute("UPDATE analysis_runs SET state='queued',response='',updated=? WHERE id=? AND state='awaiting_approval'",(time.time(),waiting['id']))
                 row=c.execute("SELECT id FROM analysis_runs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
             if not row:
                 await asyncio.sleep(.2);continue
@@ -196,6 +202,7 @@ class Runs:
             row=self.row(c,identifier,project_id)
             if row['state'] in TERMINAL:return self.public(row)
             if row['state']=='queued' or identifier!=self.current:
+                mcp_write.reject_run(c,row['project_id'],identifier)
                 c.execute("UPDATE analysis_runs SET state='cancelled',updated=? WHERE id=?",(time.time(),identifier))
                 return {'id':identifier,'state':'cancelled'}
         task=self.execution
@@ -236,6 +243,7 @@ def install(app,gateway):
         async with previous(application):
             manager.stopping=False
             with closing(gateway['db']()) as c,c:
+                c.execute("UPDATE mcp_write_proposals SET state='unknown',updated=? WHERE state='dispatching'",(time.time(),))
                 c.execute("UPDATE analysis_runs SET state='interrupted',error='Server restarted during execution. Retry explicitly; Python was not replayed.',updated=? WHERE state='running'",(time.time(),))
             async with aiosqlite.connect(str(gateway['DB'].with_suffix('.graph.sqlite3'))) as conn:
                 manager.saver=AsyncSqliteSaver(conn,serde=JsonPlusSerializer(allowed_msgpack_modules=[]))

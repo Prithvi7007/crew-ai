@@ -307,3 +307,10 @@ input[type=file]::file-selector-button {font:inherit;border:1px solid #46554c;bo
 .mcp-direct-form {display:grid;gap:8px;margin:12px 0;}
 .mcp-direct-form input {width:100%;min-width:0;}
 #mcp-direct-list .plugin-card {margin-top:8px;}
+
+#messages{overflow-anchor:none}
+.jump-row{position:relative;height:0;display:flex;justify-content:center;z-index:3}
+#jump-to-bottom{position:absolute;bottom:12px;border:1px solid var(--border);border-radius:100px;background:var(--panel);padding:7px 14px;box-shadow:0 2px 10px #0005}
+#jump-to-bottom[hidden]{display:none}
+.write-proposal-evidence .approval-card{border-top:1px solid var(--border);padding:10px 0}
+.write-proposal-evidence .approval-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}

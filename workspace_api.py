@@ -271,7 +271,7 @@ def install(app,gateway):
         if identifier=='personal':raise HTTPException(409,'Personal is the default workspace. Delete its files and chats individually.')
         with closing(gateway['db']()) as c,c:
             store.project(c,identifier)
-            active=c.execute("SELECT 1 FROM analysis_runs WHERE project_id=? AND state IN ('queued','running')",(identifier,)).fetchone()
+            active=c.execute("SELECT 1 FROM analysis_runs WHERE project_id=? AND state IN ('queued','running','awaiting_approval')",(identifier,)).fetchone()
             foreground=any(store.key(x.get('project_id'))==identifier for x in gateway['chat_requests'].values())
             if active or foreground:raise HTTPException(409,'Cancel this project’s queued/running work before deleting it')
             run_ids=[r[0] for r in c.execute('SELECT id FROM analysis_runs WHERE project_id=?',(identifier,))]

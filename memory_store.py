@@ -17,6 +17,15 @@ def schema(c):
             source_message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
             created REAL NOT NULL,updated REAL NOT NULL,UNIQUE(project_id,key));
         CREATE INDEX IF NOT EXISTS memories_scope ON project_memories(project_id,id);
+        CREATE TABLE IF NOT EXISTS project_memory_vectors (
+            memory_id INTEGER NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,version INTEGER NOT NULL,dimensions INTEGER NOT NULL,vector BLOB NOT NULL,
+            PRIMARY KEY(memory_id,model));
+        CREATE TRIGGER IF NOT EXISTS memory_vector_edit AFTER UPDATE OF text,version ON project_memories
+        BEGIN DELETE FROM project_memory_vectors WHERE memory_id=OLD.id; END;
+        CREATE TRIGGER IF NOT EXISTS memory_vector_delete AFTER DELETE ON project_memories
+        BEGIN DELETE FROM project_memory_vectors WHERE memory_id=OLD.id; END;
+
         CREATE TABLE IF NOT EXISTS conversation_summaries (
             conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
             through_message_id INTEGER NOT NULL,from_message_id INTEGER NOT NULL,summary TEXT NOT NULL,model TEXT NOT NULL,updated REAL NOT NULL,metadata_json TEXT NOT NULL DEFAULT '{}');
