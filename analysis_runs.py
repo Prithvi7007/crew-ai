@@ -13,6 +13,7 @@ import workspace_store as store
 import agent_ledger
 import mcp_write
 import agent_workflow
+from engine_v2 import runtime as engine_v2_runtime, approval_store as v2_approvals
 import model_backend
 import tool_routing
 import memory_store
@@ -53,15 +54,17 @@ class Runs:
                           evidence=json.loads(row['evidence_json'] or '{}'),metrics=json.loads(row['metrics_json'] or '{}'))
         if full:
             plan=result['plan']
-            result['resumable']=row['state']=='interrupted' and row['application_revision']==self.b['REVISION'] and plan.get('workflow_version')==agent_workflow.VERSION
-            result['workflow']='langgraph' if plan.get('workflow_version') else 'legacy'
+            result['resumable']=row['state']=='interrupted' and row['application_revision']==self.b['REVISION'] and (engine_v2_runtime.v2(plan) or plan.get('workflow_version')==agent_workflow.VERSION)
+            result['workflow']='langgraph-v2' if engine_v2_runtime.v2(plan) else 'langgraph' if plan.get('workflow_version') else 'legacy'
         return result
 
     def get(self,identifier,project_id,after=0,compact=False):
         with closing(self.b['db']()) as c:
             row=self.row(c,identifier,project_id)
             result=self.public(row,True)
-            result['resumable']=result['resumable'] and not agent_ledger.unknown(c,identifier)
+            unknown=agent_ledger.unknown(c,identifier)
+            result['resumable']=result['resumable'] and not unknown
+            if engine_v2_runtime.v2(result['plan']):result['unknown_tool_outcome']=unknown
             if compact:
                 result.pop('plan',None)
             else:
@@ -86,7 +89,7 @@ class Runs:
         plan=await self.b['validate_chat'](req)
         req=tool_routing.effective(req,plan)
         identifier,now=str(uuid4()),time.time()
-        plan['workflow_version']=agent_workflow.VERSION
+        if not engine_v2_runtime.v2(plan):plan['workflow_version']=agent_workflow.VERSION
         if request.chat_view:plan['chat_view']=True
         plan['conversation_id']=req.conversation_id or str(uuid4())
         with closing(self.b['db']()) as c,c:
@@ -122,16 +125,19 @@ class Runs:
         with closing(self.b['db']()) as c,c:
             row=c.execute('SELECT * FROM analysis_runs WHERE id=?',(identifier,)).fetchone()
             if row is None or row['state']!='queued':return
-            c.execute("UPDATE analysis_runs SET state='running',application_revision=?,updated=? WHERE id=?",(self.b['REVISION'],time.time(),identifier))
+            if c.execute("UPDATE analysis_runs SET state='running',application_revision=?,updated=? WHERE id=? AND state='queued'",(self.b['REVISION'],time.time(),identifier)).rowcount!=1:return
         req=self.b['Chat'].model_validate_json(row['request_json'])
         plan=json.loads(row['plan_json'])
         with closing(self.b['db']()) as c:seq=c.execute('SELECT COALESCE(max(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
         events=[];updates={};last=time.monotonic();response='';evidence={};done=False
         try:
-            if plan.get('workflow_version')==agent_workflow.VERSION:
+            if plan.get('engine')=='v2' and not engine_v2_runtime.v2(plan):
+                raise HTTPException(409,'Unsupported frozen Engine V2 workflow version; retry explicitly with current build.')
+            if engine_v2_runtime.v2(plan) or plan.get('workflow_version')==agent_workflow.VERSION:
                 if self.saver is None:raise RuntimeError('Workflow persistence is not initialized')
                 async def graph_stream():
-                    async for event in agent_workflow.events(self.b,req,plan,identifier,self.saver):yield json.dumps(event,ensure_ascii=False)
+                    runner=engine_v2_runtime if engine_v2_runtime.v2(plan) else agent_workflow
+                    async for event in runner.events(self.b,req,plan,identifier,self.saver):yield json.dumps(event,ensure_ascii=False)
                 iterator=graph_stream()
             else:
                 result=await self.b['chat_response'](req,plan);iterator=result.body_iterator
@@ -175,13 +181,18 @@ class Runs:
         finally:
             with closing(self.b['db']()) as c:
                 committed=c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone()
+            if engine_v2_runtime.v2(plan):
+                with closing(self.b['db']()) as c,c:
+                    v2_approvals.mark_unknown(c,identifier)
+                    actual=c.execute('SELECT state FROM analysis_runs WHERE id=?',(identifier,)).fetchone()[0]
+                    if updates.get('state',actual) in ('failed','cancelled','completed'):v2_approvals.reject_run(c,identifier)
             if committed:updates.clear() # Final commit owns response/evidence/state atomically, even if checkpointing or a send failed.
             self.flush(identifier,events,updates)
 
     async def worker(self):
         while not self.stopping:
             with closing(self.b['db']()) as c,c:
-                for waiting in c.execute("SELECT id,project_id FROM analysis_runs WHERE state='awaiting_approval' AND application_revision=? ORDER BY updated",(self.b['REVISION'],)).fetchall():
+                for waiting in c.execute("SELECT id,project_id FROM analysis_runs WHERE state='awaiting_approval' AND application_revision=? AND COALESCE(json_extract(plan_json,'$.engine'),'v1')!='v2' ORDER BY updated",(self.b['REVISION'],)).fetchall():
                     if mcp_write.run_ready(c,waiting['project_id'],waiting['id']):
                         c.execute("UPDATE analysis_runs SET state='queued',response='',updated=? WHERE id=? AND state='awaiting_approval'",(time.time(),waiting['id']))
                 row=c.execute("SELECT id FROM analysis_runs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
@@ -203,6 +214,8 @@ class Runs:
             if row['state'] in TERMINAL:return self.public(row)
             if row['state']=='queued' or identifier!=self.current:
                 mcp_write.reject_run(c,row['project_id'],identifier)
+                v2_approvals.reject_run(c,identifier)
+                v2_approvals.mark_unknown(c,identifier)
                 c.execute("UPDATE analysis_runs SET state='cancelled',updated=? WHERE id=?",(time.time(),identifier))
                 return {'id':identifier,'state':'cancelled'}
         task=self.execution
@@ -214,15 +227,17 @@ class Runs:
     async def resume(self,identifier,project_id):
         with closing(self.b['db']()) as c:
             row=self.row(c,identifier,project_id);plan=json.loads(row['plan_json'])
-            if row['state']!='interrupted' or plan.get('workflow_version')!=agent_workflow.VERSION:
+            if row['state']!='interrupted' or not (engine_v2_runtime.v2(plan) or plan.get('workflow_version')==agent_workflow.VERSION):
                 raise HTTPException(409,'Only interrupted checkpointed runs can resume. Retry explicitly for other states.')
+            if engine_v2_runtime.v2(plan):engine_v2_runtime.require_enabled()
             if row['application_revision']!=self.b['REVISION']:raise HTTPException(409,'Run began on another build. Retry with the current version.')
             if agent_ledger.unknown(c,identifier):raise HTTPException(409,'A tool outcome is unknown. Inspect it before explicitly starting a new run; resume cannot repeat it.')
             req=self.b['Chat'].model_validate_json(row['request_json'])
         checkpoint=await self.saver.aget_tuple(agent_workflow.config(identifier))
         values=checkpoint.checkpoint.get('channel_values',{}) if checkpoint else {}
         if 'memory_revision' not in values:raise HTTPException(409,'No completed context checkpoint exists. Retry as a new run.')
-        agent_workflow.validate_files(self.b,req,plan)
+        if engine_v2_runtime.v2(plan):engine_v2_runtime.validate_files(self.b,req,plan)
+        else:agent_workflow.validate_files(self.b,req,plan)
         with closing(self.b['db']()) as c,c:
             current=self.row(c,identifier,project_id)
             if current['state']!='interrupted':raise HTTPException(409,'Run state changed. Refresh it.')
@@ -244,6 +259,7 @@ def install(app,gateway):
             manager.stopping=False
             with closing(gateway['db']()) as c,c:
                 c.execute("UPDATE mcp_write_proposals SET state='unknown',updated=? WHERE state='dispatching'",(time.time(),))
+                for row in c.execute("SELECT id FROM analysis_runs WHERE state='running'").fetchall():v2_approvals.mark_unknown(c,row[0])
                 c.execute("UPDATE analysis_runs SET state='interrupted',error='Server restarted during execution. Retry explicitly; Python was not replayed.',updated=? WHERE state='running'",(time.time(),))
             async with aiosqlite.connect(str(gateway['DB'].with_suffix('.graph.sqlite3'))) as conn:
                 manager.saver=AsyncSqliteSaver(conn,serde=JsonPlusSerializer(allowed_msgpack_modules=[]))
@@ -276,7 +292,8 @@ def install(app,gateway):
             result=[]
             for row in c.execute('SELECT * FROM analysis_runs WHERE project_id=? ORDER BY created DESC,id',(store.key(project_id),)):
                 item=manager.public(row);plan=json.loads(row['plan_json'])
-                item['resumable']=row['state']=='interrupted' and row['application_revision']==gateway['REVISION'] and plan.get('workflow_version')==agent_workflow.VERSION and not agent_ledger.unknown(c,row['id'])
+                item['resumable']=row['state']=='interrupted' and row['application_revision']==gateway['REVISION'] and (engine_v2_runtime.v2(plan) or plan.get('workflow_version')==agent_workflow.VERSION) and not agent_ledger.unknown(c,row['id'])
+                if engine_v2_runtime.v2(plan):item['unknown_tool_outcome']=agent_ledger.unknown(c,row['id'])
                 result.append(item)
             return result
 

@@ -455,6 +455,8 @@ $('form').onsubmit = async event => {
   let tools = {};
   try { tools = globalThis.CrewResearch?.snapshot() || {}; } catch (error) { status(error.message); return; }
   const chat={conversation_id:cid,model:$('model').value,content,...tools};
+  const engine=globalThis.CrewEngineV2?.engine();
+  if(engine==='v2')chat.execution_engine='v2';
   if (globalThis.CrewWorkspace?.background()) await globalThis.CrewWorkspace.submit(chat);
   else await globalThis.CrewWorkspace.submitChat(chat);
 };

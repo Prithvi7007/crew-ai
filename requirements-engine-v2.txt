@@ -1,0 +1,5 @@
+# Isolated V2 candidate environment; retain V1's locked dependency set.
+-r requirements.txt
+mcp==1.29.0
+jsonschema==4.26.0
+referencing==0.37.0
