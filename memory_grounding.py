@@ -105,7 +105,7 @@ def durable_quote(quote, source=None):
     """
     if not isinstance(quote, str) or not quote.strip():
         return False
-    if _TEMPORARY.search(quote):
+    if _TEMPORARY.search(quote) or _RELATIVE.search(quote):
         return False
     source = quote if source is None else source
     if not isinstance(source, str) or quote not in source:
@@ -117,6 +117,10 @@ def durable_quote(quote, source=None):
     containing = [statement for statement in statements if quote in statement]
     context = containing[0] if containing else source
     if _TEMPORARY.search(context) or context.rstrip().endswith('?'):
+        return False
+    # A clipped relative/absolute correction is not a standalone fact.
+    # Corrections are resolved against an existing fact in the store.
+    if any(quote in clause or clause in quote for clause,_ in correction_clauses(context)):
         return False
     persistent = bool(_DURABLE.search(context))
     if _TEMPORARY.search(source) and not persistent:
@@ -130,3 +134,86 @@ def durable_candidates(payload, user_text):
     """Return grounded exact quotes that also pass the durable-scope check."""
     return [candidate for candidate in ground_candidates(payload, user_text)
             if durable_quote(candidate['quote'], user_text)]
+
+# Resolve explicit value corrections to previously known facts. This is a
+# deliberately narrow grammar for safe, deterministic arithmetic and literal
+# replacement; it is independent of any particular domain or memory key.
+# Unknown/ambiguous corrections are not stored as if they were absolute facts.
+_NUMBER = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
+_VERBS = r'(?:increase|raise|reduce|decrease|lower|set|change|update|move|adjust|revise)'
+_CORRECTION = re.compile(
+    rf'^(?:(?:actually|instead|correction|please|remember)[,:\s]+)*'
+    rf'(?P<verb>{_VERBS})\s+(?P<target>.+?)\s+(?P<relation>by|to)\s+(?P<value>.+?)\s*[.!]?$', re.I)
+_RELATIVE = re.compile(rf'\b(?:increase|raise|reduce|decrease|lower|adjust|revise)\b[^.!?]*?\bby\s+{_NUMBER}\s*(?:%|percent\b)', re.I)
+_KEY_STOP = {'a','an','the','its','our','my','their','this','that','current','new'}
+
+
+def key_words(text):
+    return set(re.findall(r'\w+', text.casefold().replace('_',' '))) - _KEY_STOP
+
+
+def correction_clauses(source):
+    """Extract exact, independent, explicit corrections from a user turn.
+
+    Do not treat a hypothetical or a temporary request as a durable change.
+    The original statement/quote is retained for provenance.
+    """
+    if not isinstance(source,str) or _TEMPORARY.search(source):
+        return []
+    if re.search(r'\b(?:hypothetical(?:ly)?|for example|suppose|imagine|what if)\b',source,re.I):
+        return []
+    clauses=re.split(rf'(?<=[.!?])\s+|\n+|\s+and\s+(?={_VERBS}\s)|;\s*',source,flags=re.I)
+    return [(clause.strip(),m.groupdict()) for clause in clauses
+            if (m:=_CORRECTION.fullmatch(clause.strip())) and not clause.strip().endswith('?')]
+
+
+def resolve_correction(quote, key, basis_text):
+    """Derive a standalone current value from an exact correction and basis.
+
+    Returns None for ambiguous targets, unsupported values, or uncertain
+    arithmetic. No value produced by the extraction model is accepted.
+    """
+    from decimal import Decimal, InvalidOperation, localcontext
+    m=_CORRECTION.fullmatch(quote.strip())
+    if not m or _TEMPORARY.search(quote) or quote.rstrip().endswith('?'):
+        return None
+    data=m.groupdict();target=key_words(data['target']);known=key_words(key)
+    if not target or not known or not target<=known:
+        return None
+    verb=data['verb'].casefold();value=data['value'].strip()
+    if data['relation'].casefold()=='to':
+        # Literal replacement is the user's new value, not an assistant
+        # assertion or a model-generated paraphrase of the correction.
+        if not value or '?' in value or _RELATIVE.search(value) or len(value)>300:
+            return None
+        label=key.replace("_"," ")
+        return f"{label}: {value}"
+    if verb not in {'increase','raise','reduce','decrease','lower'}:
+        return None
+    percent=re.fullmatch(rf'({_NUMBER})\s*(?:%|percent)',value,re.I)
+    base_numbers=list(re.finditer(rf'(?<![\w.,-]){_NUMBER}(?![\w,%]|\.\d)',basis_text))
+    # A single absolute number is necessary. A percentage, numeric range
+    # or multiple values is intentionally not guessed.
+    if (not percent or len(base_numbers)!=1 or _RELATIVE.search(basis_text)
+            or re.search(rf'{_NUMBER}\s*(?:%|percent\b)',basis_text,re.I)):
+        return None
+    base=base_numbers[0];raw=base.group()
+    if len(raw)>32 or len(percent.group(1))>16:
+        return None
+    try:
+        with localcontext() as ctx:
+            ctx.prec=64
+            amount=Decimal(raw.replace(',',''))
+            ratio=Decimal(percent.group(1).replace(',',''))/100
+            result=amount*(1-ratio if verb in {'reduce','decrease','lower'} else 1+ratio)
+            if result<0:
+                return None
+            number=f'{result:f}'
+            if '.' in number:
+                number=number.rstrip('0').rstrip('.')
+            if ',' in raw:
+                integral,sep,fraction=number.partition('.')
+                number=format(int(integral),',')+sep+fraction
+    except (InvalidOperation,ValueError,OverflowError):
+        return None
+    return basis_text[:base.start()]+number+basis_text[base.end():]

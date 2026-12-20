@@ -60,6 +60,13 @@ def endpoint(value):
         raise Unavailable('Use a public HTTPS MCP endpoint')
     return value
 
+def valid_credential(url,token):
+    # Absence of a bearer is allowed only for validated direct HTTPS servers.
+    # Keep managed/relay and isolated package credentials mandatory; do not
+    # weaken the shared service credential validator or accept whitespace/null.
+    return (isinstance(token,str) and token=='' and url.startswith('https://')
+            or mcp_connections.valid_token(token))
+
 async def target(value):
     value=endpoint(value)
     if package_endpoint(value):raise Unavailable('Package connectors cannot use HTTP transport')
@@ -264,7 +271,7 @@ def load(identifier):
         r=transport.strict_json(b)
         if set(r)!={'id','endpoint','token','epoch','tools','reviews'} or r['id']!=identifier or not isinstance(r['tools'],list) or not isinstance(r['reviews'],dict) or not re.fullmatch('[0-9a-f]{64}',r['epoch']):raise ValueError()
         endpoint(r['endpoint'])
-        if not mcp_connections.valid_token(r['token']):raise ValueError()
+        if not valid_credential(r['endpoint'],r['token']):raise ValueError()
         return r
     except (OSError,ValueError,TypeError,KeyError,RecursionError):raise Unavailable('MCP connector storage unavailable') from None
 
@@ -304,7 +311,7 @@ async def connect_config(config):
     return await _connect(endpoint(parsed.endpoint),parsed.token)
 
 async def _connect(url,token):
-    if not mcp_connections.valid_token(token) or secret_bearing(url,token):raise Unavailable('Supply an MCP bearer credential separate from the endpoint')
+    if not valid_credential(url,token) or secret_bearing(url,token):raise Unavailable('Supply any required MCP credential separately from the endpoint')
     async with LOCK:
         if len(records())>=8:raise Unavailable('Disconnect an existing MCP server before adding another')
         if any(r['endpoint']==url for r in records()):raise Unavailable('This MCP server is already connected')

@@ -41,6 +41,8 @@ def test_profiles_pin_private_database_home_and_shared_model(profile_environment
     a_port, a_env = settings(profile_environment, 'primary', CREW_AI_DB='/wrong/shared',
                              CREW_AI_PROFILE='forged', HOME='/wrong/home',
                              BETELGEUSE_URL='http://127.0.0.1:9000',
+                             CREW_MEMORY_EMBED_URL='https://external.invalid',
+                             CREW_MEMORY_EMBED_MODEL='wrong-model',
                              CREW_AI_INFERENCE_LOCK='/wrong/lock')
     b_port, b_env = settings(profile_environment, 'secondary')
     assert (a_port, b_port) == (8091, 8092)
@@ -61,6 +63,8 @@ def test_profiles_pin_private_database_home_and_shared_model(profile_environment
         assert env['CREW_INFERENCE_PROVIDER'] == 'betelgeuse'
         assert env['BETELGEUSE_URL'] == 'http://127.0.0.1:18080'
         assert env['CREW_ACTIVE_MODEL'] == 'qwen4:latest'
+        assert env['CREW_MEMORY_EMBED_URL'] == 'http://127.0.0.1:18181'
+        assert env['CREW_MEMORY_EMBED_MODEL'] == 'crew-minilm-l6-v2-5f1b8cd-v1'
 
 
 @pytest.mark.parametrize('password', ['aBC1-234', 'aBC1-2345678901'])

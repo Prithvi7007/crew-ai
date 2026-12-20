@@ -1,6 +1,8 @@
 import asyncio
 import json
 import importlib.util
+import os
+import tempfile
 from contextlib import asynccontextmanager
 from copy import deepcopy
 import sys
@@ -230,6 +232,67 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OfficialSdkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_public_connection_setup_and_official_sdk_reuse_persisted_empty_token(self):
+        import mcp_direct as direct
+        requests=[]
+        wire_tool=tool('lookup')
+        wire_tool['inputSchema']['required']=['id']
+
+        async def responder(request):
+            self.assertEqual(request.url,httpx.URL('https://8.8.8.8/mcp'))
+            self.assertEqual(request.headers['host'],'mcp.example.com')
+            self.assertEqual(request.extensions['sni_hostname'],'mcp.example.com')
+            self.assertNotIn('authorization',request.headers)
+            self.assertNotIn('mcp-session-id',request.headers)
+            self.assertEqual(request.method,'POST')
+            message=json.loads(request.content)
+            method=message['method'];requests.append(method)
+            if method=='initialize':
+                result={'protocolVersion':'2025-03-26','capabilities':{'tools':{}},
+                        'serverInfo':{'name':'public fixture','version':'1'}}
+            elif method=='notifications/initialized':
+                return httpx.Response(202,stream=RawStream([]))
+            elif method=='tools/list':
+                result={'tools':[wire_tool]}
+            elif method=='tools/call':
+                self.assertEqual(message['params'],{'name':'lookup','arguments':{'id':'123'}})
+                result={'content':[{'type':'text','text':'public receipt'}],
+                        'structuredContent':{'value':'ok'},'isError':False}
+            else:raise AssertionError(method)
+            reply={'jsonrpc':'2.0','id':message['id'],'result':result}
+            # Hosted Streamable HTTP may return JSON or SSE with no session ID.
+            payload=f'event: message\ndata: {json.dumps(reply)}\n\n'.encode()
+            return httpx.Response(200,headers={'Content-Type':'text/event-stream'},stream=RawStream([payload]))
+
+        async def target(endpoint):
+            self.assertEqual(endpoint,PUBLIC)
+            return 'https://8.8.8.8/mcp','mcp.example.com'
+
+        real_client=httpx.AsyncClient
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ,{'CREW_AI_DB':tmp+'/chat.db','CREW_MCP_REGISTRY_JSON':'','CREW_MCP_MANAGER_CATALOG_JSON':''}), \
+             patch.object(direct,'target',side_effect=target), \
+             patch.object(direct,'LOCK',asyncio.Lock()):
+            with patch.object(direct.httpx,'AsyncClient',side_effect=lambda **kw:real_client(transport=httpx.MockTransport(responder),**kw)):
+                connected=await direct.connect(PUBLIC,'')
+            sid=connected['id']
+            self.assertNotIn('token',connected)
+            self.assertEqual(direct.load(sid)['token'],'')
+            self.assertEqual(requests,['initialize','notifications/initialized','tools/list'])
+            with patch.object(c.httpx,'AsyncHTTPTransport',return_value=httpx.MockTransport(responder)):
+                async with c.open_catalogs() as manager:
+                    self.assertEqual([s.server_id for s in manager.snapshots],[sid])
+                    self.assertEqual([t.name for t in manager.snapshots[0].catalog.tools],['lookup'])
+                    self.assertNotIn('tools/call',requests)
+                    await manager.prepare_invoke(sid,'lookup')
+                    receipt=await manager.invoke(sid,'lookup',{'id':'123'})
+                    self.assertEqual(receipt['structuredContent'],{'value':'ok'})
+                    self.assertEqual(receipt['content'][0]['text'],'public receipt')
+                    self.assertFalse(receipt['isError'])
+            self.assertEqual(requests.count('initialize'),2)
+            self.assertEqual(requests.count('tools/list'),3)
+            self.assertEqual(requests.count('tools/call'),1)
+
     async def test_official_sdk_initializes_lists_calls_and_terminates_with_no_network(self):
         requests = []
 

@@ -25,13 +25,21 @@ def events(c,**body):
     r=c.post('/api/chat',json={'model':'fixture','execution_engine':'legacy',**body});assert r.status_code==200,r.text
     return [json.loads(x) for x in r.text.splitlines()]
 
-def test_automatic_fact_survives_new_chat_then_correction_and_forget(client):
+def test_automatic_fact_survives_new_chat_then_correction_and_forget(client,monkeypatch):
+    import memory_semantic
+    # Cross-chat recall requires an embedding model, even with a stored note.
+    monkeypatch.setenv('CREW_MEMORY_EMBED_MODEL','fixture-embedding')
+    async def embed(_endpoint,_model,texts):
+        return [[1,0] for _ in texts]
+    monkeypatch.setattr(memory_semantic,'embeddings',embed)
     c,calls,mode=client
     c.patch('/api/projects/personal',json={'settings':{'memory_mode':'auto'}})
     first=events(c,content=mode['quote']);assert first[-1]['type']=='done'
     report=next(x for x in first if x['type']=='memory')['memory'];assert report['saved'][0]['key']=='answer_style'
     remembered=c.get('/api/memory').json()['items'][0]
-    events(c,content='How should you format your answer?')
+    recalled=events(c,content='How should you format your answer?')
+    report=next(x for x in recalled if x['type']=='memory')['memory']
+    assert report['retrieval']['method']=='semantic' and len(report['used'])==1
     answer_call=[x for x in calls if 'format' not in x][-1]
     assert 'I prefer concise bullet points.' in str(answer_call['messages'])
     c.patch('/api/memory/'+str(remembered['id']),json={'version':remembered['version'],'text':'Use concise paragraphs'})

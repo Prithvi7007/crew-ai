@@ -80,6 +80,10 @@ def settings(profile, environ, *, state_root=STATE_ROOT, lock_path=LOCK_PATH):
         'BETELGEUSE_URL': 'http://127.0.0.1:18080',
         'BETELGEUSE_MODEL_FILENAME': 'Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf',
         'CREW_ACTIVE_MODEL': 'qwen4:latest',
+        # A separate, fixed, private CPU service. Never send memory notes to
+        # the external inference provider, or to profile-specific overrides.
+        'CREW_MEMORY_EMBED_URL': 'http://127.0.0.1:18181',
+        'CREW_MEMORY_EMBED_MODEL': 'crew-minilm-l6-v2-5f1b8cd-v1',
         'HOME': str(state),
         'XDG_CACHE_HOME': str(state / '.cache'),
         'XDG_CONFIG_HOME': str(state / '.config'),

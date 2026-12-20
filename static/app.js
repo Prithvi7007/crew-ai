@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 let cid = null, busy = false, connected = false;
 let searchSeq = 0, currentQuery = '', renamePending = false, deletePending = false;
 let selectedTitle = '';
-let chatViewSeq = 0, durableView = null;
+let chatViewSeq = 0, durableView = null, chatOpening = false, chatRestoreFailed=false;
 const scoped = path => globalThis.CrewWorkspace?.url(path) || path;
 let connectionSeq = 0, healthPending = false, activitySignature = '';
 const welcome = $('messages').innerHTML;
@@ -249,15 +249,19 @@ async function refreshHistory() {
   }
   updateToolbar();
 }
-async function openChat(id) {
-  if (busy) return;
+async function openChat(id,{restore=false}={}) {
+  if (busy || submitting) return false;
   durableView=null;
   const seq = ++chatViewSeq;
+  const pid=globalThis.CrewWorkspace?.project?.id;
   globalThis.CrewWorkspace?.detach();
+  chatOpening=true;connectionControls();
   try {
-    const conversation = await (await api(scoped('/api/conversations/' + encodeURIComponent(id)))).json();
-    if (seq !== chatViewSeq) return;
-    cid = id;
+    const conversation = await (await api(scoped('/api/conversations/' + encodeURIComponent(id)),{cache:'no-store'})).json();
+    if (seq !== chatViewSeq || pid!==globalThis.CrewWorkspace?.project?.id) return false;
+    if(conversation.id!==id)throw Error('Conversation identity does not match the requested chat.');
+    cid = id;chatRestoreFailed=false;
+    globalThis.CrewWorkspace?.rememberChat?.(cid);
     selectedTitle = conversation.title;
     $('messages').replaceChildren();followTail=true;
     if ([...$('model').options].some(option => option.value === conversation.model)) {
@@ -269,15 +273,22 @@ async function openChat(id) {
     });
     globalThis.CrewResearch?.reset();
     updateToolbar();
-    await refreshHistory();
-    status('');
-  } catch (error) { if(seq===chatViewSeq)status(error.message); }
+    try{await refreshHistory();}catch{}
+    if(seq===chatViewSeq)status('');
+    return seq===chatViewSeq;
+  } catch (error) { if(seq===chatViewSeq){
+    if(restore && !cid && error.status!==404){chatRestoreFailed=true;status(error.message+' · Reopen your saved conversation in history, or choose New chat.');}
+    else status(error.message);
+    if(error.status===404)globalThis.CrewWorkspace?.forgetChat?.(id);
+  }return false; }
+  finally{if(seq===chatViewSeq){chatOpening=false;connectionControls();}}
 }
 $('new').onclick = () => {
-  if (busy) return;
-  ++chatViewSeq;
+  if (busy || submitting) return;
+  ++chatViewSeq;durableView=null;chatOpening=false;chatRestoreFailed=false;
   globalThis.CrewWorkspace?.detach();
   cid = null;
+  globalThis.CrewWorkspace?.rememberChat?.(null,true);connectionControls();
   selectedTitle = '';
   globalThis.CrewResearch?.reset();
   $('messages').innerHTML = welcome;followTail=true;
@@ -304,7 +315,7 @@ function populateModels(models) {
   globalThis.CrewWorkspace?.applyModel();
 }
 function connectionControls() {
-  $('send').disabled = !connected || busy || submitting || globalThis.CrewWorkspace?.ready === false;
+  $('send').disabled = !connected || busy || submitting || chatOpening || chatRestoreFailed || globalThis.CrewWorkspace?.ready === false;
   globalThis.CrewShell?.connection(connected,$('connection').textContent);
   $('retry').disabled = busy;
   if (connected) $('dot').classList.add('online');
@@ -444,7 +455,7 @@ function setBusy(value) {
   busy = value;
   globalThis.CrewResearch?.setBusy(value);
   globalThis.CrewWorkspace?.setBusy(value);
-  $('send').disabled = value || submitting || !connected;
+  connectionControls();
   $('stop').hidden = !value;
   $('history-search').disabled = value;
   for (const name of ['new', 'model', 'context', 'think', 'retry']) $(name).disabled = value;
@@ -453,25 +464,26 @@ function setBusy(value) {
 let submitting = false;
 $('form').onsubmit = async event => {
   event.preventDefault();
-  if (busy || submitting || !connected) return;
+  if (busy || submitting || chatOpening || chatRestoreFailed || !connected || globalThis.CrewWorkspace?.ready === false) return;
   const content = $('prompt').value.trim();
   if (!content || !$('model').value) return;
   let tools = {};
   try { tools = globalThis.CrewResearch?.snapshot() || {}; } catch (error) { status(error.message); return; }
   const chat={conversation_id:cid,model:$('model').value,content,...tools};
-  const workspace=globalThis.CrewWorkspace, pid=workspace?.project?.id, conversation=cid;
+  const workspace=globalThis.CrewWorkspace, pid=workspace?.project?.id, conversation=cid, view=chatViewSeq;
+  workspace?.detach?.(); // Invalidate activity polling before freezing the foreground request.
   const frozenSettings=workspace?.settings?.(), background=workspace?.background();
   submitting=true;connectionControls();
   status('Checking engine…');
   try {
     if(!globalThis.CrewEngineV2?.prepare)throw Error('Engine status unavailable. Reload to retry. Your draft is kept.');
     const engine=await globalThis.CrewEngineV2.prepare();
-    if(pid!==globalThis.CrewWorkspace?.project?.id || conversation!==cid)return;
+    if(pid!==globalThis.CrewWorkspace?.project?.id || conversation!==cid || view!==chatViewSeq)return;
     if(busy || !connected){status('Connection unavailable. Your draft is kept.');return;}
     chat.execution_engine=engine;
     if (background) await workspace.submit(chat,frozenSettings);
     else await workspace.submitChat(chat,frozenSettings);
-  } catch(error){if(pid===globalThis.CrewWorkspace?.project?.id && conversation===cid){status(error.message);$('retry-engine').hidden=false;}} finally { submitting=false;connectionControls(); }
+  } catch(error){if(pid===globalThis.CrewWorkspace?.project?.id && conversation===cid && view===chatViewSeq){status(error.message);$('retry-engine').hidden=false;}} finally { submitting=false;connectionControls(); }
 };
 $('retry-engine').onclick=async()=>{
   const button=$('retry-engine');button.disabled=true;
@@ -583,6 +595,8 @@ $('dlg-delete').querySelector('form').onsubmit = async (e) => {
     await api(scoped('/api/conversations/' + encodeURIComponent(targetCid)), {method: 'DELETE'});
     if (cid === targetCid) {
       cid = null;
+      durableView=null;++chatViewSeq;chatOpening=false;
+      globalThis.CrewWorkspace?.rememberChat?.(null);connectionControls();
       selectedTitle = '';
       $('messages').innerHTML = welcome;followTail=true;
       updateToolbar();
@@ -611,24 +625,37 @@ document.querySelectorAll('dialog').forEach(dialog => {
 
 globalThis.CrewChatUI = {
   history: refreshHistory, status, turn, renderMarkdown, api, setBusy, openChat,
-  cid:()=>cid,
-  reset() { durableView=null;++chatViewSeq; ++searchSeq; cid=null;selectedTitle='';$('history').replaceChildren();$('messages').innerHTML=welcome;followTail=true;updateToolbar(); },
+  cid:()=>cid, canNavigate:()=>!busy && !submitting,
+  reset() { durableView=null;++chatViewSeq; ++searchSeq; chatOpening=false;chatRestoreFailed=false;cid=null;selectedTitle='';$('history').replaceChildren();$('messages').innerHTML=welcome;followTail=true;updateToolbar();connectionControls(); },
   async showDurableChat(run) {
     const finished=run.state==='completed';
     const priorId=run.request.conversation_id;
+    if(finished && (!run.conversation_id || (priorId && run.conversation_id!==priorId)))throw Error('Saved response has no matching conversation identity.');
     if(!durableView || durableView.id!==run.id || (finished && !durableView.finished)) {
-      const seq=++chatViewSeq;
+      const seq=++chatViewSeq,pid=globalThis.CrewWorkspace?.project?.id;
       const target=finished ? run.conversation_id : priorId;
       let conversation=null;
-      if(target) conversation=await (await api(scoped('/api/conversations/'+encodeURIComponent(target)))).json();
-      if(seq!==chatViewSeq)return;
+      if(target) conversation=await (await api(scoped('/api/conversations/'+encodeURIComponent(target)),{cache:'no-store'})).json();
+      if(seq!==chatViewSeq || pid!==globalThis.CrewWorkspace?.project?.id)return false;
+      if(target && conversation?.id!==target)throw Error('Saved conversation identity does not match the response.');
+      // The committed request and exact answer must exist in the canonical
+      // transcript. An older read must not replace a prior assistant turn or
+      // release the draft as a new conversation.
+      const messages=conversation?.messages || [];
+      let answerIndex=-1;
+      if(finished){
+        for(let i=1;i<messages.length;i++)if(messages[i-1].role==='user' && messages[i-1].content===run.request.content && messages[i].role==='assistant' && messages[i].content===run.response)answerIndex=i;
+        if(answerIndex<0)throw Error('Waiting for the committed turn in saved history.');
+      }
       $('messages').replaceChildren();followTail=true;
-      cid=conversation?.id || null;
+      chatRestoreFailed=false;cid=target || null;
+      if(finished || !['queued','running','awaiting_approval'].includes(run.state))globalThis.CrewWorkspace?.rememberChat?.(cid);
       selectedTitle=conversation?.title || '';
       let output;
-      for(const message of conversation?.messages || []) {
-        output=turn(message.role,message.content);
-        if(message.evidence)globalThis.CrewResearch?.render(output.element,message.evidence);
+      for(const [i,message] of messages.entries()) {
+        const row=turn(message.role,message.content);
+        if(message.evidence)globalThis.CrewResearch?.render(row.element,message.evidence);
+        if(i===answerIndex)output=row;
       }
       if(!finished || !output) {
         turn('user',run.request.content);
@@ -649,7 +676,7 @@ globalThis.CrewChatUI = {
       globalThis.CrewResearch?.render(output.element,run.evidence || {});durableView.evidenceKey=evidenceKey;
     } else globalThis.CrewResearch?.refreshApprovals(output.element);
     if(finished) {
-      cid=run.conversation_id;updateToolbar();
+      cid=run.conversation_id;globalThis.CrewWorkspace?.rememberChat?.(cid);updateToolbar();
       const m=run.metrics || {};
       const label=document.createElement('details');label.className='metrics';
       label.append(Object.assign(document.createElement('summary'),{textContent:'Response details'}));
@@ -674,10 +701,10 @@ globalThis.CrewChatUI = {
         output.element.append(resume);
       }
     }
-    scroll();
+    scroll();return true;
   },
   showRun(run) {
-    durableView=null;++chatViewSeq;cid=null;selectedTitle='';updateToolbar();$('messages').replaceChildren();followTail=true;
+    durableView=null;++chatViewSeq;chatOpening=false;chatRestoreFailed=false;cid=null;globalThis.CrewWorkspace?.rememberChat?.(null);connectionControls();selectedTitle='';updateToolbar();$('messages').replaceChildren();followTail=true;
     turn('user',run.request.content);
     const output=turn('assistant',run.response || 'Waiting for the inference slot…');
     globalThis.CrewResearch?.render(output.element,run.evidence);

@@ -1,0 +1,33 @@
+[Unit]
+Description=CREW AI private CPU memory embedding service
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+DynamicUser=yes
+WorkingDirectory=/opt/crew-ai/current
+ExecStart=/opt/crew-ai/current/.venv/bin/python -m deploy.memory_embedding --model-dir /opt/crew-ai/embedding-models/minilm-l6-v2-5f1b8cd --port 18181 --threads 2
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5s
+UMask=0077
+Environment=HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=768M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

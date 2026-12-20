@@ -12,7 +12,7 @@ const turn = () => setImmediate();
 class Element {
   constructor(tag = 'div') {
     Object.assign(this, {tag, children: [], dataset: {}, listeners: {}, value: '',
-      innerHTML: '', textContent: '', className: '', classList: {add() {}, remove() {}}});
+      innerHTML: '', textContent: '', className: '', classList: {add() {}, remove() {}, contains(){return false;}}});
   }
   get options() { return this.children; }
   append(...nodes) { for (const node of nodes) { if (typeof node === 'object') node.parent = this; this.children.push(node); } }
@@ -68,6 +68,7 @@ async function client() {
   });
   vm.runInContext(source, context);
   lab.browserHistory = () => context.history;
+  lab.ui=context.CrewChatUI;
   await turn();
   await element('history').children[0].onclick();
   lab.poll = () => vm.runInContext('pollHealth()', context);
@@ -287,4 +288,40 @@ test('Markdown renderer builds only safe DOM and copies exact fenced code', asyn
   assert.equal(copied, rawCode);
   render(body, fence + 'python\n' + rawCode);
   assert.equal(nodes(body).filter(x => x.tag === 'button').length, 0);
+});
+
+test('completed V2 turn requires its committed transcript, then sends exact Orion follow-up with the committed ID',async()=>{
+  const lab=await client();
+  const prompts=[
+    'I’m planning a project called Project Orion. Its budget is $4,500, its deadline is February 15, and Sarah is the project manager.',
+    'Create a brief project summary using the information I just provided.',
+    'Actually, increase the budget by 20% and move the deadline to March 1. Who’s managing the project now?'
+  ];
+  const remembered=[],submitted=[];
+  lab.setWorkspace({project:{id:'personal'},url:path=>path,ready:true,background:()=>false,rememberChat:id=>remembered.push(id),
+    submitChat:async chat=>submitted.push(chat),detach(){}});
+  lab.element('new').onclick();
+  let messages=[];
+  lab.intercept=path=>path==='/api/conversations/orion'?response({id:'orion',title:'Project Orion',model:'fixture-model',messages}):undefined;
+  const completed={id:'r1',project_id:'personal',state:'completed',conversation_id:'orion',
+    request:{conversation_id:null,content:prompts[0]},response:'Confirmed Orion.',metrics:{},evidence:{}};
+  await assert.rejects(lab.ui.showDurableChat(completed),/committed turn/);
+  assert.equal(lab.ui.cid(),null);
+  assert.deepEqual(remembered,[null]);
+  messages=[{role:'user',content:prompts[0]},{role:'assistant',content:completed.response}];
+  assert.equal(await lab.ui.showDurableChat(completed),true);
+  assert.equal(lab.ui.cid(),'orion');
+  assert.equal(remembered.at(-1),'orion');
+  lab.element('prompt').value=prompts[1];
+  await lab.element('form').onsubmit({preventDefault(){}});
+  assert.equal(submitted.at(-1).conversation_id,'orion');
+  assert.equal(submitted.at(-1).content,prompts[1]);
+  messages.push({role:'user',content:prompts[1]},{role:'assistant',content:'Orion summary.'});
+  assert.equal(await lab.ui.showDurableChat({...completed,id:'r2',request:{conversation_id:'orion',content:prompts[1]},response:'Orion summary.'}),true);
+  lab.element('prompt').value=prompts[2];
+  await lab.element('form').onsubmit({preventDefault(){}});
+  assert.equal(submitted.at(-1).conversation_id,'orion');
+  assert.equal(submitted.at(-1).content,prompts[2]);
+  await assert.rejects(lab.ui.showDurableChat({...completed,id:'r3',conversation_id:'different',request:{conversation_id:'orion',content:prompts[2]}}),/matching conversation/);
+  assert.equal(lab.ui.cid(),'orion');
 });

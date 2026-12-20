@@ -21,13 +21,13 @@ class Element {
   close(){this.open=false;}
   focus(){}
 }
-async function client(search=''){
+async function client(search='',savedSelection=null){
   const elements=new Map(),element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   // Preserve the real dialog ancestry so mutation() reaches plugin controls.
   element('plugin-dialog').append(element('plugin-list'),element('mcp-direct-list'),element('mcp-direct-form'),element('package-connector'));element('mcp-direct-form').append(element('mcp-endpoint'),element('mcp-token'));
   const settings={plugins:['files','web','python'],context:4096,output_tokens:1024,context_mode:'strict',file_ids:[],model:'fixture'};
   const projects=['personal','p1','p2'].map(id=>({id,name:id,instructions:id,settings:{...settings}}));
-  const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();
+  const lab={element,requests:[],runs:[],intercept:null,replacedUrls:[]};let context;const session=new Map();if(savedSelection)session.set('crew.chat-selection.v1',JSON.stringify(savedSelection));
   const browserHistory={replaceState(_state,_title,path){lab.replacedUrls.push(path);}};
   const api=async(path,options={})=>{
     lab.requests.push({path,options});const held=lab.intercept?.(path,options);if(held)return held;
@@ -41,10 +41,10 @@ async function client(search=''){
     throw Error('Unexpected request '+path);
   };
   const ui={api,history:async()=>{if(lab.historyGate)await lab.historyGate;},reset(){},status(text){element('status').textContent=text;},
-    connectionControls(){},cid:()=>null,setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},showDurableChat:async run=>{lab.shown=run;},renderMarkdown(){}};
+    connectionControls(){},cid:()=>lab.openedChat?.id||null,openChat:async(id,options)=>{lab.openedChat={id,options};},setBusy(value){context.CrewWorkspace.setBusy(value);},showRun(run){lab.shown=run;},showDurableChat:async run=>{lab.shown=run;},renderMarkdown(){}};
   context=vm.createContext({document:{getElementById:element,createElement:tag=>new Element(tag),querySelectorAll:()=>[],hidden:false,addEventListener(){}},
     CrewChatUI:ui,CrewResearch:{reset(){},refresh:async()=>{},snapshot:()=>({file_ids:[]}),render(){}},
-    crypto:{randomUUID},Date:class extends Date{static now(){return lab.now??0;}},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;},URL,URLSearchParams,AbortSignal,history:browserHistory,window:{history:browserHistory,addEventListener(){},location:{search,pathname:'/',assign(path){lab.navigated=path;}}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
+    crypto:{randomUUID},Date:class extends Date{static now(){return lab.now??0;}},TextEncoder,confirm:()=>true,setInterval(fn,ms){if(ms===750)lab.chatTick=fn;if(ms===2000)lab.activityTick=fn;},URL,URLSearchParams,AbortSignal,history:browserHistory,window:{history:browserHistory,addEventListener(){},location:{search,pathname:'/',assign(path){lab.navigated=path;}}},sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)}});
   vm.runInContext(source,context);await tick();
   lab.switch=async id=>{element('project-select').value=id;await element('project-select').onchange();};
   lab.workspace=context.CrewWorkspace;lab.session=session;lab.pollChat=()=>lab.chatTick();
@@ -475,4 +475,63 @@ test('project-change research reset removes previous files and capabilities, pre
   failB(Error('B unavailable'));await refresh;
   assert.equal(element('file-picker').disabled,true);
   assert.equal(element('web-search').disabled,true);
+});
+
+test('opening an ordinary completed Activity run restores its saved conversation rather than a one-run snapshot',async()=>{
+  const lab=await client();
+  lab.saved={...saved,chat_view:true,conversation_id:'orion'};
+  await lab.workspace.openRun('saved');
+  assert.equal(lab.openedChat.id,'orion');
+  assert.equal(lab.shown,undefined);
+});
+
+test('late Activity response cannot replace a new ordinary foreground turn',async()=>{
+  const lab=await client();
+  lab.saved={...saved,chat_view:true,conversation_id:'orion'};
+  let finish;
+  const delayed=new Promise(resolve=>{finish=resolve;});
+  lab.intercept=path=>path==='/api/runs/old'?delayed:undefined;
+  const opening=lab.workspace.openRun('old');
+  await tick();
+  await lab.workspace.submitChat({content:'follow-up',conversation_id:'orion'});
+  assert.equal(lab.shown.id,'saved');
+  finish(response({...saved,id:'old',conversation_id:'wrong',chat_view:true}));
+  await opening;
+  assert.equal(lab.shown.id,'saved');
+  assert.equal(lab.openedChat,undefined);
+});
+
+test('reload restores exact session selection but explicit New stays blank and another project cannot inherit the ID',async()=>{
+  const lab=await client('',{project:'p1',id:'orion'});
+  await tick();
+  assert.equal(lab.workspace.project.id,'p1');
+  assert.equal(lab.openedChat.id,'orion');
+  assert.equal(lab.openedChat.options.restore,true);
+  await lab.switch('p2');
+  assert.deepEqual(JSON.parse(lab.session.get('crew.chat-selection.v1')),{project:'p2',id:null,explicitNew:false});
+  const blank=await client('',{project:'p1',id:null,explicitNew:true});
+  await tick();
+  assert.equal(blank.workspace.project.id,'p1');
+  assert.equal(blank.openedChat,undefined);
+});
+
+test('late selected-run polling cannot replace an active or completed foreground view',async()=>{
+  const lab=await client();
+  const old={...saved,id:'old',chat_view:false,updated:1,request:{content:'old background'}};
+  lab.saved={...saved,chat_view:true,conversation_id:'orion'};
+  lab.intercept=path=>path==='/api/runs/old'?response(old):undefined;
+  await lab.workspace.openRun('old');
+  assert.equal(lab.shown.id,'old');
+  lab.runs=[{...old,updated:2}];
+  let finish,requested=false;
+  const delayed=new Promise(resolve=>{finish=resolve;});
+  lab.intercept=path=>{if(path==='/api/runs/old'){requested=true;return delayed;}};
+  const polling=lab.activityTick();
+  await tick();
+  assert.ok(requested);
+  await lab.workspace.submitChat({content:'foreground turn',conversation_id:'orion'});
+  assert.equal(lab.shown.id,'saved');
+  finish(response({...old,updated:2}));
+  await polling;
+  assert.equal(lab.shown.id,'saved');
 });

@@ -1,0 +1,26 @@
+# Optional private CPU semantic memory service; Python 3.12, Linux x86_64.
+# Install with requirements-engine-v2.txt, not in the core app's dependency list.
+fastembed==0.7.3
+onnxruntime==1.32.0
+numpy==2.5.5
+tokenizers==0.23.3
+huggingface-hub==0.36.2
+hf-xet==1.8.2
+loguru==0.7.3
+mmh3==5.3.2
+pillow==11.3.0
+py-rust-stemmers==0.1.8
+tqdm==4.70.2
+filelock==4.7.0
+fsspec==2026.9.0
+flatbuffers==26.12.11
+protobuf==7.37.1
+# Align shared transitive dependencies with requirements.txt.
+requests==2.34.2
+packaging==26.4
+PyYAML==6.0.4
+typing-extensions==4.16.0
+charset-normalizer==3.5.3
+idna==3.21
+urllib3==2.8.0
+certifi==2026.11.20

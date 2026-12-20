@@ -65,8 +65,15 @@ virtual environment. In that revision use Python 3.12 and
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-engine-v2.txt
+.venv/bin/python -m pip install -r requirements-engine-v2.txt -r requirements-embedding.txt
 ```
+
+The profile launcher pins the shared loopback semantic memory service at
+`127.0.0.1:18181`. Provision and verify the pinned offline CPU model and its
+separate systemd unit before profile acceptance; see
+[private CPU semantic memory](memory-embedding.md). If the service is temporarily
+unavailable, saved-note retrieval is unavailable and dialogue history remains
+available. No keyword fallback is used; this is not an acceptance pass.
 
 As administrator, provision the system users and private groups **only** on
 the intended target after the preflight above:

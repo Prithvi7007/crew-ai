@@ -105,6 +105,10 @@ def test_search_results_and_failure_are_visible_and_persisted(research_client, m
 
 def test_python_tool_loop_exact_inputs_output_and_history(research_client, monkeypatch):
     c, calls = research_client
+    # A memory-enabled project without a configured embedder reports semantic
+    # unavailability. Explicit mode avoids an unrelated capture model call.
+    monkeypatch.delenv('CREW_MEMORY_EMBED_MODEL', raising=False)
+    c.patch('/api/projects/personal', json={'settings': {'memory_mode': 'explicit'}})
     async def ready(): return True
     async def run(code, files):
         assert code == 'print(6 * 7)'
@@ -115,7 +119,9 @@ def test_python_tool_loop_exact_inputs_output_and_history(research_client, monke
     monkeypatch.setattr(research_chat.python_tools, 'run', run)
     fid = c.post('/api/files?name=data.csv', content=b'amount\n42').json()['id']
     out = events(c.post('/api/chat', json={'model': 'test', 'content': 'calculate', 'file_ids': [fid], 'python': True, 'execution_engine':'legacy'}))
-    assert [x['type'] for x in out] == ['queued', 'starting', 'sources', 'tool_start', 'tool_result', 'delta', 'done']
+    assert [x['type'] for x in out] == ['queued', 'starting', 'sources', 'tool_start', 'tool_result', 'delta', 'memory', 'done']
+    assert out[6]['memory']['retrieval']['method'] == 'unavailable'
+    assert out[6]['memory']['used'] == []
     assert out[4]['result']['stdout'] == '42\n'
     assert len(calls) == 2
     tool = calls[1]['messages'][-1]
