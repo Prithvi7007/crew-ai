@@ -83,6 +83,12 @@ def run_browser(client, *, calls, state, read_code, write_code, ledger, executab
             expect(opt).not_to_be_checked()
             read_card=panel.locator('article').filter(has=page.get_by_role('heading',name='read_probe',exact=True))
             write_card=panel.locator('article').filter(has=page.get_by_role('heading',name='write_probe',exact=True))
+            expect(read_card.locator('.engine-v2-state[data-state="unreviewed"]')).to_be_visible()
+            expect(write_card.locator('.engine-v2-state[data-state="unreviewed"]')).to_be_visible()
+            # Native details elements intentionally hide grant controls until
+            # the reviewer expands the exact schema and identity disclosure.
+            read_card.locator('summary').click()
+            expect(read_card.get_by_role('region',name='Exact tool input schema')).to_be_visible()
             read_access=read_card.get_by_role('button',name='Grant reviewed read access')
             write_access=write_card.get_by_role('button',name='Grant subject to operation approval')
             expect(read_access).to_be_enabled()
@@ -92,10 +98,15 @@ def run_browser(client, *, calls, state, read_code, write_code, ledger, executab
             assert not reviews,'Dismissed tool review sent a write'
             page.once('dialog',lambda dialog:dialog.accept())
             read_access.click()
-            expect(read_card.get_by_role('button',name='Revoke grant')).to_be_enabled()
+            # A successful review re-renders the catalog, closing disclosures.
+            # Assert the visible reviewed status instead of a hidden revoke button.
+            expect(read_card.locator('.engine-v2-state[data-state="reviewed"]')).to_be_visible()
+            write_card.locator('summary').click()
+            expect(write_card.get_by_role('region',name='Exact tool input schema')).to_be_visible()
+            expect(write_access).to_be_enabled()
             page.once('dialog',lambda dialog:dialog.accept())
             write_access.click()
-            expect(write_card.get_by_role('button',name='Revoke grant')).to_be_enabled()
+            expect(write_card.locator('.engine-v2-state[data-state="reviewed"]')).to_be_visible()
             assert len(reviews)==2 and all(row['project_id']=='personal' for row in reviews)
             opt.check()
             panel.get_by_role('button',name='Close',exact=True).click()
