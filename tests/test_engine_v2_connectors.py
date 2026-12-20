@@ -1,0 +1,290 @@
+import asyncio
+import json
+import importlib.util
+from contextlib import asynccontextmanager
+from copy import deepcopy
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+if any(importlib.util.find_spec(name) is None
+       for name in ("mcp", "jsonschema", "referencing", "httpx")):
+    raise unittest.SkipTest("isolated SDK and schema dependencies are not installed")
+
+import httpx
+
+from engine_v2 import connectors as c
+
+
+TOKEN = "private-credential-test"
+PUBLIC = "https://mcp.example.com/mcp"
+SID = "direct-0123456789abcdef"
+OTHER = "direct-abcd1234efab5678"
+
+
+def binding(sid=SID, token=TOKEN):
+    return c._Binding(sid, PUBLIC, "a" * 64, token)
+
+
+def tool(name="lookup"):
+    return {"name": name, "description": "Look up a record.",
+            "annotations": {"readOnlyHint": True},
+            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}},
+            "outputSchema": {"type": "object"}}
+
+
+class FakeSession:
+    def __init__(self, tools):
+        self.tools = tools
+        self.calls = []
+        self.closed = False
+        self.fail = False
+
+    async def discover(self):
+        return deepcopy(self.tools)
+
+    async def invoke(self, name, arguments):
+        self.calls.append((name, arguments))
+        if self.fail:
+            raise RuntimeError(TOKEN)
+        return {"content": [{"type": "text", "text": "receipt"}], "isError": False}
+
+
+class ConnectorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.bindings = {SID: binding()}
+        self.sessions = {SID: FakeSession([tool()])}
+
+        @asynccontextmanager
+        async def open_session(config):
+            session = self.sessions[config.server_id]
+            try:
+                yield session
+            finally:
+                session.closed = True
+
+        self.configured = patch.object(c, "_configured", side_effect=lambda: (self.bindings.copy(), []))
+        self.opener = patch.object(c, "_open_session", side_effect=open_session)
+        self.configured.start()
+        self.opener.start()
+        self.addCleanup(self.configured.stop)
+        self.addCleanup(self.opener.stop)
+
+    async def test_discovery_and_same_session_invocation_cleanup(self):
+        async with c.open_catalogs() as manager:
+            self.assertEqual(len(manager.snapshots), 1)
+            snapshot = manager.snapshots[0]
+            self.assertEqual(snapshot.server_id, SID)
+            self.assertEqual(snapshot.connection_revision, binding().revision)
+            self.assertNotIn(TOKEN, repr(manager.snapshots))
+            self.assertEqual([t.name for t in snapshot.catalog.tools], ["lookup"])
+            self.assertEqual(self.sessions[SID].calls, [])
+            await manager.prepare_invoke(SID, "lookup")
+            receipt = await manager.invoke(SID, "lookup", {"id": "a"})
+            self.assertFalse(receipt["isError"])
+            self.assertEqual(self.sessions[SID].calls, [("lookup", {"id": "a"})])
+        self.assertTrue(self.sessions[SID].closed)
+        with self.assertRaises(c.ConnectorUnavailable):
+            await manager.invoke(SID, "lookup", {})
+
+    async def test_unknown_tool_and_rotated_credentials_fail_closed(self):
+        async with c.open_catalogs() as manager:
+            with self.assertRaises(c.ConnectorUnavailable):
+                await manager.invoke(SID, "not_discovered", {})
+            with self.assertRaises(c.ConnectorUnavailable):
+                await manager.invoke("https://attacker.example/", "lookup", {})
+            self.bindings[SID] = binding(token="new-private-credential")
+            self.assertNotEqual(self.bindings[SID].revision, binding().revision)
+            with self.assertRaises(c.ConnectorUnavailable):
+                await manager.invoke(SID, "lookup", {})
+            self.assertEqual(self.sessions[SID].calls, [])
+
+    async def test_prepare_denies_schema_annotations_and_output_drift(self):
+        for field, changed in (("inputSchema", {"type": "object", "required": ["id"]}),
+                               ("annotations", {"destructiveHint": True}),
+                               ("outputSchema", {"type": "object", "required": ["x"]})):
+            self.sessions[SID].tools = [tool()]
+            async with c.open_catalogs() as manager:
+                self.sessions[SID].tools[0][field] = changed
+                with self.assertRaises(c.ConnectorUnavailable):
+                    await manager.prepare_invoke(SID, "lookup")
+                with self.assertRaises(c.ConnectorUnavailable):
+                    await manager.invoke(SID, "lookup", {})
+                self.assertEqual(self.sessions[SID].calls, [])
+
+    async def test_discovery_drops_secrets_duplicates_and_isolates_failures(self):
+        self.sessions[SID].tools.extend([tool("duplicate"), tool("duplicate"),
+                                         {**tool("echo"), "description": TOKEN}])
+        self.bindings[OTHER] = binding(OTHER)  # no corresponding session -> failure
+        async with c.open_catalogs() as manager:
+            self.assertEqual([s.server_id for s in manager.snapshots], [SID])
+            self.assertEqual([t.name for t in manager.snapshots[0].catalog.tools], ["lookup"])
+            self.assertNotIn(TOKEN, repr(manager.diagnostics))
+            self.assertTrue(any(d.server_id == OTHER for d in manager.diagnostics))
+            for name in ("duplicate", "echo"):
+                with self.assertRaises(c.ConnectorUnavailable):
+                    await manager.invoke(SID, name, {})
+
+    async def test_failed_dispatch_is_not_retried(self):
+        self.sessions[SID].fail = True
+        async with c.open_catalogs() as manager:
+            for _ in range(2):
+                with self.assertRaises(c.ConnectorUnavailable) as failure:
+                    await manager.invoke(SID, "lookup", {})
+                self.assertNotIn(TOKEN, str(failure.exception))
+            self.assertEqual(self.sessions[SID].calls, [("lookup", {})])
+
+
+class TrustedConfigTests(unittest.TestCase):
+    def test_legacy_and_managed_are_not_upgraded_and_collisions_denied(self):
+        records = [{"id": SID, "endpoint": PUBLIC, "epoch": "a" * 64, "token": TOKEN},
+                   {"id": OTHER, "endpoint": PUBLIC, "epoch": "b" * 64, "token": TOKEN}]
+        direct = SimpleNamespace(records=lambda: records)
+        registry = SimpleNamespace(catalogs=lambda: ({SID: object()}, {"managed": object()}))
+        with patch.dict(sys.modules, {"mcp_direct": direct, "mcp_registry": registry}):
+            configured, messages = c._configured()
+        self.assertEqual(list(configured), [OTHER])
+        self.assertEqual({m.server_id for m in messages}, {SID, "managed"})
+
+
+class RawStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_pinned_url_tls_sni_host_and_trusted_auth(self):
+        sent = []
+
+        async def responder(request):
+            sent.append(request)
+            return httpx.Response(200, stream=RawStream([b"ok"]), headers={"Set-Cookie": "bad=1"})
+
+        transport = c._PinnedTransport("https://8.8.8.8/mcp", "mcp.example.com", TOKEN,
+                                       inner=httpx.MockTransport(responder))
+        async with httpx.AsyncClient(transport=transport, trust_env=False,
+                                     follow_redirects=False) as client:
+            result = await client.post("https://8.8.8.8/mcp", content=b"request",
+                                       headers={"Host": "attacker", "Authorization": "bad",
+                                                "Cookie": "a=b", "Accept-Encoding": "gzip"})
+            self.assertEqual(result.text, "ok")
+            self.assertNotIn("set-cookie", result.headers)
+            request = sent[0]
+            self.assertEqual(request.url.host, "8.8.8.8")
+            self.assertEqual(request.headers["Host"], "mcp.example.com")
+            self.assertEqual(request.headers["Authorization"], "Bearer " + TOKEN)
+            self.assertEqual(request.headers["Accept-Encoding"], "identity")
+            self.assertNotIn("cookie", request.headers)
+            self.assertEqual(request.extensions["sni_hostname"], "mcp.example.com")
+            for bad in ("https://mcp.example.com/mcp", "https://8.8.8.8/mcp?foo=1",
+                        "https://8.8.8.8/different", "http://127.0.0.1:8777/mcp"):
+                with self.assertRaises(c.ConnectorUnavailable):
+                    await client.post(bad)
+        self.assertEqual(len(sent), 1)
+
+    async def test_reject_redirect_encoding_and_oversized_stream(self):
+        for status, headers, chunks in ((302, {"location": PUBLIC}, [b"x"]),
+                                        (200, {"content-encoding": "gzip"}, [b"x"]),
+                                        (200, {}, [b"x" * (c.PUBLIC_RESPONSE_LIMIT + 1)])):
+            raw = RawStream(chunks)
+            transport = c._PinnedTransport("https://8.8.8.8/mcp", "mcp.example.com", TOKEN,
+                                          inner=httpx.MockTransport(
+                                              lambda req: httpx.Response(status, headers=headers, stream=raw)))
+            async with httpx.AsyncClient(transport=transport) as client:
+                with self.assertRaises(c.ConnectorUnavailable):
+                    await client.post("https://8.8.8.8/mcp")
+            self.assertTrue(raw.closed)
+
+    async def test_loopback_bridge_no_ambient_auth(self):
+        sent = []
+        def responder(request):
+            sent.append(request)
+            return httpx.Response(200, stream=RawStream([b"ok"]))
+        transport = c._PinnedTransport(c.LOCAL, None, "", bridge=True,
+                                       inner=httpx.MockTransport(responder))
+        async with httpx.AsyncClient(transport=transport) as client:
+            await client.post(c.LOCAL, headers={"Authorization": "bad"})
+        self.assertEqual(sent[0].headers["Host"], "127.0.0.1:8777")
+        self.assertNotIn("authorization", sent[0].headers)
+        self.assertNotIn("sni_hostname", sent[0].extensions)
+
+
+class OfficialSdkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_official_sdk_initializes_lists_calls_and_terminates_with_no_network(self):
+        requests = []
+
+        async def responder(request):
+            self.assertEqual(request.url, httpx.URL("https://8.8.8.8/mcp"))
+            self.assertEqual(request.extensions["sni_hostname"], "mcp.example.com")
+            self.assertEqual(request.headers["authorization"], "Bearer " + TOKEN)
+            if request.method in ("GET", "DELETE"):
+                requests.append(request.method)
+                return httpx.Response(405 if request.method == "GET" else 204,
+                                      stream=RawStream([]))
+            msg = json.loads(request.content)
+            method = msg["method"]
+            requests.append(method)
+            if method == "initialize":
+                self.assertEqual(msg["params"]["capabilities"], {})
+                result = {"protocolVersion": msg["params"]["protocolVersion"],
+                          "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "fake", "version": "1"}}
+            elif method == "notifications/initialized":
+                return httpx.Response(202, stream=RawStream([]))
+            elif method == "tools/list":
+                result = {"tools": [tool()]}
+            elif method == "tools/call":
+                self.assertEqual(msg["params"]["name"], "lookup")
+                self.assertEqual(msg["params"]["arguments"], {"id": "123"})
+                result = {"content": [{"type": "text", "text": TOKEN}],
+                          "structuredContent": {"test": TOKEN}, "isError": False}
+            else:
+                raise AssertionError(method)
+            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": result}
+            return httpx.Response(200, headers={"Content-Type": "application/json",
+                                               "Mcp-Session-Id": "fake-session"},
+                                  stream=RawStream([json.dumps(reply).encode()]))
+
+        async def target(endpoint):
+            self.assertEqual(endpoint, PUBLIC)
+            return "https://8.8.8.8/mcp", "mcp.example.com"
+
+        with patch.dict(sys.modules, {"mcp_direct": SimpleNamespace(target=target)}), \
+             patch.object(c, "_configured", side_effect=lambda: ({SID: binding()}, [])), \
+             patch.object(c.httpx, "AsyncHTTPTransport", return_value=httpx.MockTransport(responder)):
+            async with c.open_catalogs() as manager:
+                self.assertEqual([s.server_id for s in manager.snapshots], [SID])
+                await manager.prepare_invoke(SID, "lookup")
+                receipt = await manager.invoke(SID, "lookup", {"id": "123"})
+                self.assertEqual(receipt["structuredContent"]["test"], "[REDACTED]")
+                self.assertEqual(receipt["content"][0]["text"], "[REDACTED]")
+        self.assertEqual(requests.count("initialize"), 1)
+        self.assertEqual(requests.count("tools/list"), 2)
+        self.assertEqual(requests.count("tools/call"), 1)
+        self.assertEqual(requests.count("DELETE"), 1)
+
+
+class PaginationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_page_limit(self):
+        class Endless:
+            async def list_tools(self, *, cursor):
+                return SimpleNamespace(tools=[], nextCursor="next")
+        session = c._BoundedSession(Endless())
+        await session.list_tools(cursor=None)
+        for _ in range(c.MAX_PAGES - 1):
+            await session.list_tools(cursor="next")
+        with self.assertRaises(c.ConnectorUnavailable):
+            await session.list_tools(cursor="next")
+
+
+if __name__ == "__main__":
+    unittest.main()

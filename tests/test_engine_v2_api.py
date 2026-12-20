@@ -1,0 +1,102 @@
+"""Operator queue/API integration tests (no external service or SDK needed)."""
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+try:
+    from fastapi import FastAPI, HTTPException, Header
+    from fastapi.testclient import TestClient
+    import workspace_store
+    from engine_v2 import api, approval_store, runtime
+except ImportError:
+    raise unittest.SkipTest("Application runtime unavailable in SDK-only environment")
+
+
+class OperatorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path=Path(self.tmp.name)/'test.sqlite'
+        def db():
+            c=sqlite3.connect(self.path)
+            c.row_factory=sqlite3.Row
+            c.execute('PRAGMA foreign_keys=ON')
+            return c
+        self.db=db
+        with closing(db()) as c,c:
+            workspace_store.schema(c)
+            runtime.init_schema(c)
+            self.other=workspace_store.create(c,'Other')['id']
+            c.execute("""INSERT INTO analysis_runs
+                (id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated)
+                VALUES ('run','req','finger','personal','{}',?,'awaiting_approval',1,1)""",
+                (json.dumps({'engine':'v2','workflow_version':2}),))
+            self.record=approval_store.ensure_pending(c,run_id='run',project_id='personal',operation_id='v2-1-0',
+                server_id='direct',tool_name='write',schema_digest='c'*64,grant_revision='grant',
+                arguments={'large':9007199254740993,'value':'exact'},connector_revision='connector')
+        def auth(x_test_auth:str=Header(default='')):
+            if x_test_auth!='operator':raise HTTPException(401,'authentication required')
+        app=FastAPI();api.install(app,{'db':db,'auth':auth,'ORIGIN':'http://testserver'})
+        self.client=TestClient(app)
+        self.headers={'X-Test-Auth':'operator','Origin':'http://testserver'}
+        self.url='/api/engine-v2/approvals/run/v2-1-0/decision'
+        self.body={'project_id':'personal','digest':self.record['digest'],'approved':True}
+        # Exercise real operator routes and SQL even in the Bridge's offline
+        # base runtime where the optional connector SDK is not installed.
+        self.enable=patch.object(runtime,'available',return_value=True)
+        self.enable.start();self.addCleanup(self.enable.stop)
+        env=patch.dict(os.environ,{'CREW_ENGINE':'v2'})
+        env.start();self.addCleanup(env.stop)
+
+    def test_default_off_and_explicit_operator_auth(self):
+        with patch.dict(os.environ,{'CREW_ENGINE':'v1'}):
+            self.assertEqual(self.client.get('/api/engine-v2/status',headers=self.headers).json()['available'],False)
+            self.assertEqual(self.client.post(self.url,json=self.body,headers=self.headers).status_code,409)
+        self.assertEqual(self.client.post(self.url,json=self.body).status_code,401)
+        self.assertEqual(self.client.post(self.url,json=self.body,headers={'X-Test-Auth':'operator'}).status_code,403)
+
+    def test_exact_arguments_and_decision_requeue_atomically(self):
+        result=self.client.get('/api/engine-v2/approvals?project_id=personal',headers=self.headers).json()['approvals'][0]
+        self.assertIn('9007199254740993',result['arguments_json'])
+        self.assertEqual(result['run_state'],'awaiting_approval')
+        self.assertEqual(self.client.post(self.url,json={**self.body,'digest':'0'*64},headers=self.headers).status_code,409)
+        self.assertEqual(self.client.post(self.url,json={**self.body,'project_id':self.other},headers=self.headers).status_code,404)
+        self.assertEqual(self.client.post(self.url,json={**self.body,'approved':'true'},headers=self.headers).status_code,422)
+        with closing(self.db()) as c:
+            self.assertEqual(c.execute("SELECT state FROM analysis_runs WHERE id='run'").fetchone()[0],'awaiting_approval')
+        response=self.client.post(self.url,json=self.body,headers=self.headers)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(self.client.post(self.url,json=self.body,headers=self.headers).status_code,409)
+        with closing(self.db()) as c:
+            self.assertEqual(c.execute("SELECT state FROM analysis_runs WHERE id='run'").fetchone()[0],'queued')
+            self.assertEqual(approval_store.get(c,'run','personal','v2-1-0')['state'],'approved')
+
+    def test_project_listing_does_not_disclose_other_approvals(self):
+        response=self.client.get('/api/engine-v2/approvals',params={'project_id':self.other},headers=self.headers)
+        self.assertEqual(response.json(),{'approvals':[]})
+
+
+class ResultContextTests(unittest.TestCase):
+    def test_large_mcp_receipt_remains_complete_and_prompt_compacts(self):
+        import tool_context
+        port=runtime.Ports.__new__(runtime.Ports)
+        body='begin '+('x'*50000)+' end'
+        receipt={'kind':'mcp','result':{'content':[{'type':'text','text':body}],
+                 'structuredContent':None,'isError':False}}
+        state={'evidence':{'sources':[],'warnings':[],'mcp':[],'tool_receipts':[],'python':[]}}
+        def message(value):
+            return {'message':{'role':'tool','tool_name':'mcp_alias','content':json.dumps(value)}}
+        with patch.object(runtime,'get_stream_writer',return_value=lambda _:None):
+            result=port.record(state,'mcp_alias',receipt,message)
+        self.assertEqual(result['evidence']['mcp'][0]['result']['content'][0]['text'],body)
+        self.assertEqual(result['evidence']['sources'][0]['label'],'M1')
+        messages,report=tool_context.fit([result['message']],[],8192,'begin')
+        self.assertTrue(report['fits'])
+        self.assertLess(len(messages[0]['content']),len(result['message']['content']))
+        self.assertIn('M1',messages[0]['content'])
+        self.assertEqual(result['evidence']['tool_receipts'][0]['result'],receipt['result'])

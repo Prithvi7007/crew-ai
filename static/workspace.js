@@ -37,7 +37,7 @@
     drafts.set(project.id,$('prompt').value);
     const next=projects.find(p=>p.id===id);if (!next) return;
     const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;globalThis.CrewShell?.projectChanged(project);
-    ready=false;controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
+    ready=false;globalThis.CrewEngineV2?.refresh();controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
     $('context').value=String(project.settings.context);$('output-tokens').value=String(project.settings.output_tokens);
     $('think').checked=project.settings.think;$('background-run').checked=false;applyModel();estimate();
     globalThis.CrewResearch.reset();
@@ -433,12 +433,14 @@
           cancel.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/cancel'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);cancel.disabled=false;}
         };row.append(cancel);
       } else {
+        if(run.unknown_tool_outcome)row.append(node('small','Tool outcome unknown. Check the external target before starting a new run.'));
         if(run.resumable){const resume=node('button','Resume saved steps');resume.type='button';resume.onclick=async()=>{resume.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/resume'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);resume.disabled=false;}};row.append(resume);}
         const retry=node('button','Retry with current instructions and plugins');retry.type='button';retry.onclick=async()=>{
           retry.disabled=true;const own=epoch,targetProject=project.id;
           try {
             const old=await json(url('/api/runs/'+run.id,targetProject));
             if(own!==epoch)return;
+            if(old.unknown_tool_outcome && !confirm('A previous tool dispatch may have changed the external target. Verify its outcome before retrying. Have you checked the external target and confirmed that a new run is safe?')){retry.disabled=false;return;}
             if(!confirm('Start a new linked run with the previous message, model, context and files, plus current project instructions and enabled plugin versions?')){retry.disabled=false;return;}
             const saved=await json('/api/runs',send('POST',{request_key:crypto.randomUUID(),parent_run_id:old.id,chat:{...old.request,project_id:targetProject}}));
             if(own!==epoch)return;compared.clear();await openRun(saved.id);
@@ -454,6 +456,7 @@
     polling=true;const own=epoch,id=project.id,view=selectedRun;
     try {
       const runs=await json(url('/api/runs',id));if(own!==epoch)return;
+      globalThis.CrewEngineV2?.refresh();
       const signature=JSON.stringify(runs);
       const runLabel=$('runs-label');
       runLabel.textContent='Runs'+(runs.some(r=>['queued','running','awaiting_approval'].includes(r.state))?' · active':'');

@@ -1,0 +1,70 @@
+"""Engine V2: one native model/tool loop, durable interruption and finalization.
+
+The graph owns no connector credentials and no intent classifier. Ports enforce
+schema, scope, live grants, exact approvals and durable operation receipts.
+"""
+from typing import TypedDict
+from langgraph.graph import StateGraph, START, END
+from langgraph.types import interrupt
+
+
+VERSION = 2
+
+
+class State(TypedDict, total=False):
+    messages: list
+    evidence: dict
+    memory_revision: int
+    started: float
+    metrics: dict
+    generation: int
+    pending: list
+    offered: dict
+    query: str
+    waiting: dict | None
+    answer: str
+    done_reason: str
+
+
+def build(ports, saver):
+    async def prepare(state):
+        return await ports.prepare()
+
+    async def model(state):
+        return await ports.model(state)
+
+    async def tools(state):
+        # One operation per committed checkpoint. Stable IDs survive restart
+        # and a receipt is replayed, never the external side effect itself.
+        call, *remaining = state['pending']
+        result = await ports.dispatch(state, call)
+        if result.get('waiting'):
+            return {'waiting': result['waiting']}
+        return {'waiting': None, 'pending': remaining,
+                'messages': state['messages']+[result['message']],
+                'evidence': result.get('evidence', state['evidence']),
+                'query': result.get('query', state.get('query',''))}
+
+    async def approval(state):
+        # Resume values are deliberately ignored: only the persisted decision
+        # read/claimed by dispatch authorizes any external mutation.
+        interrupt(state['waiting'])
+        return {'waiting': None}
+
+    async def finalize(state):
+        await ports.finalize(state)
+        return {}
+
+    graph = StateGraph(State)
+    for name, node in [('prepare',prepare),('model',model),('tools',tools),
+                       ('approval',approval),('finalize',finalize)]:
+        graph.add_node(name,node)
+    graph.add_edge(START,'prepare')
+    graph.add_edge('prepare','model')
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'finalize',
+                                ['tools','finalize'])
+    graph.add_conditional_edges('tools',lambda s:'approval' if s.get('waiting') else 'tools' if s.get('pending') else 'model',
+                                ['approval','tools','model'])
+    graph.add_edge('approval','tools')
+    graph.add_edge('finalize',END)
+    return graph.compile(checkpointer=saver,name='crew-engine-v2')

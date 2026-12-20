@@ -14,6 +14,8 @@ import research_chat
 import research_store
 import workspace_store
 import workspace_api
+from engine_v2 import runtime as engine_v2_runtime
+from engine_v2 import api as engine_v2_api
 import mcp_write
 import tool_routing
 import generation_budget
@@ -79,6 +81,7 @@ def db():
     agent_ledger.schema(c)
     mcp_write.schema(c)
     memory_queue.schema(c)
+    engine_v2_runtime.init_schema(c)
     c.create_function('contains_ci', 2,
         lambda hay, needle: needle.casefold() in hay.casefold() if hay and needle else False,
         deterministic=True)
@@ -109,7 +112,7 @@ async def home():
 
 @app.get('/assets/{name}', dependencies=[Depends(auth)])
 async def asset(name: str):
-    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js', 'ui-shell.js', 'disclosure.js', 'icons.svg'}:
+    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js', 'ui-shell.js', 'disclosure.js', 'icons.svg', 'engine-v2.js', 'engine-v2.css'}:
         raise HTTPException(404)
     return FileResponse(ROOT / 'static' / name)
 
@@ -206,7 +209,7 @@ class Chat(BaseModel):
     generation_mode: Literal['auto','manual'] = 'manual'
     # Retain the historical serialized default for durable request fingerprints.
     # Omission now dispatches to the graph; explicit legacy is a compatibility opt-out.
-    execution_engine: Literal['graph','legacy'] = 'legacy'
+    execution_engine: Literal['graph','legacy','v2'] = 'legacy'
 
 
 class ChatStream(StreamingResponse):
@@ -222,6 +225,7 @@ class ChatStream(StreamingResponse):
 
 @app.post('/api/chat', dependencies=[Depends(auth)])
 async def chat(req: Chat):
+    if req.execution_engine=='v2':raise HTTPException(409,'Engine V2 requires a durable /api/runs request.')
     return await chat_response(req)
 
 
@@ -237,9 +241,9 @@ async def validate_chat(req):
         limit = info.get('model_context_limit')
         if not isinstance(limit,int) or req.context > limit:
             raise HTTPException(422,'Requested context exceeds verified model metadata')
-    await workspace_api.refresh_mcp(db,req)
+    if req.execution_engine!='v2':await workspace_api.refresh_mcp(db,req)
     with closing(db()) as c:
-        plan=workspace_api.freeze(c,req)
+        plan=engine_v2_runtime.freeze(c,req) if req.execution_engine=='v2' else workspace_api.freeze(c,req)
         history_bytes=c.execute('SELECT COALESCE(sum(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?',(req.conversation_id or '',)).fetchone()[0]
     if req.generation_mode == 'auto':
         try:
@@ -487,6 +491,7 @@ mcp_write.install(app, globals())
 github_connection.install(app, globals())
 import analysis_runs
 analysis_runs.install(app, globals())
+engine_v2_api.install(app, globals())
 
 memory_api.install(app, globals())
 memory_queue.install(app, globals())

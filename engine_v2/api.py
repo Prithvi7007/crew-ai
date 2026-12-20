@@ -1,0 +1,137 @@
+"""Authenticated operator-only Engine V2 review and decision API."""
+from contextlib import closing
+from dataclasses import asdict
+import json
+import time
+from fastapi import Depends, HTTPException, Request
+from pydantic import BaseModel, StrictBool
+from typing import Literal
+import workspace_store
+from . import approval_store, grant_store, runtime
+
+
+class Review(BaseModel):
+    project_id: str
+    server_id: str
+    tool_name: str
+    schema_digest: str
+    connector_revision: str
+    expected_risk: Literal['read','approval_required']
+    expected_revision: str | None = None
+    action: Literal['review','revoke']
+
+
+class Decision(BaseModel):
+    project_id: str
+    digest: str
+    approved: StrictBool
+
+
+def approval_public(row):
+    return {**row,'arguments_json':json.dumps(row['arguments'],sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)}
+
+
+def install(app,gateway):
+    protected=[Depends(gateway['auth'])]
+    db=gateway['db']
+    def origin(request):
+        expected=gateway['ORIGIN'] or str(request.base_url).rstrip('/')
+        if request.headers.get('origin')!=expected:raise HTTPException(403,'Same-origin review required.')
+
+    @app.get('/api/engine-v2/status',dependencies=protected)
+    async def status():
+        return {'enabled':runtime.enabled(),'available':runtime.enabled() and runtime.available(),
+                'default':'v1','workflow_version':runtime.workflow.VERSION}
+
+    @app.get('/api/engine-v2/catalog',dependencies=protected)
+    async def catalog(project_id:str|None=None):
+        runtime.require_enabled()
+        from .connectors import open_catalogs
+        from .registry import index_catalogs
+        from .migration import collect_legacy_reads, collect_legacy_writes, preview
+        import mcp_registry,mcp_direct,mcp_write
+        with closing(db()) as c:
+            project=workspace_store.project(c,project_id)
+        async with open_catalogs() as manager:
+            live,diagnostics=index_catalogs(manager.snapshots)
+            with closing(db()) as c:
+                project=workspace_store.project(c,project_id)
+                grants={(g.review.server_id,g.review.tool_name):g for g in grant_store.list_grants(c,project['id'])}
+                tools=[]
+                for key,(tool,rev) in live.items():
+                    g=grants.pop(key,None)
+                    state='unreviewed' if g is None else 'revoked' if not g.review.active else (
+                        'reviewed' if (g.review.schema_digest,g.connector_revision,g.review.risk)==(tool.schema_digest,rev,tool.risk)
+                        else 'review_required')
+                    tools.append({'server_id':tool.server_id,'tool_name':tool.name,'description':tool.description,
+                       'input_schema':tool.input_schema,'risk':tool.risk,'schema_digest':tool.schema_digest,
+                       'connector_revision':rev,'grant_revision':g.review.revision if g else None,'status':state})
+                for g in grants.values():
+                    tools.append({'server_id':g.review.server_id,'tool_name':g.review.tool_name,'description':'Tool is not in the current catalog.',
+                        'risk':g.review.risk,'schema_digest':g.review.schema_digest,'connector_revision':g.connector_revision,
+                        'grant_revision':g.review.revision,'status':'unavailable' if g.review.active else 'revoked'})
+            try:
+                selected=project['settings']['plugins']
+                reads=collect_legacy_reads(mcp_registry.snapshot(selected),mcp_registry.config(),mcp_direct.records())
+                writes=collect_legacy_writes(mcp_write.grants())
+                migration=[asdict(x) for x in preview(project['id'],selected,reads,manager.snapshots,legacy_writes=writes)]
+            except Exception:
+                migration=[];diagnostics.append(_diagnostic('Migration preview unavailable; no grants were migrated.'))
+            return {'tools':tools,'diagnostics':[asdict(x) for x in [*manager.diagnostics,*diagnostics]],'migration':migration}
+
+    @app.post('/api/engine-v2/review',dependencies=protected)
+    async def review(body:Review,request:Request):
+        origin(request);runtime.require_enabled()
+        from .connectors import open_catalogs
+        from .registry import review_tool
+        with closing(db()) as c:workspace_store.project(c,body.project_id)
+        try:
+            if body.action=='revoke':
+                if not body.expected_revision:raise ValueError('Missing grant revision')
+                with closing(db()) as c,c:
+                    c.execute('BEGIN IMMEDIATE')
+                    record=grant_store.revoke(c,body.project_id,body.server_id,body.tool_name,body.expected_revision)
+            else:
+                async with open_catalogs() as manager:
+                    with closing(db()) as c,c:
+                        c.execute('BEGIN IMMEDIATE')
+                        workspace_store.project(c,body.project_id)
+                        record=review_tool(c,manager.snapshots,project_id=body.project_id,
+                            server_id=body.server_id,tool_name=body.tool_name,schema_digest=body.schema_digest,
+                            connection_revision=body.connector_revision,expected_risk=body.expected_risk,
+                            expected_revision=body.expected_revision)
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+        return {'grant':asdict(record)}
+
+    @app.get('/api/engine-v2/approvals',dependencies=protected)
+    async def approvals(project_id:str|None=None,run_id:str|None=None):
+        runtime.require_enabled()
+        with closing(db()) as c:
+            project=workspace_store.project(c,project_id)
+            rows=approval_store.list_for_project(c,project['id'],run_id)
+            result=[]
+            for row in rows:
+                run=c.execute('SELECT state,plan_json FROM analysis_runs WHERE id=? AND project_id=?',(row['run_id'],project['id'])).fetchone()
+                if run and runtime.v2(json.loads(run['plan_json'])):
+                    result.append({**approval_public(row),'run_state':run['state']})
+        return {'approvals':result}
+
+    @app.post('/api/engine-v2/approvals/{run_id}/{operation_id}/decision',dependencies=protected)
+    async def decide(run_id:str,operation_id:str,body:Decision,request:Request):
+        origin(request);runtime.require_enabled()
+        try:
+            with closing(db()) as c,c:
+                c.execute('BEGIN IMMEDIATE')
+                workspace_store.project(c,body.project_id)
+                run=c.execute('SELECT state,plan_json FROM analysis_runs WHERE id=? AND project_id=?',(run_id,body.project_id)).fetchone()
+                if not run or not runtime.v2(json.loads(run['plan_json'])):raise HTTPException(404,'Run not found in this project.')
+                if run['state']!='awaiting_approval':raise HTTPException(409,'Run is not awaiting approval. Refresh the run.')
+                row=approval_store.decide(c,run_id,body.project_id,operation_id,body.digest,body.approved)
+                c.execute("UPDATE analysis_runs SET state='queued',updated=?,error=NULL WHERE id=? AND state='awaiting_approval'",(time.time(),run_id))
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+        return {'approval':approval_public(row),'run_state':'queued'}
+
+
+def _diagnostic(reason):
+    from .registry import RegistryDiagnostic
+    return RegistryDiagnostic('migration','',reason)
