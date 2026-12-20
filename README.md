@@ -2,7 +2,7 @@
 
 CREW AI is a private assistant powered by your existing local inference provider, with a FastAPI gateway, LangGraph, SQLite persistence, and a clean browser interface.
 
-**v0.18.0** focuses on Chat, Memory, Tools, Tasks, and Settings. New browser chats select Engine V2 when the enabled runtime is available. The two-account installation runs the same code in two separately authenticated, privately stored runtime profiles while sharing the existing model backend. Production is not changed by a source release.
+**v0.18.1** retains the v0.18.0 simplified assistant and lowers the minimum account password length to eight characters. The v0.18.0 design focuses on Chat, Memory, Tools, Tasks, and Settings. New browser chats select Engine V2 when the enabled runtime is available. The two-account installation runs the same code in two separately authenticated, privately stored runtime profiles while sharing the existing model backend. Production is not changed by a source release.
 
 Read [the v0.18.0 release guide](docs/crew-ai-simple-0.18.0.md) first for the new workflow, deployment boundaries, and acceptance checklist. The historical sections below explain preserved legacy APIs and previous capabilities, not the current default UI.
 
@@ -20,7 +20,7 @@ export OLLAMA_URL=http://127.0.0.1:11434
 make run
 ```
 
-Open http://127.0.0.1:8091 and use HTTP Basic login. Keep the app on loopback and use SSH or HTTPS for remote access. The password must contain at least 16 characters. The sample environment file is a configuration reference; the app does not load it automatically.
+Open http://127.0.0.1:8091 and use HTTP Basic login. Keep the app on loopback and use SSH or HTTPS for remote access. The password must contain at least 8 characters. Choose a long, unique random password for public HTTPS access. The sample environment file is a configuration reference; the app does not load it automatically.
 
 ## Verify
 

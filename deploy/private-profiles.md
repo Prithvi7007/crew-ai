@@ -51,7 +51,7 @@ system administrator or the shared model operator.
 - Prepare independent usernames and long random passwords through a secure
   installation channel. Neither release artifacts nor PRs may contain them.
   HTTP Basic requires printable ASCII here; keep usernames distinct, no
-  colon/space, passwords distinct and at least 16 random characters.
+  colon/space, passwords distinct and at least 8 printable characters. Use long, unique random passwords for Internet-facing deployments.
 
 The commands below describe an **approved, manual first installation only**.
 They are not executed by CI, packaging, or repository edits.
