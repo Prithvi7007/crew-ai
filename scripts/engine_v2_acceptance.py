@@ -28,6 +28,53 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+def verify_receipt(row, expected_code):
+    """Match the actual connector receipt, not just the existence of a row."""
+    check(row.get('state')=='completed', 'Expected acknowledged receipt')
+    try:
+        receipt=json.loads(row['result_json'])
+        result=receipt['result']
+        valid=(receipt['kind']=='mcp' and result['isError'] is False
+               and result['content']==[{'type':'text','text':expected_code}]
+               and result['structuredContent'] is None)
+    except (KeyError,TypeError,ValueError):
+        valid=False
+    check(valid, 'Receipt does not match the expected synthetic connector result')
+
+
+def verify_pending_write(approval, calls, rows, state, read_code):
+    """Reads before an interrupted write are valid; the exact write must not be claimed."""
+    # Only synthetic names and ledger states are logged; no token or arguments.
+    diagnostic={'pending_operation':approval.get('operation_id'),
+                'calls':[name for name,_ in calls],
+                'ledger':[(row.get('operation'),row.get('state')) for row in rows],
+                'mutations':state['mutations'],'fixture_changed':state['value'] is not None}
+    print('WRITE_GATE_DIAGNOSTIC '+json.dumps(diagnostic,sort_keys=True),flush=True)
+    check(approval.get('state')=='pending' and approval.get('tool_name')=='write_probe',
+          'Expected pending write approval')
+    check(state['mutations']==0 and state['value'] is None,'Unapproved mutation changed fixture')
+    check(all(call==('read_probe',{}) for call in calls),'Unapproved mutation invocation detected')
+    check(all(row['operation']!=approval['operation_id'] for row in rows),
+          'Pending write already has a dispatch claim')
+    check(len(rows)==len(calls),'Unaccounted pre-approval dispatch receipt')
+    for row in rows:
+        verify_receipt(row,read_code)
+
+
+def verify_completed_write(approval, calls, rows, state, read_code, write_code):
+    """The exact approved operation must have its own completed write receipt."""
+    write_call=('write_probe',{'value':'phase6-test'})
+    check(calls.count(write_call)==1 and all(call in (write_call,('read_probe',{})) for call in calls),
+          'Approved write did not dispatch exactly once')
+    check(state['mutations']==1 and state['value']=='phase6-test','Unexpected mutation count or value')
+    writes=[row for row in rows if row['operation']==approval['operation_id']]
+    check(len(writes)==1 and len(rows)==len(calls),'Approved receipt missing or unaccounted dispatch')
+    verify_receipt(writes[0],write_code)
+    for row in rows:
+        if row['operation']!=approval['operation_id']:
+            verify_receipt(row,read_code)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live-qwen',action='store_true')
@@ -110,11 +157,16 @@ def main():
                 check(not tools,'Tool-off run exposed tools')
                 yield terminal('ACCEPTANCE-PLAIN',[])
                 return
-            name='read_probe' if req.content.startswith('READ') else 'write_probe'
-            alias=aliases[name]
-            check(any(t['function']['name']==alias for t in tools or []),'Expected reviewed tool not exposed')
-            yield terminal('',[{'id':'acceptance-call','type':'function','function':{'name':alias,
-                'arguments':{} if name=='read_probe' else {'value':'phase6-test'}}}])
+            names=['read_probe'] if req.content.startswith('READ') else ['write_probe']
+            # Deliberately reproduce a read followed by an approval-bound write
+            # in the same batch; the waiting write must not invalidate the read.
+            if req.content.startswith('WRITE: Use write_probe'):
+                names=['read_probe','write_probe']
+            offered={t['function']['name'] for t in tools or []}
+            check(all(aliases[name] in offered for name in names),'Expected reviewed tool not exposed')
+            yield terminal('',[{'id':f'acceptance-call-{i}','type':'function','function':{'name':aliases[name],
+                'arguments':{} if name=='read_probe' else {'value':'phase6-test'}}}
+                for i,name in enumerate(names)])
 
         def send(client,method,path,body=None,expected=200):
             response=client.request(method,path,json=body) if body is not None else client.request(method,path)
@@ -185,10 +237,13 @@ def main():
                 check(token in result['response'],'Model did not use the actual read result')
                 check(calls==[('read_probe',{})] and len(ledger(read))==1 and ledger(read)[0]['state']=='completed','Read was not dispatched exactly once')
                 print('PASS model-selected connector read and acknowledged receipt',flush=True)
+                write_start=len(calls)
                 write=submit(client,'WRITE: Use write_probe with exactly {"value":"phase6-test"}. After approval, reply with the actual returned code.')
                 wait(client,write,{'awaiting_approval'})
                 row=approval(client,write)
-                check(state['value'] is None and not ledger(write),'Unapproved mutation dispatched')
+                pre_calls=list(calls[write_start:])
+                pre_ledger={entry['operation']:entry for entry in ledger(write)}
+                verify_pending_write(row,pre_calls,list(pre_ledger.values()),state,token)
                 print('PASS exact approval interruption; no mutation before approval',flush=True)
 
             # Close and reopen FastAPI lifespan and SQLite graph saver, never
@@ -196,31 +251,44 @@ def main():
             gateway.lock=asyncio.Lock()
             with open_client() as client:
                 wait(client,write,{'awaiting_approval'})
-                check(approval(client,write)['digest']==row['digest'],'Approval changed on reopening durable saver')
+                restored=approval(client,write)
+                check(restored['digest']==row['digest'],'Approval changed on reopening durable saver')
+                check(calls[write_start:]==pre_calls and
+                      {entry['operation']:entry for entry in ledger(write)}==pre_ledger,
+                      'A completed read or pending write replayed during saver restart')
+                verify_pending_write(restored,calls[write_start:],ledger(write),state,token)
                 decide(client,write,row,True)
                 result=wait(client,write,{'completed'})
                 check(write_token in result['response'],'Model did not report the actual write receipt')
-                check(state['value']=='phase6-test' and state['mutations']==1 and calls.count(('write_probe',{'value':'phase6-test'}))==1,
-                      'Approved mutation was not dispatched exactly once')
-                check(len(ledger(write))==1 and ledger(write)[0]['state']=='completed','Approved receipt missing')
+                verify_completed_write(row,calls[write_start:],ledger(write),state,token,write_token)
+                final_approvals=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+write)['approvals']
+                check(len(final_approvals)==1 and final_approvals[0]['operation_id']==row['operation_id']
+                      and final_approvals[0]['state']=='completed','Exact approval was not completed')
                 print('PASS persisted approval through saver restart and single dispatch',flush=True)
 
                 # Deterministic failure cases are exercised even in live mode
                 # without spending extra GPU generation or relying on model prose.
                 with patch.object(model_backend,'stream_turn',scripted_model):
+                    reject_start=len(calls)
                     reject=submit(client,'WRITE: reject fixture mutation')
                     wait(client,reject,{'awaiting_approval'})
                     decide(client,reject,approval(client,reject),False)
                     wait(client,reject,{'completed'})
-                    check(not ledger(reject) and len(calls)==2,'Rejected mutation was dispatched')
+                    check(not ledger(reject) and len(calls)==reject_start and state['mutations']==1,'Rejected mutation was dispatched')
+                    lost_start=len(calls)
                     lost=submit(client,'WRITE: simulate ambiguous receipt')
                     wait(client,lost,{'awaiting_approval'})
                     state['fail_next']=True
-                    decide(client,lost,approval(client,lost),True)
+                    lost_approval=approval(client,lost)
+                    decide(client,lost,lost_approval,True)
                     result=wait(client,lost,{'interrupted'})
                     check(result['unknown_tool_outcome'] and not result['resumable'],'Unknown dispatch was resumable')
                     send(client,'POST','/api/runs/'+lost+'/resume?project_id=personal',expected=409)
-                    check(len(calls)==3 and state['mutations']==2,'Unknown operation was replayed or fixture did not mutate')
+                    check(calls[lost_start:]==[('write_probe',{'value':'phase6-test'})] and state['mutations']==2,
+                          'Unknown operation was replayed or fixture did not mutate')
+                    unknown_ledger=ledger(lost)
+                    check(len(unknown_ledger)==1 and unknown_ledger[0]['operation']==lost_approval['operation_id']
+                          and unknown_ledger[0]['state']=='started','Unknown write ledger was not retained')
                     rows=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+lost)['approvals']
                     check(len(rows)==1 and rows[0]['state']=='unknown','Lost mutation not marked unknown')
                     print('PASS rejected and unknown mutations never replay',flush=True)
