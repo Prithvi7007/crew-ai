@@ -101,7 +101,11 @@ def describe_model_result(item, offered, secret_values):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--live-qwen',action='store_true')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--live-qwen',action='store_true')
+    mode.add_argument('--browser',action='store_true')
+    mode.add_argument('--bridge-read',action='store_true')
+    parser.add_argument('--browser-executable',help='Optional installed Chromium executable for --browser')
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]
     sys.path.insert(0,str(root))
@@ -113,8 +117,9 @@ def main():
         base_env={k:os.environ[k] for k in ('PATH','LANG','LC_ALL','TZ','SSL_CERT_FILE','SSL_CERT_DIR') if k in os.environ}
         os.environ.clear()
         os.environ.update(base_env)
+        origin='https://testserver' if args.browser else 'http://testserver'
         os.environ.update(HOME=scratch,CREW_AI_DB=str(directory/'acceptance.sqlite'),CREW_AI_USER='acceptance',
-            CREW_AI_PASSWORD=password,CREW_AI_ORIGIN='http://testserver',CREW_ENGINE='v2',
+            CREW_AI_PASSWORD=password,CREW_AI_ORIGIN=origin,CREW_ENGINE='v2',
             CREW_INFERENCE_PROVIDER='betelgeuse',BETELGEUSE_URL='http://127.0.0.1:18080',
             CREW_MODEL_IDLE_SECONDS='90',CREW_MODEL_TOTAL_SECONDS='180',CREW_MEMORY_DEFAULT_MODE='off',
             LANGSMITH_TRACING='false',PYTHONUNBUFFERED='1')
@@ -125,6 +130,10 @@ def main():
 
         check(gateway.DB==directory/'acceptance.sqlite','Database isolation failed')
         check(runtime.available(),'V2 dependencies unavailable')
+        if args.bridge_read:
+            from scripts.engine_v2_bridge_acceptance import run_bridge_read
+            run_bridge_read(gateway,password)
+            return
         sid='acceptance-fixture'
         rev='acceptance-connection-v1'
         schema={'type':'object','properties':{'value':{'type':'string'}},'required':['value'],'additionalProperties':False}
@@ -199,7 +208,7 @@ def main():
 
         def open_client():
             credential=base64.b64encode(('acceptance:'+password).encode()).decode()
-            return TestClient(gateway.app,headers={'Origin':'http://testserver','Authorization':'Basic '+credential})
+            return TestClient(gateway.app,base_url=origin,headers={'Origin':origin,'Authorization':'Basic '+credential})
 
         def submit(client,prompt,mode='auto'):
             request={'request_key':uuid4().hex,'chat':{'model':'qwen4:latest','content':prompt,
@@ -252,8 +261,18 @@ def main():
                 yield item
 
         model_patch=patch.object(model_backend,'stream_turn',observed_model if args.live_qwen else scripted_model)
+        async def fake_health():
+            return {'state':'ready','reason':None,'checked_at':time.time(),'last_success_at':time.time(),
+                    'models':await fake_models()}
+
         models_patch=nullcontext() if args.live_qwen else patch.object(gateway,'models',fake_models)
         with patch.object(connectors,'open_catalogs',fixture_catalog), model_patch, models_patch:
+            if args.browser:
+                from scripts.engine_v2_browser_acceptance import run_browser
+                with patch.object(gateway.health_probe,'snapshot',fake_health),open_client() as client:
+                    run_browser(client,calls=calls,state=state,read_code=token,write_code=write_token,
+                                ledger=ledger,executable=args.browser_executable)
+                return
             with open_client() as client:
                 status=send(client,'GET','/api/engine-v2/status')
                 check(status['enabled'] and status['available'] and status['default']=='v1','V2 status contract')
