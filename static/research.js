@@ -10,6 +10,7 @@
   };
   let refreshSeq=0;
   const scoped = path => globalThis.CrewWorkspace?.url(path) || path;
+  const projectId=()=>globalThis.CrewWorkspace?.project?.id || 'personal';
   const enabled = key => !globalThis.CrewWorkspace || globalThis.CrewWorkspace.project.settings.plugins.includes(key);
   const updateUpload = value => globalThis.CrewWorkspace?.setUploading(value);
   const feedback = text => { byId('file-feedback').textContent = text; };
@@ -25,18 +26,11 @@
   function controls() {
     const mode = byId('tool-mode');
     const off = mode?.value === 'off';
-    const mcp=capabilities.mcp;
     const status=byId('mcp-availability');
-    if(status)status.textContent=!mcp?'Checking MCP tools…':
-      mode?.value!=='auto'?'MCP: native tools require Auto mode.':
-      mcp.state==='ready'?`MCP: ${mcp.available} native project tool(s) available to the model.`:
-      mcp.state==='partial'?`MCP: ${mcp.available}/${mcp.granted} tools available; check Plugins.`:
-      mcp.state==='not_granted'?'MCP: enable reviewed tools under Plugins.':
-      mcp.state==='not_configured'?'MCP: no connector configured.':
-      mcp.state==='not_connected'?'MCP: connect the reviewed connector under Plugins.':
-      'MCP: unavailable; check connection and project grants under Plugins.';
+    if(status)status.textContent=mode?.value!=='auto'?'Connected tools are available only in Auto mode.':
+      'Auto uses connected tools after project review. Manage access under Tools.';
     if (mode) mode.disabled = busy || pending;
-    byId('file-picker').disabled = pending || busy || !enabled('files');
+    byId('file-picker').disabled = pending || busy || !enabled('files') || !Number.isFinite(capabilities.upload_bytes);
     byId('web-search').disabled = off || busy || !capabilities.search || !enabled('web');
     byId('github-read').disabled = off || busy || pending || !capabilities.github || !enabled('github');
     if(byId('github-read').disabled)byId('github-read').checked=false;
@@ -52,19 +46,22 @@
   function renderFiles() {
     byId('file-list').replaceChildren();
     selected = new Set([...selected].filter(id => files.some(f => f.id === id)));
+    const pid=projectId();
     for (const file of files) {
       const li = node('li');
       const label = node('label');
       const input = node('input'); input.type = 'checkbox'; input.checked = selected.has(file.id);
       input.setAttribute('aria-label', `Use ${file.name}`);
-      input.onchange = () => { input.checked ? selected.add(file.id) : selected.delete(file.id); controls(); };
+      input.onchange = () => { if(pid!==projectId() || !li.isConnected)return;input.checked ? selected.add(file.id) : selected.delete(file.id); controls(); };
       label.append(input, node('span', `${file.name} · ${Math.ceil(file.size / 1024)} KB`));
       const download = node('a', 'Download'); download.href = scoped('/api/files/' + encodeURIComponent(file.id));
       download.download = file.name; download.setAttribute('aria-label', `Download ${file.name}`);
       const remove = node('button', 'Delete'); remove.type = 'button';
       remove.setAttribute('aria-label', `Delete file ${file.name}`);
       remove.onclick = async () => {
+        if(pid!==projectId() || !li.isConnected || pending || busy)return;
         if (!confirm(`Delete ${file.name}? Excerpts already saved in chats will remain.`)) return;
+        if(pid!==projectId() || !li.isConnected)return;
         pending = true; updateUpload(true); controls();
         try {
           await request(scoped('/api/files/' + encodeURIComponent(file.id)), {method: 'DELETE'});
@@ -131,7 +128,7 @@
     const proposals=evidence.write_proposals || [];
     let section=parent.querySelector('.write-proposal-evidence');
     if(!proposals.length){section?.remove();return;}
-    if(!section){section=node('section',undefined,'write-proposal-evidence');section.append(node('strong','Operation approvals'));parent.append(section);}
+    if(!section){section=node('section',undefined,'write-proposal-evidence');section.append(node('strong','Historical operation record'));parent.append(section);}
     const pid=globalThis.CrewWorkspace?.project?.id || 'personal';
     for(const proposal of proposals){
       if(!proposal.proposal_id || !proposal.digest)continue;
@@ -140,15 +137,14 @@
       card=node('section',undefined,'approval-card');card.dataset.proposalId=proposal.proposal_id;
       const state=node('p','Loading exact approved operation…'),detail=node('details');
       const heading=node('summary','Review exact arguments and SHA-256');detail.append(heading);
-      const args=node('pre'),digest=node('p'),receipt=node('pre'),actions=node('div',undefined,'approval-actions');
-      detail.append(args,digest);receipt.hidden=true;const approve=node('button','Approve exact operation once'),reject=node('button','Reject');
-      approve.type=reject.type='button';approve.disabled=reject.disabled=true;actions.append(approve,reject);
+      const args=node('pre'),digest=node('p'),receipt=node('pre');
+      detail.append(args,digest);receipt.hidden=true;
       const reconciliation=node('details'),reconSummary=node('summary','Reconcile verified outcome'),reconHint=node('p','Independently inspect the operation target first. This records your verification only; it never executes or retries a write.');
       const outcome=node('select');for(const [value,label] of [['','Select verified outcome'],['not_applied','Verified not applied'],['applied','Verified applied']]){const opt=node('option',label);opt.value=value;outcome.append(opt);}
       const verification=node('textarea');verification.placeholder='Describe the independent evidence (for example, a checked branch URL or exact read-back result).';verification.maxLength=2000;verification.setAttribute('aria-label','Independent verification evidence');
       const settle=node('button','Record verified outcome');settle.type='button';settle.disabled=true;
       reconciliation.append(reconSummary,reconHint,outcome,verification,settle);reconciliation.hidden=true;
-      card.append(state,detail,actions,receipt,reconciliation);section.append(card);
+      card.append(state,detail,receipt,reconciliation);section.append(card);
       let latest=null,pending=false,loading=false;
       const url='/api/mcp/write/proposals/'+encodeURIComponent(proposal.proposal_id)+'?project_id='+encodeURIComponent(pid);
       const current=()=>card.isConnected && (globalThis.CrewWorkspace?.project?.id || 'personal')===pid;
@@ -160,23 +156,14 @@
         receipt.hidden=!(row.result_text||row.reconciliation_text);
         receipt.textContent=[row.result_text,row.reconciliation_text?'User-verified '+row.reconciliation_outcome+': '+row.reconciliation_text:''].filter(Boolean).join('\n\n');
         reconciliation.hidden=row.state!=='unknown';checkReconcile();
-        actions.hidden=row.state!=='pending';approve.disabled=pending || !detail.open || row.state!=='pending';reject.disabled=pending || row.state!=='pending';
+        if(row.state==='pending')state.textContent+=' · Historical proposal; cannot execute in this chat.';
       }
       card.refreshApproval=async()=>{
         if(loading || pending || !current())return;
         if(latest && !['pending','dispatching_or_unknown','unknown'].includes(latest.state))return;
         loading=true;try{update(await (await request(url,{cache:'no-store'})).json());}catch(e){state.textContent='Approval status unavailable: '+e.message;}finally{loading=false;}
       };
-      detail.addEventListener('toggle',()=>{approve.disabled=pending || !latest || latest.state!=='pending' || !detail.open;});
-      async function decide(action){
-        if(pending || !current() || !latest || latest.state!=='pending' || (action==='approve' && !detail.open))return;
-        if(action==='approve'&&!confirm('Execute the exact reviewed operation once? Unknown results must not be retried.'))return;
-        pending=true;approve.disabled=reject.disabled=true;
-        try{const target='/api/mcp/write/proposals/'+encodeURIComponent(proposal.proposal_id)+'/'+action+'?project_id='+encodeURIComponent(pid);
-          update(await (await request(target,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({digest:proposal.digest}),signal:AbortSignal.timeout(160000)})).json());}
-        catch(e){state.textContent='Outcome unavailable. Refresh status; do not repeat approval. '+e.message;latest=null;}
-        finally{pending=false;await card.refreshApproval();if(latest)update(latest);}
-      }
+
       function checkReconcile(){settle.disabled=pending || !latest || latest.state!=='unknown' || !outcome.value || verification.value.trim().length<10 || !detail.open;}
       detail.addEventListener('toggle',checkReconcile);outcome.addEventListener('change',checkReconcile);verification.addEventListener('input',checkReconcile);
       settle.onclick=async()=>{
@@ -188,16 +175,28 @@
         catch(e){state.textContent='Reconciliation failed: '+e.message;latest=null;}
         finally{pending=false;await card.refreshApproval();if(latest)update(latest);}
       };
-      approve.onclick=()=>decide('approve');reject.onclick=()=>decide('reject');card.refreshApproval();
+      card.refreshApproval();
     }
   }
   function renderSources(parent, evidence) {
     renderWriteProposals(parent,evidence);
     parent.querySelector('.research-sources')?.remove();
-    if (!evidence.sources?.length && !evidence.warnings?.length) return;
+    parent.querySelector('.verification-status')?.remove();
+    const verification=evidence.verification;
+    if(verification?.status==='no_result')parent.append(node('p','No external result was returned. This response is not grounded by an external result.','verification-status tool-warning'));
+    if (!evidence.sources?.length && !evidence.warnings?.length && !evidence.tool_receipts?.length && !verification) return;
     const details = node('details', undefined, 'research-sources');
-    details.append(node('summary', `Sources used · ${evidence.sources.length}`));
-    details.append(node('p', 'These are the excerpts supplied to the model. Check that they support its claims.', 'source-note'));
+    const count=evidence.sources?.length||0;
+    details.append(node('summary', count? `Sources & tool activity · ${count}`:'Tool activity'));
+    if(count)details.append(node('p', 'These excerpts were supplied to the model. Check that they support its claims.', 'source-note'));
+    if(verification?.status==='not_used')details.append(node('p','No external tool result was gathered for this turn.','source-note'));
+    if(verification?.status==='returned')details.append(node('p','An external result was returned. This alone does not verify the model’s answer.','source-note'));
+    if(verification?.note)details.append(node('p',verification.note,'source-note'));
+    for(const receipt of evidence.tool_receipts||[]){
+      const row=node('div',undefined,'source-card');
+      const name=receipt.tool_name||receipt.kind||'Tool';
+      row.append(node('b',[receipt.label,name,receipt.status].filter(Boolean).join(' · ')));details.append(row);
+    }
     for (const warning of evidence.warnings || []) details.append(node('p', warning, 'tool-warning'));
     for (const source of evidence.sources || []) {
       const card = node('section', undefined, 'source-card');
@@ -314,7 +313,7 @@
     },
     refresh,
     setBusy(value) { busy = value; controls(); },
-    reset() { ++refreshSeq; pending=false;selected.clear();byId('web-search').checked=false;byId('allow-python').checked=false;byId('github-read').checked=false;renderFiles(); },
+    reset({projectChanged=false}={}) { ++refreshSeq; pending=false;if(projectChanged){files=[];capabilities={};}selected.clear();byId('web-search').checked=false;byId('allow-python').checked=false;byId('github-read').checked=false;renderFiles(); },
     refreshApprovals(parent){for(const card of parent.querySelectorAll('.approval-card'))card.refreshApproval?.();},
     render(parent, evidence) {
       if(evidence.context)renderContext(parent,evidence.context);

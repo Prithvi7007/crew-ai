@@ -355,3 +355,23 @@ def test_chat_view_idempotency_and_compact_polling_are_project_scoped(client):
     assert follow['conversation_id']==saved['conversation_id']
     messages=c.get('/api/conversations/'+saved['conversation_id'],params={'project_id':p}).json()['messages']
     assert len(messages)==4 and messages[-2]['content']=='Follow up'
+
+
+def test_new_v2_workspace_defaults_to_summary_without_rewriting_saved_policy(tmp_path, monkeypatch):
+    import sqlite3
+    import workspace_store
+    monkeypatch.setenv('CREW_ENGINE', 'v2')
+    with closing(sqlite3.connect(tmp_path/'fresh.sqlite')) as c:
+        c.row_factory=sqlite3.Row
+        workspace_store.schema(c)
+        assert workspace_store.project(c)['settings']['context_mode']=='summary'
+        assert workspace_store.create(c,'New V2 project')['settings']['context_mode']=='summary'
+        c.commit()
+    monkeypatch.setenv('CREW_ENGINE','v1')
+    with closing(sqlite3.connect(tmp_path/'legacy.sqlite')) as c:
+        c.row_factory=sqlite3.Row
+        workspace_store.schema(c)
+        assert workspace_store.project(c)['settings']['context_mode']=='strict'
+        monkeypatch.setenv('CREW_ENGINE','v2')
+        workspace_store.schema(c)
+        assert workspace_store.project(c)['settings']['context_mode']=='strict'

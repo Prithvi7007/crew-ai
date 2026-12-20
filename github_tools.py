@@ -46,7 +46,8 @@ async def request(endpoint,params,token):
             return json.loads(data)
 
 async def execute(args,project,frozen_repos):
-    if github_connection.selected():
+    installation=github_connection.selected()
+    if installation:
         try:token,live_repos=await github_connection.access(project)
         except (httpx.HTTPError,OSError,ValueError,TypeError,KeyError):
             return {'error':'GitHub connection unavailable; reconnect or check the installation permissions.'}
@@ -56,7 +57,11 @@ async def execute(args,project,frozen_repos):
     if not token or not repos:return {'error':'GitHub is not configured for this project.'}
     if not isinstance(args,dict) or set(args)-{'operation','repository','path','ref'}:return {'error':'Invalid GitHub arguments.'}
     op=args.get('operation')
-    if op=='repositories':return {'repositories':repos}
+    if op=='repositories':
+        # The App path has just rechecked the live installation. A legacy
+        # environment allowlist is only configured project scope, not proof of
+        # present provider access or repository existence.
+        return {'repositories':repos,'scope_status':'live_installation' if installation else 'configured_only'}
     repo=args.get('repository')
     if not isinstance(repo,str) or repo not in repos:return {'error':'Repository not authorized for this project.'}
     path=args.get('path','')

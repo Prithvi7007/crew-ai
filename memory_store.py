@@ -4,6 +4,7 @@ import re
 import time
 from collections import Counter
 from fastapi import HTTPException
+from memory_grounding import durable_quote
 
 
 def schema(c):
@@ -148,9 +149,31 @@ def canonical(text):
     return ' '.join(re.findall(r'\w+',text.casefold()))
 
 
+def recallable(row,c=None):
+    # Legacy automatic captures may contain one-off task directives. Keep
+    # them visible in memory management (no silent deletion), but do not
+    # feed them into future prompts as a lasting preference. Explicitly
+    # maintained manual notes remain eligible.
+    if row.get('origin')!='automatic':return True
+    text=row.get('text','')
+    if not durable_quote(text):return False
+    if c is not None and row.get('source_message_id') is not None:
+        source=c.execute('SELECT * FROM messages WHERE id=?',(row['source_message_id'],)).fetchone()
+        if source is not None:
+            source=dict(source)
+            if 'content' in source:
+                # The source is examined locally for scope only. Never copy
+                # another raw turn into retrieval or embedding payloads.
+                if source.get('role')!='user' or source.get('conversation_id')!=row.get('source_conversation_id'):
+                    return False
+                return durable_quote(text,source['content'])
+    return True
+
+
 def bounded(rows,budget,limit=MAX_RECALLED):
     selected=[];seen=set()
     for row in rows:
+        if not recallable(row):continue
         normalized=canonical(row.get('text',''))
         if normalized and normalized in seen:continue
         if len(context(selected+[row]).encode())<=budget:
@@ -163,6 +186,7 @@ def recall(c,project_id,query,budget):
     pid=scope(c,project_id)
     if budget<2:return []
     rows=[dict(r) for r in c.execute('SELECT * FROM project_memories WHERE project_id=? ORDER BY updated DESC,id DESC',(pid,))]
+    rows=[r for r in rows if recallable(r,c)]
     scores=lexical_scores(rows,query)
     ranked=sorted(rows,key=lambda r:(scores.get(r['id'],0),r['origin']=='manual',r['updated'],r['id']),reverse=True)
     if inventory(query):return bounded(ranked,budget)
@@ -174,10 +198,10 @@ def recall(c,project_id,query,budget):
 
 def capture(c,project_id,conversation_id,message_id,candidates,user_text,expected_epoch):
     if epoch(c,project_id)!=expected_epoch:return []
-    from memory_grounding import ground_candidates
+    from memory_grounding import durable_candidates
     saved=[]
     clean=[{'key':x.get('key'),'quote':x.get('quote')} for x in candidates if isinstance(x,dict)]
-    for item in ground_candidates({'memories':clean},user_text):
+    for item in durable_candidates({'memories':clean},user_text):
         original=next((x for x in candidates if isinstance(x,dict) and isinstance(x.get('key'),str) and x['key'].strip().casefold()==item['key'] and x.get('quote')==item['quote']),{})
         kind=original.get('kind','fact')
         if not isinstance(kind,str) or kind not in {'fact','preference','decision','constraint'}:kind='fact'

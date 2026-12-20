@@ -77,7 +77,7 @@ def test_background_run_can_resume_after_real_gateway_restart(browser_page,ollam
         except OSError:pass
         time.sleep(.05)
     else:pytest.fail('Restarted gateway not ready')
-    page.reload();expect(page.locator('#send')).to_be_enabled();page.locator('#runs-open').click()
+    page.reload();expect(page.locator('#send')).to_be_enabled();page.locator('#tasks-open').click();page.locator('#runs-open').click()
     expect(page.get_by_role('button',name='Resume saved steps',exact=True)).to_be_visible()
     page.get_by_role('button',name='Resume saved steps',exact=True).click()
     page.get_by_role('button',name='Resume this synthetic run · completed',exact=True).click()

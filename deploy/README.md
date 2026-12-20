@@ -2,6 +2,8 @@
 
 Deployment is pending. CI verifies and packages source; it does not connect to the VPS or start a release.
 
+For the v0.18 fresh two-account configuration, follow [Two private CREW AI profiles](private-profiles.md) in addition to this release procedure. The existing single-user installation steps below remain relevant to rollback and legacy deployments; they are not the two-profile installation instructions.
+
 1. Merge a verified foundation PR, then package that clean Git commit using `make package`.
 2. Verify the package `.sha256` and its `release.json` manifest after transfer. Package extraction must reject absolute paths, traversal, and symlinks.
 3. On the intended VPS, check the existing service, port, Ollama connection, idle inference state, disk space, and current backup. Review the exact bridge command before running it.

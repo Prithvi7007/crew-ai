@@ -32,7 +32,7 @@ def test_project_settings_file_restore_plugin_install_and_uninstall(browser_page
     page.get_by_role('button',name='Close files',exact=True).click()
     page.locator('#project-settings').click();page.locator('#context-mode').select_option('recent')
     page.locator('#project-form button[type=submit]').click();expect(page.locator('#project-dialog')).not_to_be_visible()
-    page.locator('#plugins-open').click();page.locator('#plugin-example').click()
+    page.locator('#plugins-open').click();page.get_by_text('Built-in tools and custom manifests',exact=True).click();page.locator('#plugin-example').click()
     expect(page.locator('#plugin-error')).to_contain_text('Forecast baseline installed')
     grant=page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0');expect(grant).not_to_be_checked();grant.check()
     expect(page.locator('#plugin-error')).to_have_text('Grants saved for future runs.')
@@ -43,7 +43,15 @@ def test_project_settings_file_restore_plugin_install_and_uninstall(browser_page
     page.locator('#project-select').select_option(pid)
     expect(page.locator('#context')).to_have_value('65536');expect(page.locator('#output-tokens')).to_have_value('4096')
     expect(page.locator('#file-summary')).to_have_text('Files · 1 selected')
-    page.locator('#plugins-open').click();expect(page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0')).to_be_checked()
+    page.locator('#plugins-open').click()
+    restored_grant=page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0')
+    # The list is loaded asynchronously and may be absent while the native
+    # disclosure is already open. Inspect the disclosure state directly,
+    # then wait for the actual grant rather than toggling a loading panel.
+    summary=page.get_by_text('Built-in tools and custom manifests',exact=True)
+    if not summary.evaluate('(el) => el.parentElement.open'):summary.click()
+    expect(restored_grant).to_be_visible()
+    expect(restored_grant).to_be_checked()
     page.on('dialog',lambda d:d.accept());page.get_by_role('button',name='Uninstall version').click()
     expect(page.get_by_role('checkbox',name='Enable Forecast baseline 1.0.0')).to_have_count(0)
 
@@ -60,12 +68,12 @@ def test_background_refresh_switch_drafts_and_compare(browser_page):
     page.locator('#project-select').select_option('personal');page.locator('#prompt').fill('Personal draft')
     page.locator('#project-select').select_option(pid);expect(page.locator('#prompt')).to_have_value('Keep project draft')
     page.reload();expect(page.locator('#project-select')).to_have_value('personal')
-    page.locator('#project-select').select_option(pid);page.locator('#runs-open').click()
+    page.locator('#project-select').select_option(pid);page.locator('#tasks-open').click();page.locator('#runs-open').click()
     page.get_by_role('button',name='Synthetic forecast first · completed',exact=True).click()
     expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
     page.locator('#new').click();page.locator('#tool-menu>summary').click();page.locator('#background-run').check();page.locator('#tool-menu>summary').click();page.locator('#prompt').fill('Synthetic forecast second');page.locator('#send').click()
     expect(page.locator('#status')).to_have_text('completed',timeout=12000)
-    page.locator('#runs-open').click()
+    page.locator('#tasks-open').click();page.locator('#runs-open').click()
     page.get_by_role('checkbox',name='Compare Synthetic forecast first').check();page.get_by_role('checkbox',name='Compare Synthetic forecast second').check()
     page.locator('#runs-compare').click();expect(page.locator('#compare-dialog')).to_be_visible()
     expect(page.locator('#comparison h3')).to_have_count(2)
@@ -81,14 +89,14 @@ def test_background_can_cancel_after_browser_refresh(browser_page,ollama_control
     page.locator('#prompt').fill('Hold background model');page.locator('#send').click()
     assert ollama_control['started'].wait(5)
     page.reload();expect(page.locator('#project-select')).to_be_enabled();page.locator('#project-select').select_option(pid)
-    page.locator('#runs-open').click();page.get_by_role('button',name='Cancel run',exact=True).click()
+    page.locator('#tasks-open').click();page.locator('#runs-open').click();page.get_by_role('button',name='Cancel run',exact=True).click()
     expect(page.get_by_role('button',name='Hold background model · cancelled',exact=True)).to_be_visible(timeout=12000)
     ollama_control['release'].set()
 
 
 def test_plugins_render_untrusted_manifest_as_text(browser_page):
     from playwright.sync_api import expect
-    page,base=browser_page;page.goto(base);expect(page.locator('#plugins-open')).to_be_enabled();page.locator('#plugins-open').click()
+    page,base=browser_page;page.goto(base);expect(page.locator('#plugins-open')).to_be_enabled();page.locator('#plugins-open').click();page.get_by_text('Built-in tools and custom manifests',exact=True).click()
     manifest=json.loads((Path(__file__).resolve().parents[1]/'examples/forecast-baseline.json').read_text())
     manifest['name']='<img src=x onerror=alert(1)>'
     page.locator('#plugin-file').set_input_files({'name':'tool.json','mimeType':'application/json','buffer':json.dumps(manifest).encode()})
@@ -106,8 +114,16 @@ def test_delayed_background_submission_preserves_newer_draft(browser_page):
     page.route('**/api/runs',lambda route:held.append(route) if route.request.method=='POST' else route.continue_())
     page.locator('#prompt').fill('Submit this first');page.locator('#send').click()
     expect(page.locator('#send')).to_be_disabled()
+    # Send is now disabled during the engine readiness check, before the
+    # background request is posted. Wait for the intercepted POST itself.
+    from time import monotonic
+    deadline=monotonic()+10
+    while not held and monotonic()<deadline:
+        page.wait_for_timeout(25)
+    assert len(held)==1, 'Background request was not intercepted'
+    assert held[0].request.post_data_json['chat']['content']=='Submit this first'
     page.locator('#prompt').fill('A newer unsent draft')
-    assert held;held[0].continue_()
+    held[0].continue_()
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#prompt')).to_have_value('A newer unsent draft')
 

@@ -105,9 +105,9 @@ def test_tools_refresh_failure_is_visible_and_recovers(browser_page):
     page.locator('#tools-retry').click()
     expect(page.locator('#tools-error')).to_be_hidden()
     expect(page.locator('#research-notice')).not_to_contain_text('temporarily unavailable')
-    # Runs polling must retain the sidebar icon as well as the changing label.
-    expect(page.locator('#runs-open svg use')).to_have_attribute('href','/assets/icons.svg#list')
-    expect(page.locator('#runs-open span')).to_have_text('Runs')
+    # Tasks is the stable entry point; activity is available inside it.
+    expect(page.locator('#tasks-open svg use')).to_have_attribute('href','/assets/icons.svg#list')
+    expect(page.locator('#runs-open span')).to_have_text('Activity & runs')
 
 
 def test_rendered_before_after_and_mobile_screenshots(browser_page):

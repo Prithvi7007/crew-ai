@@ -31,11 +31,12 @@ def candidates(c, project_id, lexical):
     pid=memory_store.scope(c,project_id)
     # Include lexical candidates, then recent notes with no lexical match.
     # No cross-project retrieval and no raw conversation or tool evidence.
-    rows=list(lexical[:MAX_CANDIDATES//2])
+    rows=[r for r in lexical if memory_store.recallable(r,c)][:MAX_CANDIDATES//2]
     seen={row['id'] for row in rows}
     for row in c.execute('SELECT * FROM project_memories WHERE project_id=? ORDER BY updated DESC,id DESC LIMIT ?',(pid,MAX_CANDIDATES)):
-        if row['id'] not in seen:
-            rows.append(dict(row))
+        row=dict(row)
+        if row['id'] not in seen and memory_store.recallable(row,c):
+            rows.append(row)
             seen.add(row['id'])
         if len(rows)>=MAX_CANDIDATES:break
     return rows
@@ -117,7 +118,9 @@ def corpus(c,project_id,model):
     for raw in c.execute("""SELECT m.*,v.vector AS embedding,v.dimensions AS embedding_dimensions
         FROM project_memories m LEFT JOIN project_memory_vectors v ON v.memory_id=m.id AND v.version=m.version AND v.model=?
         WHERE m.project_id=? ORDER BY m.updated DESC,m.id DESC""",(model,pid)):
-        row=dict(raw);blob=row.pop('embedding');dim=row.pop('embedding_dimensions');rows.append(row)
+        row=dict(raw);blob=row.pop('embedding');dim=row.pop('embedding_dimensions')
+        if not memory_store.recallable(row,c):continue
+        rows.append(row)
         if blob is not None:
             try:vectors[row['id']]=unpack(blob,dim)
             except (ValueError,TypeError,struct.error):pass

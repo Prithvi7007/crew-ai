@@ -12,12 +12,12 @@
   const send = (method,body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const error = (id,e) => { $(id).textContent=e.message; };
   function controls() {
-    for (const id of ['project-select','project-new','project-settings','plugins-open','runs-open','memory-open','background-run','output-tokens','generation-mode']) $(id).disabled=busy || uploading || mutating || !ready;
+    for (const id of ['project-select','project-new','project-settings','plugins-open','tasks-open','memory-open','background-run','output-tokens','generation-mode']) $(id).disabled=busy || uploading || mutating || !ready;
     ui.connectionControls();
   }
   function mutation(value){
     mutating=value;controls();
-    for(const el of $('plugin-dialog').querySelectorAll('input,button'))el.disabled=value;
+    for(const el of $('plugin-dialog').querySelectorAll('input,button'))el.disabled=value || el.dataset.permanentDisabled==='true' || (el.dataset.engineAction==='true' && el.dataset.valid!=='true');
   }
   function settings() {
     return {project_id:project.id,context:Number($('context').value),output_tokens:Number($('output-tokens').value),
@@ -37,10 +37,10 @@
     drafts.set(project.id,$('prompt').value);
     const next=projects.find(p=>p.id===id);if (!next) return;
     const wasReady=ready;const own=++epoch;selectedRun=null;runVersion='';compared.clear();project=next;$('project-select').value=id;globalThis.CrewShell?.projectChanged(project);
-    ready=false;globalThis.CrewEngineV2?.refresh();controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
+    ready=false;resetMemoryView();resetToolsAndRuns();globalThis.CrewEngineV2?.refresh();controls();ui.reset();$('history-search').value='';$('prompt').value=drafts.get(id)||'';
     $('context').value=String(project.settings.context);$('output-tokens').value=String(project.settings.output_tokens);
     $('think').checked=project.settings.think;$('background-run').checked=false;applyModel();estimate();
-    globalThis.CrewResearch.reset();
+    globalThis.CrewResearch.reset({projectChanged:true});
     try {
       await Promise.all([ui.history(),globalThis.CrewResearch.refresh(project.settings.file_ids)]);
       if (own!==epoch)return;
@@ -53,7 +53,7 @@
   function editProject(create) {
     creating=create;$('project-heading').textContent=create?'Create project':'Project settings';
     $('project-name').value=create?'':project.name;$('project-instructions').value=create?'':project.instructions;
-    $('context-mode').value=create?'strict':project.settings.context_mode;
+    $('context-mode').value=create?'summary':project.settings.context_mode;
     $('project-memory-mode').value=create?'auto':(project.settings.memory_mode||'auto');$('project-error').textContent='';
     $('project-remove').hidden=create || project.id==='personal';$('project-dialog').showModal();$('project-name').focus();
   }
@@ -70,7 +70,7 @@
         name:$('project-name').value.trim(),instructions:$('project-instructions').value,
         settings:{...current,context_mode:$('context-mode').value,memory_mode:$('project-memory-mode').value}}));
       await listProjects();$('project-dialog').close();
-      if (creating) await switchProject(next.id);else {project=next;renderProjects();globalThis.CrewShell?.projectChanged(project);ui.status('Project settings saved for future runs');}
+      if (creating) await switchProject(next.id);else {project=next;renderProjects();globalThis.CrewShell?.projectChanged(project);ui.status('Settings saved');}
     } catch(e) { error('project-error',e); }
     finally {form.dataset.pending='false';form.querySelectorAll('button').forEach(b=>{b.disabled=false;});}
   };
@@ -95,7 +95,7 @@
     manage.href=status.install_url;manage.target='_blank';manage.rel='noopener noreferrer';section.append(manage);
     const connect=node('button',status.connected?'Reconnect GitHub':'Connect GitHub');connect.type='button';
     connect.onclick=async()=>{
-      if(mutating)return;mutation(true);
+      if(mutating || project.id!==pid || !$('plugin-dialog').open)return;mutation(true);
       $('plugin-error').textContent='';connectionStatus.textContent='Opening GitHub authorization…';
       try {
         const data=await json(url('/api/github/connect',pid),{...send('POST',{}),signal:AbortSignal.timeout(15000)});
@@ -112,25 +112,28 @@
     if(status.connected){
       const disconnect=node('button','Disconnect GitHub');disconnect.type='button';
       disconnect.onclick=async()=>{
-        if(mutating || !confirm('Disconnect this workspace from GitHub? Existing chat evidence is retained.'))return;
+        if(mutating || project.id!==pid || !$('plugin-dialog').open || !confirm('Disconnect this workspace from GitHub? Existing chat evidence is retained.'))return;
         mutation(true);
-        try{await json(url('/api/github/disconnect',pid),send('POST',{}));await globalThis.CrewResearch.refresh();await renderPlugins();}
+        try{await json(url('/api/github/disconnect',pid),send('POST',{}));await globalThis.CrewResearch.refresh();await renderConnections();await globalThis.CrewEngineV2?.refreshCatalog();}
         catch(e){error('plugin-error',e);}finally{mutation(false);}
       };
       section.append(disconnect);
       const revoke=node('a','Revoke authorization in GitHub');revoke.href='https://github.com/settings/apps/authorizations';revoke.target='_blank';revoke.rel='noopener noreferrer';section.append(revoke);
     }
   }
+  let pluginSeq=0;
   async function renderPlugins() {
-    const catalog=await json(url('/api/plugins',project.id));$('plugin-list').replaceChildren();
-    for(const key of project.settings.plugins)if(key.startsWith('mcp:')&&!catalog.some(p=>p.key===key))
-      catalog.push({key,name:'Unavailable MCP grant',version:'stale',runtime:'mcp_read',description:'Refresh the connector or disable this outdated grant.',access:'No calls allowed'});
-    for(const plugin of catalog) {
+    const own=++pluginSeq,pid=project.id;
+    $('plugin-list').replaceChildren(node('p','Loading built-in tools…'));
+    const catalog=await json(url('/api/plugins',pid));
+    if(own!==pluginSeq || pid!==project.id || !$('plugin-dialog').open)return;
+    $('plugin-list').replaceChildren();
+    for(const plugin of catalog.filter(p=>!p.key.startsWith('mcp:')&&p.key!=='github')) {
       const section=node('section');section.className='plugin-card';
       const label=node('label'), checkbox=node('input');checkbox.type='checkbox';checkbox.disabled=mutating;checkbox.checked=project.settings.plugins.includes(plugin.key);
       checkbox.setAttribute('aria-label','Enable '+plugin.name+' '+plugin.version);
       checkbox.onchange=async()=>{
-        if(grantsPending || mutating)return;grantsPending=true;mutation(true);
+        if(grantsPending || mutating || pid!==project.id || own!==pluginSeq || !$('plugin-dialog').open)return;grantsPending=true;mutation(true);
         for(const el of $('plugin-list').querySelectorAll('input,button'))el.disabled=true;
         try {
           const plugins=project.settings.plugins.filter(k=>k!==plugin.key);
@@ -142,229 +145,136 @@
         finally {grantsPending=false;mutation(false);await renderPlugins();}
       };
       label.append(checkbox,node('strong',plugin.name+' · '+plugin.version));section.append(label,node('p',plugin.description),node('small',plugin.access));
-      const details=node('details');details.append(node('summary',plugin.runtime==='builtin'?'Tool details':plugin.runtime==='mcp_read'?'Inspect pinned schema and SHA-256':'Inspect code, schema and SHA-256'));
+      const details=node('details');details.append(node('summary',plugin.runtime==='builtin'?'Tool details':'Inspect code, schema and SHA-256'));
       details.append(node('pre',JSON.stringify(plugin,null,2)));section.append(details);
       if(plugin.runtime==='isolated_python') {
         const remove=node('button','Uninstall version');remove.type='button';remove.onclick=async()=>{
           if(!confirm('Uninstall '+plugin.key+'? Existing runs retain their frozen version.'))return;
-          if(mutating)return;mutation(true);
+          if(mutating || pid!==project.id || own!==pluginSeq || !$('plugin-dialog').open)return;mutation(true);
           try {await ui.api('/api/plugins/'+encodeURIComponent(plugin.id)+'/'+encodeURIComponent(plugin.version),{method:'DELETE'});await listProjects();project=projects.find(p=>p.id===project.id);await renderPlugins();await globalThis.CrewResearch.refresh();}
           catch(e) {error('plugin-error',e);}finally{mutation(false);}
         };section.append(remove);
       }
       $('plugin-list').append(section);
-      if(plugin.key==='github')await githubConnection(section,project.id);
     }
+  }
+  // One connector surface. Discovery changes no project grants; V2 reviews
+  // are handled by the exact verified catalog and never by legacy grant IDs.
+  let connectorSeq=0;
+  function resetToolsAndRuns(){
+    ++pluginSeq;++connectorSeq;
+    $('plugin-list').replaceChildren();$('mcp-direct-list').replaceChildren();
+    $('mcp-token').value='';$('mcp-endpoint').value='';packageInput.value='';
+    if($('plugin-dialog').open)$('plugin-dialog').close();
+    $('run-list').replaceChildren();$('comparison').replaceChildren();
+    $('runs-error').textContent='';listSignature='';
+    if($('runs-dialog').open)$('runs-dialog').close();
+    if($('compare-dialog').open)$('compare-dialog').close();
+  }
+  const status=$('plugin-error');
+  const makeButton=(text,click)=>{
+    const b=node('button',text);b.type='button';b.disabled=mutating;b.onclick=click;return b;
+  };
+  async function updateConnection(action,message){
+    if(mutating)return;
+    mutation(true);status.textContent='Working…';let confirmed=false;
+    try{
+      await action();confirmed=true;
+      await Promise.all([renderConnections(),globalThis.CrewResearch.refresh()]);
+      await globalThis.CrewEngineV2?.refreshCatalog();
+      status.textContent=message;
+    }catch(e){status.textContent=confirmed?message+' Refresh failed; reopen Tools.':e.message;}
+    finally{mutation(false);}
+  }
+  async function renderConnections(){
+    const own=++connectorSeq,pid=project.id,list=$('mcp-direct-list');
+    list.replaceChildren(node('p','Loading connections…'));
+    const results=await Promise.allSettled([json('/api/mcp/direct'),json(url('/api/github/status',pid))]);
+    if(own!==connectorSeq || pid!==project.id || !$('plugin-dialog').open)return;
+    list.replaceChildren();
+    const [remote,github]=results;
+    if(remote.status==='fulfilled'){
+      for(const connector of remote.value){
+        const card=node('section');card.className='connector-card';card.dataset.serverId=connector.id;
+        const top=node('div');top.className='connector-head';
+        let host=connector.name||connector.endpoint||connector.id;
+        if(!connector.name)try{host=new URL(host).hostname||host;}catch{}
+        top.append(node('h4',host),node('small','Connected'));
+        card.append(top,node('p',connector.transport==='stdio'?'Reviewed package':connector.endpoint||''));
+        const actions=node('div');actions.className='tool-actions';
+        actions.append(makeButton('Sync',()=>updateConnection(
+          ()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id)+'/refresh',send('POST',{})),
+          'Synced. Changed tools require review.')),makeButton('Disconnect',()=>{
+          if(confirm('Disconnect this server? Future tool calls and pending operations will be unavailable.'))updateConnection(
+            ()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id),{method:'DELETE'}),'Disconnected.');
+        }));
+        card.append(actions);
+        const review=node('div');review.className='connector-review';card.append(review);list.append(card);
+      }
+    }else list.append(node('p','Remote connector list unavailable.'));
+    if(github.status==='fulfilled' && github.value.configured){
+      const card=node('section');card.className='connector-card';card.append(node('h4','GitHub'));
+      await githubConnection(card,pid);
+      // Access to native GitHub reads is an explicit project-level setting.
+      if(own!==connectorSeq || pid!==project.id || !$('plugin-dialog').open)return;
+      const label=node('label');label.className='connector-checkbox';
+      const checkbox=node('input');checkbox.type='checkbox';checkbox.checked=project.settings.plugins.includes('github');
+      checkbox.dataset.permanentDisabled=String(!github.value.connected);checkbox.disabled=mutating || !github.value.connected;checkbox.setAttribute('aria-label','Enable GitHub reads');
+      checkbox.onchange=async()=>{
+        if(pid!==project.id || own!==connectorSeq || !$('plugin-dialog').open)return;
+        const enabled=checkbox.checked;
+        await updateConnection(async()=>{
+          const plugins=project.settings.plugins.filter(k=>k!=='github');
+          if(enabled)plugins.push('github');
+          project=await json('/api/projects/'+encodeURIComponent(pid),send('PATCH',{settings:{plugins}}));
+          projects=projects.map(p=>p.id===project.id?project:p);
+        },'GitHub project access saved.');
+      };
+      label.append(checkbox,node('span','Allow read access in this workspace'));card.append(label);list.append(card);
+    }
+    if(!list.children.length)list.append(node('p','No tools connected.'));
+    globalThis.CrewEngineV2?.renderConnectors();
+    if(remote.status==='rejected')throw Error('Connection list unavailable.');
   }
   $('plugins-open').onclick=async()=>{
-    $('plugin-error').textContent='';$('plugin-dialog').showModal();
-    try {await renderPlugins();}catch(e){error('plugin-error',e);}
+    status.textContent='';$('mcp-token').value='';$('plugin-dialog').showModal();
+    const results=await Promise.allSettled([renderConnections(),renderPlugins(),globalThis.CrewEngineV2?.refreshCatalog()]);
+    if(results.some(value=>value.status==='rejected'))status.textContent='Some tools could not be loaded. Reopen Tools to retry.';
   };
-  async function renderDirectMcp() {
-    const list=$('mcp-direct-list');
-    if(!list)return;
-    list.replaceChildren();
-    const form=node('form');form.className='mcp-direct-form';
-    const endpoint=node('input');endpoint.type='url';endpoint.required=true;endpoint.placeholder='https://example.com/mcp';
-    endpoint.setAttribute('aria-label','MCP server URL');
-    const token=node('input');token.type='password';token.placeholder='Bearer token (private Bridge: optional)';token.autocomplete='off';token.maxLength=4096;token.setAttribute('aria-label','MCP server bearer token');
-    const local=node('button','Use Development Bridge');local.type='button';local.onclick=()=>{endpoint.value='http://127.0.0.1:8777/mcp';token.value='';};
-    const add=node('button','Add MCP server');add.type='submit';
-    form.append(endpoint,token,local,add);list.append(form);
-    const status=$('plugin-error');
-    async function update(action,message){
-      if(mutating)return;
-      mutation(true);status.textContent='Working…';
-      let confirmed=false;
-      try{await action();confirmed=true;await renderDirectMcp();await renderPlugins();if(!$('mcp-write-panel').hidden)await renderWriteApprovals();await globalThis.CrewResearch.refresh();status.textContent=message;}
-      catch(e){if(confirmed)status.textContent=message+' Refresh failed; reopen Plugins.';else error('plugin-error',e);}finally{mutation(false);}
-    }
-    form.onsubmit=async e=>{
-      e.preventDefault();if(mutating)return;
-      const payload=send('POST',{endpoint:endpoint.value.trim(),token:token.value});token.value='';
-      try{await update(()=>json('/api/mcp/direct',{...payload,signal:AbortSignal.timeout(50000)}),'Connected. Review and enable individual tools.');}
-      finally{payload.body='';}
-    };
-    const connectors=await json('/api/mcp/direct');
-    for(const connector of connectors){
-      const section=node('section');section.className='mcp-connection';
-      section.append(node('strong',connector.endpoint),node('p',connector.tools.length+' supported tools discovered. Disabled until reviewed.'));
-      const refresh=node('button','Refresh tools');refresh.type='button';
-      refresh.onclick=()=>update(()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id)+'/refresh',send('POST',{})),'Discovery refreshed. Changed tools require review.');
-      const remove=node('button','Disconnect server');remove.type='button';
-      remove.onclick=()=>{if(confirm('Disconnect this MCP server? Future reads and pending writes become unavailable.'))update(()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id),{method:'DELETE'}),'Disconnected. Existing grants cannot dispatch.');};
-      section.append(refresh,remove);
-      const isBridge=connector.endpoint==='http://127.0.0.1:8777/mcp';
-      if(isBridge){
-        const enable=node('button','Enable all Bridge tools');enable.type='button';
-        enable.onclick=()=>{if(confirm('Enable the displayed Development Bridge tools in '+project.name+'? Read-only tools may run directly. Every other operation requires exact approval, with repository access enforced by the Bridge. Existing single-repository reviews in this project will be replaced.'))update(async()=>{
-          await json('/api/mcp/direct/'+encodeURIComponent(connector.id)+'/enable-bridge',{...send('POST',{project_id:project.id}),signal:AbortSignal.timeout(50000)});
-          await listProjects();project=projects.find(p=>p.id===project.id);
-        },'Bridge tools enabled for this project. Mutating actions require exact approval.');};
-        section.append(enable);
-      }
-      for(const tool of connector.tools){
-        const card=node('section');card.className='plugin-card';
-        const mode=tool.review?.mode||'off';
-        card.append(node('strong',tool.name),node('p',tool.description),node('small',mode==='approval'?'Approval required in '+tool.review.project:mode==='read'?'Reviewed read; enable in project tool list':'Disabled'));
-        const details=node('details');details.append(node('summary','Inspect tool arguments'),node('pre',JSON.stringify(tool.parameters,null,2)));card.append(details);
-        const change=(next,repository=null)=>update(()=>json('/api/mcp/direct/'+encodeURIComponent(connector.id)+'/review',{...send('POST',{name:tool.name,mode:next,project_id:project.id,fingerprint:tool.fingerprint,repository}),signal:AbortSignal.timeout(50000)}),next==='read'?'Read reviewed. Enable the tool for this project below.':next==='approval'?'Write proposal tool enabled for this project. Each action still needs approval.':'Tool revoked.');
-        if(tool.read_allowed){
-          const read=node('button','Review as read');read.type='button';
-          read.onclick=()=>{if(confirm('Allow '+tool.name+' to run without a per-call approval when enabled in a project? Review its arguments first.'))change('read');};card.append(read);
-        }
-        if(!tool.read_allowed){
-          let scope=null;
-          if(tool.parameters.properties.repository && !isBridge && tool.name.startsWith('crew_')){
-            scope=node('select');scope.setAttribute('aria-label','Repository for '+tool.name);
-            const blank=node('option','Choose repository');blank.value='';scope.append(blank);
-            for(const repo of ['crew_games','crew-dev-bridge','wedding','career-intelligence','bolt-ai']){const opt=node('option',repo);opt.value=repo;scope.append(opt);}
-            scope.value=tool.review?.fixed?.repository||'';card.append(scope);
-          }
-          const approval=node('button','Enable with approval');approval.type='button';
-          approval.onclick=()=>{if(scope&&!scope.value){status.textContent='Choose a development repository first.';return;}
-            if(confirm('Enable proposals for '+tool.name+' in this project? Each exact action must be approved before it executes.'+(isBridge&&tool.parameters.properties.repository?' Any repository authorized by the Bridge may be proposed.':'')))change('approval',scope?.value||null);};card.append(approval);
-        }
-        if(mode!=='off'){const off=node('button','Revoke');off.type='button';off.onclick=()=>change('off');card.append(off);}
-        section.append(card);
-      }
-      list.append(section);
-    }
-  }
-  async function renderMcpConnections() {
-    // The direct and legacy catalogs are independent. An unavailable direct
-    // endpoint must not hide or block existing managed connectors.
-    try{await renderDirectMcp();}
-    catch(e){$('mcp-direct-list')?.append(node('p','Direct server catalog unavailable. Existing managed connectors can still be used.'));}
-    const list=$('mcp-connection-list');
-    list.replaceChildren();
-    const connections=await json('/api/mcp/connections');
-    if(!connections.length){
-      list.append(node('p','No managed MCP connectors have been approved on the server.'));
-      return;
-    }
-    for(const connector of connections){
-      const section=node('section');section.className='mcp-connection';
-      const head=node('div');head.className='mcp-connection-head';
-      const label=node('strong',connector.id);
-      const status=node('span',connector.connected?'Connected':connector.needs_reconnect?'Reconnect required':'Not connected');
-      status.className='mcp-connection-status';status.setAttribute('role','status');
-      head.append(label,status);section.append(head,node('p',String(connector.approved_tools)+' operator-approved tool(s); discovery may match fewer'));
-      const form=node('form');form.className='mcp-connect-form';
-      const field=node('input');field.type='password';field.required=true;field.maxLength=4096;field.autocomplete='off';
-      field.placeholder='Bearer credential';field.setAttribute('aria-label','Bearer credential for '+connector.id);
-      const connect=node('button',connector.connected?'Replace credential':'Connect');connect.type='submit';
-      form.append(field,connect);
-      form.onsubmit=async e=>{
-        e.preventDefault();
-        if(mutating || !field.value)return;
-        if(connector.connected && !confirm('Replace this credential? Existing project grants for this connection become unavailable until reviewed again.'))return;
-        const payload=send('POST',{token:field.value});field.value='';
-        mutation(true);$('plugin-error').textContent='Testing authenticated discovery…';
-        let confirmed=false;
-        try{
-          await json('/api/mcp/connections/'+encodeURIComponent(connector.id)+'/connect',{...payload,signal:AbortSignal.timeout(160000)});
-          confirmed=true;
-          await renderMcpConnections();await renderPlugins();await globalThis.CrewResearch.refresh();
-          $('plugin-error').textContent='Connected. Inspect and enable the reviewed tools for this project.';
-        }catch(e){$('plugin-error').textContent=confirmed?'Connected. Refresh failed; reopen Plugins to review tools.':'Connection not confirmed. Refresh connections and check the credential and reviewed connector.';}
-        finally{payload.body='';mutation(false);}
-      };
-      section.append(form);
-      if(connector.connected || connector.needs_reconnect){
-        const disconnect=node('button','Disconnect');disconnect.type='button';
-        disconnect.onclick=async()=>{
-          if(mutating || !confirm('Disconnect this MCP server for all projects? Existing grants become unavailable. An already in-flight read may finish.'))return;
-          mutation(true);
-          let confirmed=false;
-          try{
-            await json('/api/mcp/connections/'+encodeURIComponent(connector.id),{method:'DELETE'});
-            confirmed=true;
-            await renderMcpConnections();await renderPlugins();await globalThis.CrewResearch.refresh();
-            $('plugin-error').textContent='Disconnected. Existing tool grants cannot dispatch.';
-          }catch(e){$('plugin-error').textContent=confirmed?'Disconnected. Refresh failed; reopen Plugins.':'Disconnect not confirmed. Refresh connection status.';}
-          finally{mutation(false);}
-        };
-        section.append(disconnect);
-      }
-      list.append(section);
-    }
-  }
-  if($('mcp-manage'))$('mcp-manage').onclick=async()=>{
-    if(mutating)return;
-    const panel=$('mcp-manager');
-    panel.hidden=!panel.hidden;$('mcp-manage').setAttribute('aria-expanded',String(!panel.hidden));
-    if(panel.hidden){$('mcp-connection-list').replaceChildren();$('mcp-direct-list').replaceChildren();return;}
-    mutation(true);
-    try{await renderMcpConnections();}catch(e){$('plugin-error').textContent='Connection catalog unavailable.';}
-    finally{mutation(false);}
+  $('mcp-direct-form').onsubmit=async e=>{
+    e.preventDefault();if(mutating)return;
+    const payload=send('POST',{endpoint:$('mcp-endpoint').value.trim(),token:$('mcp-token').value});$('mcp-token').value='';
+    try{
+      await updateConnection(()=>json('/api/mcp/direct',{...payload,signal:AbortSignal.timeout(50000)}),'Connected. Review the discovered tools before enabling access.');
+    }finally{payload.body='';}
+    if(status.textContent.startsWith('Connected.')){$('mcp-endpoint').value='';$('mcp-token').value='';$('mcp-add').open=false;}
   };
-  const writeUrl=(path,pid)=>path+'?project_id='+encodeURIComponent(pid);
-  let writeSeq=0;
-  async function renderWriteApprovals(){
-    const own=++writeSeq,pid=project.id,panel=$('mcp-write-panel'),list=$('mcp-write-list'),status=$('mcp-write-status');
-    status.textContent='Loading proposals…';
-    const [grants,proposals]=await Promise.all([
-      json(writeUrl('/api/mcp/write/grants',pid)),
-      json(writeUrl('/api/mcp/write/proposals',pid))
-    ]);
-    if(own!==writeSeq || pid!==project.id || panel.hidden)return;
-    list.replaceChildren();
-    status.textContent=grants.length?grants.length+' approval-enabled tool(s). Ask the model in Auto mode to prepare an action.':'No write scopes configured for this project. Writes are disabled.';
-    for(const proposal of proposals){
-      const card=node('section');card.className='plugin-card';
-      card.append(node('strong',proposal.tool_name),node('p',proposal.description),node('p','State: '+proposal.state));
-      const detail=node('details');detail.append(node('summary','Review exact arguments and SHA-256'));
-      const review=node('pre',JSON.stringify(proposal.arguments,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));review.className='mcp-write-review';
-      detail.append(review,node('p','Digest: '+proposal.digest),node('p','Expires: '+new Date(proposal.expires*1000).toLocaleString()));
-      if(proposal.result_digest)detail.append(node('p','Acknowledgement digest: '+proposal.result_digest));
-      if(proposal.result_text){const result=node('details');result.append(node('summary','Provider response (untrusted output)'),node('pre',proposal.result_text));card.append(result);}
-      card.append(detail);
-      if(proposal.state==='pending'){
-        const approve=node('button','Approve exact write once');approve.type='button';approve.disabled=true;
-        detail.addEventListener('toggle',()=>{approve.disabled=!detail.open || mutating;});
-        approve.onclick=async()=>{
-          if(mutating || pid!==project.id || own!==writeSeq || !detail.open)return;
-          if(!confirm('Execute this exact write once? Review the displayed arguments and SHA-256 before confirming. An unknown result must not be retried.'))return;
-          mutation(true);
-          try{
-            const result=await json(writeUrl('/api/mcp/write/proposals/'+encodeURIComponent(proposal.id)+'/approve',pid),
-              {...send('POST',{digest:proposal.digest}),signal:AbortSignal.timeout(160000)});
-            status.textContent=result.state==='acknowledged'?'Provider acknowledged the approved write. Review the actual target before further changes.':'Write outcome uncertain. Inspect target; do not retry.';
-          }catch(e){status.textContent='Approval result unavailable: '+e.message+'. Refresh status before taking further action.';}
-          finally{mutation(false);await renderWriteApprovals().catch(e=>{status.textContent='Refresh failed; do not repeat approval: '+e.message;});}
-        };
-        card.append(approve);
-      }else if(['unknown','dispatching_or_unknown'].includes(proposal.state)){
-        card.append(node('p','An unresolved write may have changed the target. Do not retry; reconcile it first.'));
-      }
-      list.append(card);
-    }
-    if(!proposals.length)list.append(node('p','No proposals yet.'));
-  }
-  if($('mcp-writes'))$('mcp-writes').onclick=async()=>{
-    if(mutating)return;
-    const panel=$('mcp-write-panel');panel.hidden=!panel.hidden;$('mcp-writes').setAttribute('aria-expanded',String(!panel.hidden));
-    if(panel.hidden){++writeSeq;$('mcp-write-list').replaceChildren();return;}
-    try{await renderWriteApprovals();}catch(e){$('mcp-write-status').textContent=e.message;}
-  };
-  if($('mcp-write-refresh'))$('mcp-write-refresh').onclick=async()=>{
-    if(mutating)return;
-    try{await renderWriteApprovals();}catch(e){$('mcp-write-status').textContent=e.message;}
+  const packageForm=node('form');packageForm.className='mcp-direct-form';
+  const packageLabel=node('label','Package configuration (JSON)');
+  const packageInput=node('textarea');packageInput.rows=4;packageInput.required=true;packageInput.maxLength=25000;
+  packageInput.placeholder='Paste an allowlisted MCP package configuration';
+  packageInput.setAttribute('autocomplete','off');packageInput.setAttribute('spellcheck','false');
+  packageLabel.append(packageInput);
+  const packageSubmit=node('button','Connect package');packageSubmit.type='submit';
+  packageForm.append(packageLabel,node('p','Only operator-provisioned packages can connect. Arbitrary commands are not executed.'),packageSubmit);
+  const packageDetails=node('details');packageDetails.append(node('summary','Connect a package'),packageForm);$('package-connector').append(packageDetails);
+  packageForm.onsubmit=async event=>{
+    event.preventDefault();if(mutating)return;
+    const raw=packageInput.value;packageInput.value='';
+    let config;
+    try{config=JSON.parse(raw);}catch{status.textContent='Enter a valid JSON configuration. The input was cleared.';return;}
+    const payload=send('POST',{config});
+    try{await updateConnection(()=>json('/api/mcp/direct/package',{...payload,signal:AbortSignal.timeout(50000)}),'Connected. Review the discovered tools before enabling access.');}
+    finally{payload.body='';config=null;}
+    if(status.textContent.startsWith('Connected.')){packageDetails.open=false;$('mcp-add').open=false;}
   };
   $('plugin-dialog').addEventListener('close',()=>{
-    if($('mcp-write-panel')){++writeSeq;$('mcp-write-panel').hidden=true;$('mcp-writes').setAttribute('aria-expanded','false');$('mcp-write-list').replaceChildren();}
-    if($('mcp-manager')){$('mcp-manager').hidden=true;$('mcp-manage').setAttribute('aria-expanded','false');$('mcp-connection-list').replaceChildren();$('mcp-direct-list').replaceChildren();}
+    ++connectorSeq;++pluginSeq;
+    $('plugin-list').replaceChildren();$('mcp-direct-list').replaceChildren();
+    packageInput.value='';packageDetails.open=false;
+    $('mcp-token').value='';
+    $('mcp-add').open=false;
   });
-  if($('mcp-refresh'))$('mcp-refresh').onclick=async()=>{
-    if(mutating)return;mutation(true);
-    try {
-      const servers=await json('/api/mcp/servers');
-      for(const server of servers)await json('/api/mcp/servers/'+encodeURIComponent(server.id)+'/discover',send('POST',{}));
-      await renderPlugins();
-      $('plugin-error').textContent=servers.length?'Discovered tools. Inspect and enable each tool for this project.':'No MCP servers configured by the operator.';
-    }catch(e){error('plugin-error',e);}finally{mutation(false);await renderPlugins();}
-  };
   $('plugin-example').onclick=async()=>{
     if(mutating)return;mutation(true);
     try{await json('/api/plugins',send('POST',await json('/api/plugins/example')));await renderPlugins();$('plugin-error').textContent='Forecast baseline installed. Inspect and enable it for this project.';}catch(e){error('plugin-error',e);}finally{mutation(false);}
@@ -375,9 +285,16 @@
     catch(e2){error('plugin-error',e2);}finally{e.target.value='';mutation(false);}
   };
   let memoryBusy=false,memorySeq=0,memoryNext=null;
+  function resetMemoryView(){
+    ++memorySeq;memoryNext=null;
+    $('memory-list').replaceChildren();$('memory-more').hidden=true;
+    $('memory-key').value='';$('memory-text').value='';$('memory-kind').value='fact';$('memory-error').textContent='';
+    if($('memory-dialog').open)$('memory-dialog').close();
+  }
   async function loadMemory(append=false) {
     const own=++memorySeq,pid=project.id;
     $('memory-error').textContent='Loading memories…';$('memory-more').disabled=true;
+    if(!append){$('memory-list').replaceChildren();$('memory-more').hidden=true;memoryNext=null;}
     const query='/api/memory?q='+encodeURIComponent($('memory-search').value.trim())+(append && memoryNext ? '&after='+memoryNext : '');
     try {
       const result=await json(url(query,pid));
@@ -402,41 +319,43 @@
     finally{if(own===memorySeq)$('memory-more').disabled=false;}
   }
   async function changeMemory(action,pid=project.id) {
-    if(memoryBusy)return;memoryBusy=true;
+    if(memoryBusy || pid!==project.id || !$('memory-dialog').open)return;memoryBusy=true;
     $('memory-dialog').querySelectorAll('button,input,textarea,select').forEach(el=>{el.disabled=true;});
     try{await action();if(pid===project.id){$('memory-key').value='';$('memory-text').value='';await loadMemory();}}
     catch(e){if(pid===project.id)$('memory-error').textContent=e.message;}
     finally{memoryBusy=false;$('memory-dialog').querySelectorAll('button,input,textarea,select').forEach(el=>{el.disabled=false;});}
   }
-  $('memory-open').onclick=()=>{$('memory-search').value='';$('memory-dialog').showModal();loadMemory();};
+  $('memory-open').onclick=()=>{resetMemoryView();$('memory-search').value='';$('memory-dialog').showModal();loadMemory();};
   $('memory-search').oninput=()=>loadMemory();$('memory-more').onclick=()=>loadMemory(true);
   $('memory-dialog').addEventListener('cancel',event=>{if(memoryBusy)event.preventDefault();});
   $('memory-dialog').addEventListener('close',()=>{++memorySeq;});
   $('memory-form').onsubmit=e=>{e.preventDefault();const pid=project.id;changeMemory(()=>json(url('/api/memory',pid),send('POST',{key:$('memory-key').value,text:$('memory-text').value,kind:$('memory-kind').value})),pid);};
   $('memory-clear').onclick=()=>{const pid=project.id;if(confirm('Forget all saved memories in this workspace? Past chats and run evidence remain.'))changeMemory(()=>ui.api(url('/api/memory',pid),{method:'DELETE'}),pid);};
   async function openRun(id) {
-    const own=epoch;selectedRun=id;runVersion='';$('runs-dialog').close();
+    const own=epoch;selectedRun=id;runVersion='';if($('runs-dialog').open)$('runs-dialog').close();if($('tasks-dialog').open)$('tasks-dialog').close();
     try {const run=await json(url('/api/runs/'+encodeURIComponent(id)));if(own!==epoch || selectedRun!==id)return;ui.showRun(run);runVersion=String(run.updated);}
     catch(e){if(own===epoch)ui.status(e.message);}
   }
   async function renderRuns(runs) {
+    const pid=project.id,ownEpoch=epoch;
+    const current=()=>project.id===pid && epoch===ownEpoch && $('runs-dialog').open;
     $('run-list').replaceChildren();
     if(!runs.length)$('run-list').append(node('p','No background runs in this project yet.'));
     for(const run of runs) {
       const row=node('section');row.className='run-card';
       const choose=node('input');choose.type='checkbox';choose.checked=compared.has(run.id);choose.setAttribute('aria-label','Compare '+run.title);
-      choose.onchange=()=>{choose.checked?compared.add(run.id):compared.delete(run.id);};
-      const open=node('button',run.title+' · '+run.state);open.type='button';open.onclick=()=>openRun(run.id);
+      choose.onchange=()=>{if(!current())return;choose.checked?compared.add(run.id):compared.delete(run.id);};
+      const open=node('button',run.title+' · '+run.state);open.type='button';open.onclick=()=>{if(current())openRun(run.id);};
       row.append(choose,open,node('small',run.model+' · '+new Date(run.created*1000).toLocaleString()));
       if(['queued','running','awaiting_approval'].includes(run.state)) {
         const cancel=node('button','Cancel run');cancel.type='button';cancel.onclick=async()=>{
-          cancel.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/cancel'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);cancel.disabled=false;}
+          if(!current())return;cancel.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/cancel',pid),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);cancel.disabled=false;}
         };row.append(cancel);
       } else {
         if(run.unknown_tool_outcome)row.append(node('small','Tool outcome unknown. Check the external target before starting a new run.'));
-        if(run.resumable){const resume=node('button','Resume saved steps');resume.type='button';resume.onclick=async()=>{resume.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/resume'),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);resume.disabled=false;}};row.append(resume);}
+        if(run.resumable){const resume=node('button','Resume saved steps');resume.type='button';resume.onclick=async()=>{if(!current())return;resume.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/resume',pid),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);resume.disabled=false;}};row.append(resume);}
         const retry=node('button','Retry with current instructions and plugins');retry.type='button';retry.onclick=async()=>{
-          retry.disabled=true;const own=epoch,targetProject=project.id;
+          if(!current())return;retry.disabled=true;const own=epoch,targetProject=pid;
           try {
             const old=await json(url('/api/runs/'+run.id,targetProject));
             if(own!==epoch)return;
@@ -459,7 +378,7 @@
       globalThis.CrewEngineV2?.refresh();
       const signature=JSON.stringify(runs);
       const runLabel=$('runs-label');
-      runLabel.textContent='Runs'+(runs.some(r=>['queued','running','awaiting_approval'].includes(r.state))?' · active':'');
+      runLabel.textContent='Activity & runs'+(runs.some(r=>['queued','running','awaiting_approval'].includes(r.state))?' · active':'');
       if($('runs-dialog').open && (force || signature!==listSignature)){await renderRuns(runs);listSignature=signature;}
       const changed=runs.find(r=>r.id===view);
       if(view && changed && String(changed.updated)!==runVersion) {
@@ -470,7 +389,7 @@
     } catch(e){if(own===epoch){if($('runs-dialog').open)error('runs-error',e);else if(view)ui.status(e.message);}}
     finally {polling=false;}
   }
-  $('runs-open').onclick=()=>{$('runs-error').textContent='';$('runs-dialog').showModal();poll(true);};
+  $('runs-open').onclick=()=>{if($('tasks-dialog').open)$('tasks-dialog').close();$('runs-error').textContent='';$('run-list').replaceChildren();listSignature='';$('runs-dialog').showModal();poll(true);};
   $('runs-compare').onclick=async()=>{
     if(compared.size!==2){$('runs-error').textContent='Select exactly two runs to compare.';return;}
     const own=epoch;
@@ -533,7 +452,7 @@
       if(pendingChat!==active)return;
       if(e.status>=400 && e.status<500 && e.status!==408 && e.status!==429){
         if(!active.id && active.chat && !$('prompt').value)$('prompt').value=active.chat.content;
-        ui.status(e.message+' · Check Runs before resubmitting.');clearChat();
+        ui.status(e.message+' · Check activity in Tasks before resubmitting.');clearChat();
       }else{
         chatFailures++;
         if(chatFailures>=MAX_CHAT_FAILURES){
@@ -548,10 +467,10 @@
       }
     }finally{chatPolling=false;}
   }
-  async function submitChat(chat){
+  async function submitChat(chat,frozenSettings=settings()){
     if(pendingChat)return;
-    pendingChat={project:project.id,key:crypto.randomUUID(),chat:{...chat,...settings()}};
-    saveChat();ui.setBusy(true);await pollChat();
+    pendingChat={project:project.id,key:crypto.randomUUID(),chat:{...chat,...frozenSettings}};
+    saveChat();ui.setBusy(true);ui.status('Saving request to server…');await pollChat();
   }
   async function resumeChat(id,button){
     if(pendingChat || busy)return;
@@ -560,7 +479,7 @@
       await json(url('/api/runs/'+encodeURIComponent(id)+'/resume',pid),{method:'POST',signal:AbortSignal.timeout(15000)});
       if(own!==epoch)return;
       pendingChat={project:pid,key:id,id};saveChat();await pollChat();
-    }catch(e){if(own===epoch){ui.status(e.message+' · Check Runs before retrying.');ui.setBusy(false);button.disabled=false;}}
+    }catch(e){if(own===epoch){ui.status(e.message+' · Check activity in Tasks before retrying.');ui.setBusy(false);button.disabled=false;}}
   }
   function cancelChat(){
     if(!pendingChat)return;
@@ -578,10 +497,10 @@
       if(run){pendingChat={project:id,key:run.id,id:run.id};saveChat();ui.setBusy(true);await pollChat();}
     }catch{}
   }
-  async function submit(chat) {
-    const own=epoch,draft=$('prompt').value,body=JSON.stringify({...chat,...settings()});
+  async function submit(chat,frozenSettings=settings()) {
+    const own=epoch,draft=chat.content,body=JSON.stringify({...chat,...frozenSettings});
     if(body!==submittedBody || !submitKey){submitKey=crypto.randomUUID();submittedBody=body;}
-    ui.setBusy(true);
+    ui.setBusy(true);ui.status('Saving run to server…');
     try {
       const run=await json('/api/runs',send('POST',{request_key:submitKey,chat:JSON.parse(body)}));
       submitKey=null;submittedBody='';if(own!==epoch)return;
@@ -591,8 +510,8 @@
   }
   function estimate(){const s=settings();if(s.generation_mode==='auto'){$('context-notice').textContent='Full capacity: the server uses the verified provider context (up to 256K with Betelgeuse), subject to operator limits, sharing capacity between input, history and output. Edit a token setting to switch to Manual.';return;}$('context-notice').textContent=`New message: ${new TextEncoder().encode($('prompt').value).length} UTF-8 bytes · input budget: ${Math.max(0,(s.context-s.output_tokens)*3)} bytes after output reserve. History, instructions and tool evidence are counted when the run starts. This is a byte estimate, not tokenizer counts or verified model allocation.`;}
   for(const id of ['context','output-tokens'])$(id).addEventListener('input',()=>{if($('generation-mode'))$('generation-mode').value='manual';estimate();});$('prompt').addEventListener('input',estimate);$('generation-mode')?.addEventListener('change',estimate);estimate();
-  globalThis.CrewWorkspace={url,settings,submit,submitChat,cancelChat,resumeChat,applyModel,background:()=>$('background-run').checked,
-    get ready(){return ready;},get project(){return project;},
+  globalThis.CrewWorkspace={url,settings,submit,submitChat,cancelChat,resumeChat,applyModel,openRun,background:()=>$('background-run').checked,
+    get ready(){return ready;},get project(){return project;},get mutating(){return mutating;},setToolMutation:mutation,
     setBusy(value){busy=value;controls();},setUploading(value){uploading=value;controls();},
     detach(){selectedRun=null;runVersion='';}};
   setInterval(()=>poll(),2000);
@@ -608,7 +527,7 @@
     const failures=new Map([
       ['credentials','GitHub rejected the app credentials. Check the Client ID and secret on the server.'],
       ['redirect_uri','The registered callback URL does not match. Check GitHub App redirect settings.'],
-      ['authorization_expired','Authorization expired or was invalid. Start a new connection from Plugins.'],
+      ['authorization_expired','Authorization expired or was invalid. Start a new connection from Tools.'],
       ['cancelled','GitHub authorization was cancelled. Connect again when ready.'],
       ['token_expiry','Enable expiring user access tokens in the GitHub App settings, then reconnect.'],
       ['install_required','No authorized repositories were found. Install the app on selected repositories, then reconnect.'],
@@ -621,7 +540,7 @@
     await switchProject(result && projects.some(p=>p.id===pid)?pid:(pendingChat?.project || 'personal'));
     if(result==='connected'||result==='error'){
       window.history.replaceState(null,'',window.location.pathname);
-      $('plugins-open').click();
+      await $('plugins-open').onclick();
       $('plugin-error').textContent=result==='connected'?'GitHub connected. Auto mode can use approved repositories.':(failures.get(reason)||'Connection failed. Check app installation, selected repositories and server configuration.');
     }
   }).catch(e=>{ui.status(e.message+' · Reload to retry project loading.');});

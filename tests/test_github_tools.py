@@ -25,7 +25,7 @@ def test_configured_allowlist_and_read_only(configured,monkeypatch):
         calls.append((endpoint,params,token))
         return {'type':'file','encoding':'base64','sha':'a'*40,'content':base64.b64encode(('hello '+TOKEN).encode()).decode()}
     monkeypatch.setattr(github_tools,'request',request)
-    assert execute({'operation':'repositories'})=={'repositories':['owner/repo']}
+    assert execute({'operation':'repositories'})=={'repositories':['owner/repo'],'scope_status':'configured_only'}
     for args in (
         {'operation':'file','repository':'owner/other','path':'README.md'},
         {'operation':'file','repository':'owner/repo','path':'../secret'},

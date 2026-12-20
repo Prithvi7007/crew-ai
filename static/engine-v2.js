@@ -1,4 +1,4 @@
-/* Engine V2 is an optional project-scoped UI. Server data is rendered as text. */
+/* Project connector reviews and exact per-operation approvals. Server data stays text. */
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -29,20 +29,12 @@
   const composerStatus = $('status');
   if (!scope || !composerStatus || !globalThis.CrewChatUI) return;
 
-  let available = false, activeProject = null, optedIn = null, actionBusy = false;
+  let available = false, engineState = 'checking', activeProject = null, actionBusy = false;
   let statusPromise = null, lastStatus = -Infinity, catalogSeq = 0, approvalSeq = 0;
   let lastApprovals = -Infinity, approvalFlight = false, approvalSignature = '';
   let approvals = [], catalog = null, catalogLoading = false, approvalsError = '';
   let opener = null;
 
-  const launch = button('Engine V2', () => openPanel(launch));
-  launch.id = 'engine-v2-open'; launch.hidden = true; launch.setAttribute('aria-haspopup', 'dialog');
-  const launchIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  launchIcon.setAttribute('class', 'icon'); launchIcon.setAttribute('aria-hidden', 'true');
-  const iconUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  iconUse.setAttribute('href', '/assets/icons.svg#sliders-horizontal'); launchIcon.append(iconUse);
-  const launchLabel = node('span', 'Engine V2'); launch.replaceChildren(launchIcon, launchLabel);
-  scope.append(launch);
   const notice = button('', () => openPanel(notice), 'engine-v2-notice');
   notice.id = 'engine-v2-notice'; notice.hidden = true; notice.setAttribute('aria-haspopup', 'dialog');
   composerStatus.insertAdjacentElement('afterend', notice);
@@ -50,19 +42,11 @@
   const dialog = node('dialog', undefined, 'workspace-dialog engine-v2-dialog');
   dialog.id = 'engine-v2-dialog'; dialog.setAttribute('aria-labelledby', 'engine-v2-heading');
   dialog.hidden = true;
-  const title = node('h2', 'Engine V2'); title.id = 'engine-v2-heading';
+  const title = node('h2', 'Operation approvals'); title.id = 'engine-v2-heading';
   const scopeLabel = node('p');
   const titleBlock = node('div'); titleBlock.append(title, scopeLabel);
   const close = button('Close', () => dialog.close());
   const header = node('div', undefined, 'dialog-heading'); header.append(titleBlock, close);
-  const opt = node('input'); opt.id = 'engine-v2-opt-in'; opt.type = 'checkbox';
-  const optText = node('span');
-  optText.append(node('strong', 'Use Engine V2 for new runs'), node('small', 'Off by default. Applies to future chats and analysis runs in this workspace until you turn it off or leave the workspace. Existing runs keep their engine.'));
-  const optLabel = node('label', undefined, 'engine-v2-option'); optLabel.append(opt, optText);
-  opt.onchange = () => {
-    optedIn = available && projectReady() && opt.checked && projectId() === activeProject ? activeProject : null;
-    updateVisibility();
-  };
   const refreshButton = button('Refresh', () => reloadPanel());
   const refreshLine = node('div', undefined, 'engine-v2-toolbar');
   const feedback = node('p', '', 'engine-v2-feedback'); feedback.setAttribute('role', 'status');
@@ -77,14 +61,9 @@
   };
   const [approvalSection, approvalList] = section('Operation approvals', 'engine-v2-approvals-title',
     'Review the exact arguments and operation digest. Approving one operation does not approve future operations.');
-  const [catalogSection, catalogList] = section('Project tool catalog', 'engine-v2-catalog-title',
-    'Discovery does not grant access. Review each tool for this project. Tools requiring approval also require a separate decision for each operation.');
-  const diagnostics = node('details', undefined, 'engine-v2-disclosure');
-  const diagnosticsSummary = node('summary', 'Discovery diagnostics'); const diagnosticsList = node('div');
-  diagnostics.append(diagnosticsSummary, diagnosticsList); catalogSection.append(diagnostics);
-  const [migrationSection, migrationList] = section('V1 migration preview', 'engine-v2-migration-title',
-    'Read-only dry run. Nothing is copied or granted; even matching V1 tools need explicit V2 review.');
-  dialog.append(header, optLabel, refreshLine, failure, approvalSection, catalogSection, migrationSection);
+  const catalogList = $('connector-reviews');
+  const diagnosticsList = $('connector-diagnostics');
+  dialog.append(header, refreshLine, failure, approvalSection);
   document.body.append(dialog);
   dialog.addEventListener('cancel', event => { if (actionBusy) event.preventDefault(); });
   dialog.addEventListener('close', () => {
@@ -96,40 +75,40 @@
   function syncProject() {
     const pid = projectId();
     if (activeProject === pid) return;
-    activeProject = pid; optedIn = null;
+    activeProject = pid;
     // Epoch-bound UI: a late response from another workspace must not replace these lists.
     ++catalogSeq; ++approvalSeq; approvalFlight = false; lastApprovals = -Infinity;
     approvalSignature = ''; approvals = []; catalog = null; catalogLoading = false; approvalsError = '';
     feedback.textContent = ''; failure.textContent = '';
     renderApprovals(); renderCatalog(); updateVisibility();
-    if (dialog.open && pid && available) loadCatalog();
+    if ($('plugin-dialog').open && pid && available) loadCatalog();
   }
   function isAwaiting(row) { return row.state === 'pending' && row.run_state === 'awaiting_approval'; }
   function pendingCount() { return approvals.filter(isAwaiting).length; }
   function updateVisibility() {
     const count = pendingCount();
-    launch.hidden = !available; launch.disabled = !projectReady() || actionBusy;
-    launchLabel.textContent = 'Engine V2' + (count ? ' · ' + count + ' pending' : '');
+    const awaiting = composerStatus.textContent.startsWith('Waiting for your approval');
+    $('engine-status').textContent = engineState === 'ready' ? 'Engine V2' :
+      engineState === 'disabled' ? 'Compatibility mode' : engineState === 'checking' ? 'Checking engine…' : 'Engine unavailable';
+    const retry=$('retry-engine');
+    if(retry)retry.hidden=!['unknown','unavailable'].includes(engineState);
     dialog.hidden = !available;
-    // The composer entry remains usable while generation is busy: the run may require approval.
-    notice.hidden = !available || (!count && (!optedIn || optedIn !== activeProject) && !approvalsError);
-    notice.textContent = count ? `Engine V2 · Review ${count} pending operation${count === 1 ? '' : 's'}` :
-      approvalsError ? 'Engine V2 · Check operation approvals' : 'Engine V2 · On for new runs';
-    notice.classList.toggle('has-pending', count > 0 || !!approvalsError);
+    // Available even while generation is busy: a run may need user approval.
+    notice.hidden = !available || (!count && !approvalsError && !awaiting);
+    notice.textContent = count ? `Review ${count} pending operation${count === 1 ? '' : 's'}` : 'Check operation approvals';
+    notice.classList.toggle('has-pending', count > 0 || !!approvalsError || awaiting);
     notice.disabled = !projectReady() || actionBusy;
-    opt.checked = available && !!activeProject && optedIn === activeProject;
-    opt.disabled = !available || !projectReady() || actionBusy;
     scopeLabel.textContent = 'Workspace: ' + (project()?.name || activeProject || 'Loading…');
     refreshButton.disabled = !available || !projectReady() || actionBusy || catalogLoading;
     close.disabled = actionBusy;
-    dialog.querySelectorAll('button[data-engine-action]').forEach(el => { el.disabled = actionBusy || el.dataset.valid !== 'true'; });
+    document.querySelectorAll('button[data-engine-action]').forEach(el => { el.disabled = actionBusy || globalThis.CrewWorkspace?.mutating || el.dataset.valid !== 'true'; });
     if (!available && dialog.open) dialog.close();
   }
   function setAvailable(value) {
     if (value !== available) {
       available = value;
       if (!value) {
-        optedIn = null; ++catalogSeq; ++approvalSeq;
+        ++catalogSeq; ++approvalSeq;
         catalog = null; approvalSignature = ''; approvals = []; approvalsError = '';
         catalogLoading = false; approvalFlight = false; lastApprovals = -Infinity;
         renderApprovals(); renderCatalog();
@@ -143,9 +122,13 @@
     lastStatus = Date.now();
     statusPromise = (async () => {
       try {
-        const value = await json('/api/engine-v2/status');
-        setAvailable(value?.enabled === true && value?.available === true);
-      } catch { setAvailable(false); }
+        const value = await json('/api/engine-v2/status',{signal:AbortSignal.timeout(6000)});
+        if(value?.enabled===false)engineState='disabled';
+        else if(value?.enabled===true && value?.available===true)engineState='ready';
+        else if(value?.enabled===true && value?.available===false)engineState='unavailable';
+        else engineState='unknown';
+        setAvailable(engineState==='ready');
+      } catch { engineState='unknown';setAvailable(false); }
       return available;
     })();
     try { return await statusPromise; }
@@ -162,14 +145,14 @@
     await reloadPanel();
   }
   function showError(message) {
-    failure.textContent = message; if (dialog.open) failure.focus();
+    if (dialog.open) { failure.textContent = message; failure.focus(); } else if ($('plugin-dialog').open) $('plugin-error').textContent = message;
   }
   async function reloadPanel() {
     if (actionBusy || !available) return;
     failure.textContent = ''; feedback.textContent = 'Refreshing…';
     const pid = activeProject;
-    await Promise.all([loadCatalog(), loadApprovals(true)]);
-    if (pid === activeProject && available) feedback.textContent = failure.textContent || approvalsError ? 'Refresh incomplete.' : 'Project tools and approvals refreshed.';
+    await loadApprovals(true);
+    if (pid === activeProject && available) feedback.textContent = failure.textContent || approvalsError ? 'Refresh incomplete.' : '';
   }
   function facts(pairs) {
     const out = node('dl', undefined, 'engine-v2-facts');
@@ -182,7 +165,8 @@
     try { return JSON.stringify(value, null, 2) ?? 'Unavailable'; } catch { return 'Unavailable'; }
   }
   function jsonBlock(text, label) {
-    const pre = node('pre', text, 'engine-v2-json');
+    const visiblyExact=String(text).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+    const pre = node('pre', visiblyExact, 'engine-v2-json');
     pre.tabIndex = 0; pre.setAttribute('role', 'region'); pre.setAttribute('aria-label', label);
     return pre;
   }
@@ -207,58 +191,105 @@
       typeof row.input_schema === 'object' && row.input_schema.type === 'object';
   }
   function renderCatalog() {
-    catalogList.replaceChildren(); diagnosticsList.replaceChildren(); migrationList.replaceChildren();
-    if (catalogLoading) catalogList.append(node('p', 'Loading verified catalog…'));
+    const cards = [...document.querySelectorAll('[data-server-id]')];
+    for (const card of cards) card.querySelector('.connector-review')?.replaceChildren();
+    catalogList.replaceChildren(); diagnosticsList.replaceChildren();
+    if (!$('plugin-dialog').open) return;
+    if (catalogLoading) catalogList.append(node('p', 'Checking connector permissions…'));
     if (!catalog) {
-      if (!catalogLoading) catalogList.append(node('p', 'Catalog not loaded. Refresh to view project tools.'));
-      diagnosticsSummary.textContent = 'Discovery diagnostics'; diagnostics.hidden = true;
-      migrationList.append(node('p', 'Refresh to load the migration preview.')); return;
+      if (!catalogLoading) catalogList.append(node('p', available ? 'Permissions unavailable. Reopen Tools to retry.' : 'Connector permissions unavailable until Engine V2 is ready.'));
+      return;
     }
-    const rows = listOf(catalog.tools);
-    if (!rows.length) catalogList.append(node('p', 'No tools in the verified catalog for this project.'));
-    for (const row of rows) {
-      if (!row || typeof row !== 'object') continue;
-      const status = row.status;
-      const item = card(row.tool_name || 'Unnamed tool', row.server_id || 'Unknown connector', status);
-      item.append(node('p', row.description || 'No tool description supplied.'));
-      const risk = row.risk === 'read' ? 'Read-only' : row.risk === 'approval_required' ? 'Requires operation approval' : 'Unknown · cannot grant';
-      item.append(node('p', risk, 'engine-v2-risk'));
-      const details = node('details', undefined, 'engine-v2-disclosure');
-      details.append(node('summary', 'Review exact tool details'), facts([
-        ['Server ID', row.server_id], ['Tool name', row.tool_name], ['Schema SHA-256', row.schema_digest],
-        ['Connector revision', row.connector_revision], ['Grant revision', row.grant_revision], ['Risk', row.risk]
-      ]));
-      if (row.input_schema && typeof row.input_schema === 'object') {
-        details.append(node('p', 'Input schema'), jsonBlock(format(row.input_schema), 'Exact tool input schema'));
-      }
-      const active = status === 'reviewed';
-      const reviewable = ['unreviewed', 'review_required', 'revoked'].includes(status) && !!row.input_schema;
-      const revocable = (active || ['review_required', 'unavailable'].includes(status)) && known(row.grant_revision);
-      const actions = node('div', undefined, 'engine-v2-actions');
-      if (reviewable) actions.append(action(row.risk === 'read' ? 'Grant reviewed read access' : 'Grant subject to operation approval', validReview(row) && !catalogLoading,
-        () => reviewTool(row, 'review'), 'engine-v2-primary'));
-      if (revocable) actions.append(action('Revoke grant', known(row.server_id) && known(row.tool_name) && !catalogLoading,
-        () => reviewTool(row, 'revoke')));
-      details.append(actions); item.append(details); catalogList.append(item);
+    const groups = new Map();
+    for (const row of listOf(catalog.tools)) {
+      if (!row || typeof row !== 'object' || !known(row.server_id)) continue;
+      if (!groups.has(row.server_id)) groups.set(row.server_id, []);
+      groups.get(row.server_id).push(row);
     }
-    const diag = listOf(catalog.diagnostics);
-    diagnostics.hidden = false; diagnosticsSummary.textContent = `Discovery diagnostics · ${diag.length}`;
-    if (!diag.length) diagnosticsList.append(node('p', 'No diagnostics reported.'));
-    else {
+    for (const [serverId, rows] of groups) {
+      // Only verified catalog entries are reviewed; never derive permissions
+      // from unverified discovery output. Unknown connectors stay in diagnostics.
+      const container = cards.find(el => el.dataset.serverId === serverId)?.querySelector('.connector-review');
+      if (!container) {
+        // A verified operator-provisioned connector may not use the direct
+        // connection API. Unavailable/stale records remain diagnostic only.
+        if(!rows.some(row=>validReview(row) && row.status!=='unavailable')){
+          diagnosticsList.append(node('p',serverId+' · connector unavailable.'));
+          continue;
+        }
+        const card=node('section',undefined,'connector-card');
+        card.append(node('h4',serverId),node('p','Configured connector'));
+        const review=node('div',undefined,'connector-review');card.append(review);catalogList.append(card);
+        renderConnector(review,serverId,rows);
+      }else renderConnector(container, serverId, rows);
+    }
+    for (const card of cards) {
+      const container = card.querySelector('.connector-review');
+      if (container && !container.children.length) container.append(node('p','No verified tools available for this connection.'));
+    }
+    const diag = listOf(catalog.diagnostics).filter(row=>row?.server_id!=='migration');
+    if (diag.length) {
       const ul = node('ul', undefined, 'engine-v2-diagnostics');
       for (const d of diag) ul.append(node('li', typeof d === 'object' && d !== null ? [d.server_id, d.name || d.tool_name, d.reason].filter(Boolean).join(' · ') || format(d) : String(d)));
       diagnosticsList.append(ul);
     }
-    const items = listOf(catalog.migration);
-    if (!items.length) migrationList.append(node('p', diag.some(d => d?.server_id === 'migration') ?
-      'Migration preview could not be verified. See discovery diagnostics.' : 'No V1 grants to review in the migration preview.'));
-    for (const row of items) {
-      if (!row || typeof row !== 'object') continue;
-      const item = card(row.tool_name || row.legacy_key || 'Legacy grant', row.server_id || 'Unmapped connector', row.status);
-      item.append(node('p', row.reason || 'No equivalence identified.'), facts([
-        ['V1 grant', row.legacy_key], ['V2 schema SHA-256', row.schema_digest]
-      ])); migrationList.append(item);
+    if (!diagnosticsList.children.length) diagnosticsList.append(node('p','No connector diagnostics reported.'));
+  }
+  function renderConnector(container, serverId, rows) {
+    const reviewed=rows.filter(row=>row.status==='reviewed').length;
+    const availableRows=rows.filter(row=>['unreviewed','review_required','revoked'].includes(row.status) && validReview(row));
+    container.append(node('p', `${reviewed} of ${rows.length} tools reviewed`, 'connector-count'));
+    const details=node('details',undefined,'engine-v2-disclosure');
+    details.append(node('summary',availableRows.length ? `Review tools · ${availableRows.length} need review` : 'Manage tool access'));
+    const checks=[];
+    for (const row of rows) {
+      const item=card(row.tool_name || 'Unnamed tool', row.risk === 'read' ? 'Read-only' : row.risk === 'approval_required' ? 'Approval for every operation' : 'Unknown risk · cannot grant', row.status);
+      if (row.description) item.append(node('p', row.description));
+      if (availableRows.includes(row)) {
+        const label=node('label',undefined,'connector-checkbox'), check=node('input');check.type='checkbox';
+        check.setAttribute('aria-label','Select '+row.tool_name+' for review');
+        label.append(check,node('span','Grant this tool'));checks.push({row,check});item.append(label);
+        check.onchange=()=>updateBatch();
+      }
+      const advanced=node('details',undefined,'engine-v2-disclosure');
+      advanced.append(node('summary','Exact schema and revisions'),facts([
+        ['Schema SHA-256',row.schema_digest],['Connector revision',row.connector_revision],['Grant revision',row.grant_revision],['Risk',row.risk]
+      ]));
+      if(row.input_schema && typeof row.input_schema==='object')advanced.append(jsonBlock(format(row.input_schema),'Exact tool input schema'));
+      item.append(advanced);
+      if (['reviewed','review_required','unavailable'].includes(row.status) && known(row.grant_revision))
+        item.append(action('Revoke access',true,()=>reviewTool(row,'revoke')));
+      details.append(item);
     }
+    const batch=action('Review selected tools',false,()=>reviewBatch(serverId, checks.filter(x=>x.check.checked).map(x=>x.row)), 'primary');
+    const selectAll=button('Select all reviewable tools',()=>{
+      for(const {check} of checks)check.checked=true;
+      updateBatch();
+    });
+    function updateBatch(){
+      const n=checks.filter(x=>x.check.checked).length;
+      batch.dataset.valid=String(n>0);
+      batch.disabled=n===0 || actionBusy || catalogLoading;
+      batch.textContent=n ? `Review ${n} selected tool${n===1?'':'s'}` : 'Review selected tools';
+    }
+    if(checks.length){
+      const actions=node('div',undefined,'tool-actions');actions.append(selectAll,batch);details.append(actions);
+    }
+    container.append(details);
+  }
+  async function reviewBatch(serverId,rows) {
+    const pid=activeProject;
+    if(!available || actionBusy || globalThis.CrewWorkspace?.mutating || catalogLoading || pid!==projectId() || !rows.length ||
+      rows.some(row=>row.server_id!==serverId || !catalog?.tools.includes(row) || !validReview(row)))return;
+    const names=rows.map(row=>`${row.tool_name} — ${row.risk==='read'?'read-only':'each operation requires approval'}`);
+    if(!confirm(`Grant these selected tools to ${project()?.name || pid}?
+${names.join('\n')}`))return;
+    await mutate(pid,'review-connector',{
+      project_id:pid,server_id:serverId,tools:rows.map(row=>({
+        tool_name:row.tool_name,schema_digest:row.schema_digest,connector_revision:row.connector_revision,
+        expected_risk:row.risk,expected_revision:row.grant_revision??null
+      }))
+    },'Tool access reviewed.');
   }
   async function loadCatalog() {
     const pid = activeProject;
@@ -277,7 +308,7 @@
   }
   async function reviewTool(row, operation) {
     const pid = activeProject;
-    if (!available || actionBusy || catalogLoading || pid !== projectId() || !catalog?.tools.includes(row)) return;
+    if (!available || actionBusy || globalThis.CrewWorkspace?.mutating || catalogLoading || pid !== projectId() || !catalog?.tools.includes(row)) return;
     if (operation === 'review' && !validReview(row)) return;
     if (operation === 'revoke' && !known(row.grant_revision)) return;
     const scopeText = `${project()?.name || pid}\n${row.server_id} / ${row.tool_name}`;
@@ -303,14 +334,16 @@
       approvalList.append(node('p', approvalSignature ? 'No operation approvals returned for this workspace.' : 'Operation approvals have not been verified yet. Refresh to check.'));
       return;
     }
-    for (const row of approvals) {
+    for (const row of [...approvals].sort((a,b)=>Number(isAwaiting(b))-Number(isAwaiting(a)))) {
       const item = card(row.tool_name || 'Unknown tool', row.server_id || 'Unknown connector', row.state);
-      item.append(facts([
-        ['Project ID', row.project_id], ['Run ID', row.run_id], ['Run state', readable(row.run_state)], ['Operation ID', row.operation_id],
-        ['Schema SHA-256', row.schema_digest], ['Connector revision', row.connector_revision], ['Grant revision', row.grant_revision],
-        ['Arguments SHA-256', row.arguments_digest], ['Full operation SHA-256', row.digest]
+      item.append(node('p','Exact operation arguments','engine-v2-risk'),jsonBlock(exactArguments(row),'Exact operation arguments'));
+      item.append(facts([['Operation SHA-256',row.digest]]));
+      const record=node('details',undefined,'engine-v2-disclosure');
+      record.append(node('summary','Operation identity and revisions'),facts([
+        ['Project ID',row.project_id],['Run ID',row.run_id],['Run state',readable(row.run_state)],['Operation ID',row.operation_id],
+        ['Schema SHA-256',row.schema_digest],['Connector revision',row.connector_revision],['Grant revision',row.grant_revision],['Arguments SHA-256',row.arguments_digest]
       ]));
-      item.append(node('p', 'Exact operation arguments', 'engine-v2-risk'), jsonBlock(exactArguments(row), 'Exact operation arguments'));
+      item.append(record);
       if (isAwaiting(row)) {
         const valid = row.project_id === activeProject && known(row.server_id) && known(row.tool_name) && known(row.run_id) && known(row.operation_id) && validDigest(row.digest);
         const canApprove = valid && known(row.arguments_json) && validDigest(row.arguments_digest) && validDigest(row.schema_digest) && known(row.connector_revision) && known(row.grant_revision);
@@ -346,19 +379,24 @@
   async function decide(row, approved) {
     const pid = activeProject;
     if (!available || actionBusy || pid !== projectId() || row.project_id !== pid || !approvals.includes(row) || !isAwaiting(row) || !validDigest(row.digest)) return;
-    if (approved && !known(row.arguments_json)) return;
+    if (approved && (!known(row.arguments_json) || !validDigest(row.arguments_digest) || !validDigest(row.schema_digest) || !known(row.connector_revision) || !known(row.grant_revision))) return;
     if (!window.confirm(`${approved ? 'Approve' : 'Reject'} this exact operation?\n${row.server_id} / ${row.tool_name}\nRun: ${row.run_id}\nOperation: ${row.operation_id}\nFull SHA-256: ${row.digest}`)) return;
     await mutate(pid, 'approvals/' + encodeURIComponent(row.run_id) + '/' + encodeURIComponent(row.operation_id) + '/decision', {
       project_id:pid, digest:row.digest, approved
     }, approved ? 'Exact operation approved. Execution outcome will be reported separately.' : 'Operation rejected.');
   }
   async function mutate(pid, path, body, message) {
-    if (actionBusy || !available || pid !== projectId()) return;
-    actionBusy = true; failure.textContent = ''; feedback.textContent = 'Saving decision…'; updateVisibility();
+    if (actionBusy || globalThis.CrewWorkspace?.mutating || !available || pid !== projectId()) return;
+    const toolDialog=$('plugin-dialog').open;
+    if(toolDialog)globalThis.CrewWorkspace.setToolMutation(true);
+    actionBusy = true; failure.textContent = ''; feedback.textContent = 'Saving decision…';
+    if ($('plugin-dialog').open) $('plugin-error').textContent='Saving review…';
+    updateVisibility();
     try {
       await post(path, body);
       if (pid !== projectId() || !available) return;
       feedback.textContent = message;
+      if ($('plugin-dialog').open) $('plugin-error').textContent=message;
     } catch (error) {
       if (pid === projectId() && available) {
         feedback.textContent = 'Action was not confirmed.';
@@ -367,9 +405,11 @@
     } finally {
       if (pid === projectId() && available) {
         // Never retry a write automatically, including after transport failures.
-        await Promise.all([loadCatalog(), loadApprovals(true)]);
+        await Promise.all([$('plugin-dialog').open ? loadCatalog() : Promise.resolve(), loadApprovals(true)]);
       }
-      actionBusy = false; updateVisibility();
+      actionBusy = false;
+      if(toolDialog)globalThis.CrewWorkspace.setToolMutation(false);
+      updateVisibility();
       if (dialog.open && pid === projectId()) {
         if (failure.textContent) failure.focus(); else refreshButton.focus();
       }
@@ -383,9 +423,25 @@
     if (!actionBusy) await loadApprovals();
   }
   globalThis.CrewEngineV2 = {
-    engine: () => available && projectReady() && !!activeProject && projectId() === activeProject && optedIn === activeProject ? 'v2' : null,
-    refresh
+    engine: () => available && projectReady() && projectId() === activeProject ? 'v2' : null,
+    async prepare() {
+      syncProject();
+      await checkStatus(true);
+      syncProject();
+      if(this.engine()==='v2')return 'v2';
+      if(engineState==='disabled')return 'graph';
+      throw Error('Engine V2 is not ready. Your draft is kept; retry the engine connection.');
+    },
+    async retryStatus() {
+      await checkStatus(true);
+      syncProject();
+      if(available)await loadApprovals(true);
+      return engineState;
+    },
+    async refreshCatalog() { syncProject(); await checkStatus(true); syncProject(); await loadCatalog(); },
+    renderConnectors: () => { renderCatalog(); updateVisibility(); }, refresh
   };
+  new MutationObserver(updateVisibility).observe(composerStatus,{childList:true,subtree:true,characterData:true});
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.addEventListener('online', refresh);
   setInterval(refresh, 4000);

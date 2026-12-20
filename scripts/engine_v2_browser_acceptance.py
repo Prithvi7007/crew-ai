@@ -48,7 +48,7 @@ def run_browser(client, *, calls, state, read_code, write_code, ledger, executab
                 submissions.append((request.post_data_json,result.json()['id']))
             elif path.startswith('/api/engine-v2/approvals/') and path.endswith('/decision'):
                 decisions.append(request.post_data_json)
-            elif path=='/api/engine-v2/review':
+            elif path=='/api/engine-v2/review-connector':
                 reviews.append(request.post_data_json)
         # TestClient has already decoded any content encoding.
         response_headers={k:v for k,v in result.headers.items() if k not in ('content-length','content-encoding','transfer-encoding')}
@@ -74,46 +74,35 @@ def run_browser(client, *, calls, state, read_code, write_code, ledger, executab
             page.on('pageerror',lambda error:page_errors.append(str(error)[:160]))
             page.goto(ORIGIN+'/',wait_until='domcontentloaded')
             assert page.evaluate('window.isSecureContext && typeof crypto.randomUUID === "function"'),'Secure browser context unavailable'
-            launch=page.locator('#engine-v2-open')
             panel=page.locator('#engine-v2-dialog')
-            opt=page.locator('#engine-v2-opt-in')
-            expect(launch).to_be_enabled()
-            expect(launch).to_be_visible()
-            launch.click()
-            expect(panel).to_be_visible()
-            expect(opt).not_to_be_checked()
-            read_card=panel.locator('article').filter(has=page.get_by_role('heading',name='read_probe',exact=True))
-            write_card=panel.locator('article').filter(has=page.get_by_role('heading',name='write_probe',exact=True))
+            expect(page.locator('#engine-status')).to_have_text('Engine V2')
+            tools=page.locator('#plugin-dialog')
+            page.locator('#plugins-open').click()
+            expect(tools).to_be_visible()
+            review=tools.locator('.connector-review').filter(has_text='2 tools reviewed')
+            expect(review).to_contain_text('0 of 2 tools reviewed')
+            review.get_by_text('Review tools · 2 need review').click()
+            read_card=review.locator('article').filter(has=page.get_by_role('heading',name='read_probe',exact=True))
+            write_card=review.locator('article').filter(has=page.get_by_role('heading',name='write_probe',exact=True))
             expect(read_card.locator('.engine-v2-state[data-state="unreviewed"]')).to_be_visible()
             expect(write_card.locator('.engine-v2-state[data-state="unreviewed"]')).to_be_visible()
-            # Native details elements intentionally hide grant controls until
-            # the reviewer expands the exact schema and identity disclosure.
-            read_card.locator('summary').click()
+            read_card.get_by_text('Exact schema and revisions').click()
             expect(read_card.get_by_role('region',name='Exact tool input schema')).to_be_visible()
-            read_access=read_card.get_by_role('button',name='Grant reviewed read access')
-            write_access=write_card.get_by_role('button',name='Grant subject to operation approval')
-            expect(read_access).to_be_enabled()
+            read_card.get_by_label('Select read_probe for review').check()
+            write_card.get_by_label('Select write_probe for review').check()
+            batch=review.get_by_role('button',name='Review 2 selected tools')
             page.once('dialog',lambda dialog:dialog.dismiss())
-            read_access.click()
-            expect(read_access).to_be_enabled()
+            batch.click()
             assert not reviews,'Dismissed tool review sent a write'
             page.once('dialog',lambda dialog:dialog.accept())
-            read_access.click()
-            # A successful review re-renders the catalog, closing disclosures.
-            # Assert the visible reviewed status instead of a hidden revoke button.
-            expect(read_card.locator('.engine-v2-state[data-state="reviewed"]')).to_be_visible()
-            write_card.locator('summary').click()
-            expect(write_card.get_by_role('region',name='Exact tool input schema')).to_be_visible()
-            expect(write_access).to_be_enabled()
-            page.once('dialog',lambda dialog:dialog.accept())
-            write_access.click()
-            expect(write_card.locator('.engine-v2-state[data-state="reviewed"]')).to_be_visible()
-            assert len(reviews)==2 and all(row['project_id']=='personal' for row in reviews)
-            opt.check()
-            panel.get_by_role('button',name='Close',exact=True).click()
-            expect(panel).not_to_be_visible()
+            batch.click()
+            expect(review).to_contain_text('2 of 2 tools reviewed')
+            assert len(reviews)==1 and reviews[0]['project_id']=='personal'
+            assert {r['tool_name'] for r in reviews[0]['tools']}=={'read_probe','write_probe'}
+            page.get_by_label('Close tools').click()
+            expect(tools).not_to_be_visible()
             expect(page.locator('#send')).to_be_enabled()
-            print('PASS Chromium default-off opt-in and reviewed connector grants',flush=True)
+            print('PASS Chromium default V2 and explicit connector batch review',flush=True)
             # The browser defaults to Full capacity, which would probe the
             # actual desktop model. Set manual context through the real UI.
             settings_toggle=page.locator(GENERATION_SETTINGS_TOGGLE)
@@ -155,12 +144,12 @@ def run_browser(client, *, calls, state, read_code, write_code, ledger, executab
             before=list(ledger(write))
             verify_pending_write(row,calls[start:],before,state,read_code)
             # Reload the actual document while the chat is blocked. The pending
-            # operation must remain visible even though the new-run opt-in resets.
+            # operation must remain visible; V2 is automatically selected for new runs.
             page.reload(wait_until='domcontentloaded')
             expect(notice).to_contain_text('Review 1 pending operation')
             notice.click()
             expect(panel).to_be_visible()
-            expect(opt).not_to_be_checked()
+            expect(page.locator('#engine-status')).to_have_text('Engine V2')
             exact=panel.get_by_role('region',name='Exact operation arguments')
             expect(exact).to_contain_text('phase6-test')
             expect(panel.get_by_text(row['digest'],exact=True)).to_be_visible()

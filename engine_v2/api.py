@@ -4,7 +4,7 @@ from dataclasses import asdict
 import json
 import time
 from fastapi import Depends, HTTPException, Request
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 from typing import Literal
 import workspace_store
 from . import approval_store, grant_store, runtime
@@ -19,6 +19,20 @@ class Review(BaseModel):
     expected_risk: Literal['read','approval_required']
     expected_revision: str | None = None
     action: Literal['review','revoke']
+
+
+class ConnectorToolReview(BaseModel):
+    tool_name: str
+    schema_digest: str
+    connector_revision: str
+    expected_risk: Literal['read','approval_required']
+    expected_revision: str | None = None
+
+
+class ConnectorReview(BaseModel):
+    project_id: str
+    server_id: str
+    tools: list[ConnectorToolReview] = Field(min_length=1, max_length=256)
 
 
 class Decision(BaseModel):
@@ -40,8 +54,9 @@ def install(app,gateway):
 
     @app.get('/api/engine-v2/status',dependencies=protected)
     async def status():
-        return {'enabled':runtime.enabled(),'available':runtime.enabled() and runtime.available(),
-                'default':'v1','workflow_version':runtime.workflow.VERSION}
+        ready=runtime.enabled() and runtime.available()
+        return {'enabled':runtime.enabled(),'available':ready,
+                'default':'v2' if ready else 'v1','workflow_version':runtime.workflow.VERSION}
 
     @app.get('/api/engine-v2/catalog',dependencies=protected)
     async def catalog(project_id:str|None=None):
@@ -67,12 +82,13 @@ def install(app,gateway):
                        'input_schema':tool.input_schema,'risk':tool.risk,'schema_digest':tool.schema_digest,
                        'connector_revision':rev,'grant_revision':g.review.revision if g else None,'status':state})
                 for g in grants.values():
+                    if mcp_direct.bridge_tool(g.review.tool_name):continue
                     tools.append({'server_id':g.review.server_id,'tool_name':g.review.tool_name,'description':'Tool is not in the current catalog.',
                         'risk':g.review.risk,'schema_digest':g.review.schema_digest,'connector_revision':g.connector_revision,
                         'grant_revision':g.review.revision,'status':'unavailable' if g.review.active else 'revoked'})
             try:
                 selected=project['settings']['plugins']
-                reads=collect_legacy_reads(mcp_registry.snapshot(selected),mcp_registry.config(),mcp_direct.records())
+                reads=collect_legacy_reads(mcp_registry.snapshot(selected,project_id=project['id']),mcp_registry.config(),mcp_direct.records())
                 writes=collect_legacy_writes(mcp_write.grants())
                 migration=[asdict(x) for x in preview(project['id'],selected,reads,manager.snapshots,legacy_writes=writes)]
             except Exception:
@@ -92,7 +108,7 @@ def install(app,gateway):
                     c.execute('BEGIN IMMEDIATE')
                     record=grant_store.revoke(c,body.project_id,body.server_id,body.tool_name,body.expected_revision)
             else:
-                async with open_catalogs() as manager:
+                async with open_catalogs({body.server_id}) as manager:
                     with closing(db()) as c,c:
                         c.execute('BEGIN IMMEDIATE')
                         workspace_store.project(c,body.project_id)
@@ -102,6 +118,25 @@ def install(app,gateway):
                             expected_revision=body.expected_revision)
         except ValueError as exc:raise HTTPException(409,str(exc)) from None
         return {'grant':asdict(record)}
+
+    @app.post('/api/engine-v2/review-connector',dependencies=protected)
+    async def review_connector(body:ConnectorReview,request:Request):
+        """Review only the explicitly listed, currently displayed tool contracts."""
+        origin(request);runtime.require_enabled()
+        from .connectors import open_catalogs
+        from .registry import review_tools
+        with closing(db()) as c:workspace_store.project(c,body.project_id)
+        try:
+            async with open_catalogs({body.server_id}) as manager:
+                with closing(db()) as c,c:
+                    c.execute('BEGIN IMMEDIATE')
+                    workspace_store.project(c,body.project_id)
+                    records=review_tools(c,manager.snapshots,project_id=body.project_id,
+                                         server_id=body.server_id,
+                                         tools=[{'tool_name':t.tool_name,'schema_digest':t.schema_digest,'connection_revision':t.connector_revision,
+                                                 'expected_risk':t.expected_risk,'expected_revision':t.expected_revision} for t in body.tools])
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+        return {'grants':[asdict(record) for record in records]}
 
     @app.get('/api/engine-v2/approvals',dependencies=protected)
     async def approvals(project_id:str|None=None,run_id:str|None=None):

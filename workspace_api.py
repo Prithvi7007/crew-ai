@@ -121,7 +121,7 @@ def freeze(c, req):
         store.owns(c,'conversation',req.conversation_id,req.project_id)
     enabled = project['settings']['plugins']
     custom = plugin_registry.resolve(c,[k for k in enabled if not mcp_registry.is_grant(k)])
-    mcp_tools=mcp_registry.snapshot(enabled) if getattr(req,'tool_mode','manual')=='auto' else []
+    mcp_tools=mcp_registry.snapshot(enabled,project_id=project['id']) if getattr(req,'tool_mode','manual')=='auto' else []
     write_proposals=mcp_write.proposal_snapshot(project['id']) if getattr(req,'tool_mode','manual')=='auto' else []
     # Operator-owned project grants authorize proposal creation only. Never persist them as read plugin grants.
     offered_grants=[*enabled,*(p['key'] for p in write_proposals)]
@@ -255,7 +255,7 @@ def install(app,gateway):
                     if settings['output_tokens']>=settings['context']:raise ValueError('Output must be smaller than context')
                     grants=settings['plugins']
                     if len(grants)!=len(set(grants)):raise ValueError('Duplicate plugin grants')
-                    mcp_registry.check_selection(grants,current['settings']['plugins'])
+                    mcp_registry.check_selection(grants,current['settings']['plugins'],project_id=identifier)
                     plugin_registry.resolve(c,[k for k in grants if not mcp_registry.is_grant(k)])
                 except ValueError as error:raise HTTPException(422,str(error)) from None
                 for fid in settings['file_ids']:store.owns(c,'file',fid,identifier)
@@ -290,11 +290,12 @@ def install(app,gateway):
     @app.get('/api/plugins',dependencies=protected)
     async def plugins(project_id: str | None = None):
         with closing(gateway['db']()) as c:
-            enabled=store.project(c,project_id)['settings']['plugins']
+            project=store.project(c,project_id)
+            enabled=project['settings']['plugins']
         await mcp_registry.refresh_granted(enabled)
         with closing(gateway['db']()) as c:
             return [{**b,'key':b['id'],'installed':True,'runtime':'builtin'} for b in plugin_registry.BUILTINS]+[
-                plugin_registry.descriptor(r) for r in c.execute('SELECT * FROM tool_plugins WHERE installed=1 ORDER BY id,version')]+mcp_registry.snapshot()
+                plugin_registry.descriptor(r) for r in c.execute('SELECT * FROM tool_plugins WHERE installed=1 ORDER BY id,version')]+mcp_registry.snapshot(project_id=project['id'])
 
     def direct_origin(request):
         expected=gateway.get('ORIGIN') or str(request.base_url).rstrip('/')
@@ -311,6 +312,23 @@ def install(app,gateway):
         try:return await mcp_direct.connect(body['endpoint'],body['token'])
         except (mcp_direct.Unavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP connection failed; check endpoint, authentication and supported tools') from None
 
+    @app.post('/api/mcp/direct/package',dependencies=protected)
+    async def direct_connect_package(request:Request):
+        direct_origin(request)
+        body=await mcp_write.read_body(request,{'config'})
+        try:
+            from engine_v2.package_worker import PackageUnavailable
+        except ImportError:raise HTTPException(409,'Supported package worker is unavailable on this service') from None
+        try:
+            # Validate shape and provisioning before discovery; never run or
+            # install an arbitrary command inside the CREW AI process.
+            return await mcp_direct.connect_config(body['config'])
+        except PackageUnavailable as exc:
+            # The package adapter guarantees these messages are fixed and redacted.
+            raise HTTPException(409,str(exc)) from None
+        except (mcp_direct.Unavailable,mcp_connections.ConnectionError,OSError,ValueError):
+            raise HTTPException(422,'MCP package configuration or discovery failed') from None
+
     @app.post('/api/mcp/direct/{identifier}/review',dependencies=protected)
     async def direct_review(identifier:str,request:Request):
         direct_origin(request)
@@ -326,34 +344,12 @@ def install(app,gateway):
             return result
         except (mcp_direct.Unavailable,mcp_registry.McpUnavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP tool review failed or its schema changed; refresh and review again') from None
 
-    @app.post('/api/mcp/direct/{identifier}/enable-bridge',dependencies=protected)
-    async def enable_bridge(identifier:str,request:Request):
-        direct_origin(request)
-        body=await mcp_write.read_body(request,{'project_id'})
-        if not isinstance(body['project_id'],str):raise HTTPException(422,'Invalid project')
-        with closing(gateway['db']()) as c:
-            pid=store.project(c,body['project_id'])['id']
-        def enable_reads(keys):
-            # Only replace this connector's read selections in the selected
-            # project. Preserve other plugins, project settings and history.
-            with closing(gateway['db']()) as c,c:
-                c.execute('BEGIN IMMEDIATE')
-                settings=store.project(c,pid)['settings']
-                settings['plugins']=[k for k in settings['plugins'] if not k.startswith('mcp:'+identifier+':')]+keys
-                c.execute('UPDATE projects SET settings=?,updated=? WHERE id=?',(json.dumps(settings),time.time(),pid))
-        try:
-            result=await mcp_direct.review_bridge(identifier,pid,enable_reads)
-            mcp_registry._CACHE.pop(identifier,None)
-            return result
-        except (mcp_direct.Unavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'Bridge catalog/review changed; refresh the tools before enabling') from None
-
     @app.post('/api/mcp/direct/{identifier}/refresh',dependencies=protected)
     async def direct_refresh(identifier:str,request:Request):
         direct_origin(request)
         try:
             result=await mcp_direct.refresh(identifier)
             mcp_registry._CACHE.pop(identifier,None)
-            await mcp_registry.discover(identifier)
             return result
         except (mcp_direct.Unavailable,mcp_registry.McpUnavailable,mcp_connections.ConnectionError,OSError):raise HTTPException(422,'MCP discovery failed') from None
 

@@ -136,3 +136,31 @@ class RegistryTests(unittest.TestCase):
         view = available(self.db, "a", [self.snapshot])
         self.assertEqual([row.tool.name for row in view.tools], ["unknown"])
         self.assertTrue(any(d.name == "read" and "invalid" in d.reason for d in view.diagnostics))
+
+
+    def test_sync_new_tool_is_not_granted_and_contract_drift_only_invalidates_changed_tool(self):
+        from engine_v2.registry import available,index_catalogs,review_tools
+        from engine_v2.catalog import canonical_digest,normalize_catalog
+        wire={self.read.name:canonical_digest({"wire":"original"}),self.unknown.name:canonical_digest({"wire":"mutation"})}
+        current=replace(self.snapshot,wire_digests=wire)
+        live,_=index_catalogs([current])
+        def request(tool):
+            return dict(tool_name=tool.name,schema_digest=tool.schema_digest,
+                        connection_revision=live[(tool.server_id,tool.name)][1],expected_risk=tool.risk)
+        # Tool discovery itself is not permission. Batch grants selected read
+        # and write-proposal capabilities to this project only.
+        self.assertEqual(available(self.db,"a",[current]).tools,())
+        records=review_tools(self.db,[current],project_id="a",server_id="connector",tools=[request(self.read),request(self.unknown)])
+        self.assertEqual(len(records),2)
+        self.assertEqual([g.tool.name for g in available(self.db,"a",[current]).tools],["read","unknown"])
+        self.assertEqual(available(self.db,"b",[current]).tools,())
+        added=normalize_catalog("connector",[{"name":"new","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":True}}]).tools[0]
+        synced=replace(current,catalog=replace(self.catalog,tools=(*self.catalog.tools,added)),
+                       wire_digests=wire|{"new":"c"*64})
+        self.assertEqual([g.tool.name for g in available(self.db,"a",[synced]).tools],["read","unknown"])
+        # Same input schema and risk, but different wire metadata/output
+        # contract across sessions: the prior exact read grant is denied.
+        changed=replace(synced,wire_digests=synced.wire_digests|{"read":"e"*64})
+        self.assertEqual([g.tool.name for g in available(self.db,"a",[changed]).tools],["unknown"])
+        with self.assertRaises(ValueError):
+            review_tools(self.db,[changed],project_id="a",server_id="connector",tools=[request(self.read)])

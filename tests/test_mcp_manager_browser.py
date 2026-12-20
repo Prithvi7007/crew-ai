@@ -34,33 +34,16 @@ def managed_mcp(monkeypatch):
     finally:server.shutdown();server.server_close();thread.join(timeout=2)
 
 
-def test_manage_connection_and_project_grant(managed_mcp,browser_page):
+def test_legacy_connector_manager_is_not_exposed(managed_mcp,browser_page):
     from playwright.sync_api import expect
     page,base=browser_page;page.set_viewport_size({'width':390,'height':844})
     page.goto(base)
     expect(page.locator('#send')).to_be_enabled()
-    expect(page.locator('#mcp-availability')).to_have_text('MCP: connect the reviewed connector under Plugins.')
     page.locator('#sidebar-toggle').click();page.locator('#plugins-open').click()
-    page.locator('#mcp-manage').click()
-    expect(page.locator('#mcp-connection-list')).to_contain_text('Not connected')
-    field=page.get_by_label('Bearer credential for warehouse')
-    expect(field).to_have_attribute('type','password')
-    field.fill(TOKEN);page.get_by_role('button',name='Connect',exact=True).click()
-    expect(page.locator('#mcp-connection-list')).to_contain_text('Connected')
-    expect(page.locator('#plugin-error')).to_contain_text('Inspect and enable')
-    expect(field).to_have_value('')
+    expect(page.locator('#plugin-dialog')).to_be_visible()
+    expect(page.locator('#mcp-manager')).to_have_count(0)
+    expect(page.locator('#mcp-connection-list')).to_have_count(0)
+    expect(page.locator('#mcp-add')).to_be_visible()
+    assert managed_mcp==[], 'Opening Tools must not discover a legacy connector'
     assert TOKEN not in page.locator('#plugin-dialog').inner_text()
-    grant=page.get_by_role('checkbox',name='Enable warehouse: stock',exact=False)
-    expect(grant).not_to_be_checked();grant.check()
-    expect(page.locator('#plugin-error')).to_contain_text('Grants saved')
-    expect(page.locator('#mcp-availability')).to_have_text('MCP: 1 native project tool(s) available to the model.')
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    page.on('dialog',lambda d:d.accept())
-    page.get_by_role('button',name='Disconnect',exact=True).click()
-    expect(page.locator('#mcp-connection-list')).to_contain_text('Not connected')
-    expect(page.locator('#plugin-list')).to_contain_text('Unavailable MCP grant')
-    expect(page.locator('#plugin-error')).to_contain_text('Existing tool grants cannot dispatch')
-    expect(page.locator('#mcp-availability')).to_have_text('MCP: connect the reviewed connector under Plugins.')
-    assert managed_mcp==['tools/list']
-    page.locator('[data-close="plugin-dialog"]').click()
-    expect(page.locator('#mcp-connection-list')).to_be_empty()

@@ -13,6 +13,8 @@ from connection_health import ConnectionHealth
 import research_chat
 import research_store
 import workspace_store
+import scheduled_tasks
+import inference_slot
 import workspace_api
 from engine_v2 import runtime as engine_v2_runtime
 from engine_v2 import api as engine_v2_api
@@ -49,7 +51,7 @@ USERNAME = os.getenv('CREW_AI_USER', 'crew')
 PASSWORD = os.getenv('CREW_AI_PASSWORD', '')
 ORIGIN = os.getenv('CREW_AI_ORIGIN', '').rstrip('/')
 security = HTTPBasic()
-lock = asyncio.Lock()
+lock = inference_slot.create_lock()
 chat_requests = {}
 health_probe = ConnectionHealth(OLLAMA)
 app = FastAPI(title='CREW AI', version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
@@ -76,6 +78,7 @@ def db():
         role TEXT NOT NULL, content TEXT NOT NULL)''')
     research_store.schema(c)
     workspace_store.schema(c)
+    scheduled_tasks.schema(c)
     plugin_registry.schema(c)
     memory_store.schema(c)
     agent_ledger.schema(c)
@@ -112,7 +115,7 @@ async def home():
 
 @app.get('/assets/{name}', dependencies=[Depends(auth)])
 async def asset(name: str):
-    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js', 'ui-shell.js', 'disclosure.js', 'icons.svg', 'engine-v2.js', 'engine-v2.css'}:
+    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js', 'ui-shell.js', 'disclosure.js', 'icons.svg', 'engine-v2.js', 'engine-v2.css', 'tasks.js'}:
         raise HTTPException(404)
     return FileResponse(ROOT / 'static' / name)
 
@@ -491,6 +494,7 @@ mcp_write.install(app, globals())
 github_connection.install(app, globals())
 import analysis_runs
 analysis_runs.install(app, globals())
+scheduled_tasks.install(app, globals())
 engine_v2_api.install(app, globals())
 
 memory_api.install(app, globals())

@@ -109,9 +109,18 @@ def parse_config(raw):
         raise McpUnavailable('Invalid server-owned MCP configuration') from None
 
 
+def _product_catalog(servers):
+    import mcp_direct
+    # parse_config also validates the separate external development adapter's
+    # own config; only the product catalog may use the filtered result.
+    return {sid:s for sid,s in servers.items()
+            if s.endpoint!=mcp_direct.LOCAL
+            and sid not in ('crew-dev-bridge','development-bridge','crew-development-bridge')
+            and not any(mcp_direct.bridge_tool(t['tool_name']) for t in s.tools)}
+
 def catalogs():
-    legacy=parse_config(os.getenv('CREW_MCP_REGISTRY_JSON',''))
-    managed=parse_config(os.getenv('CREW_MCP_MANAGER_CATALOG_JSON',''))
+    legacy=_product_catalog(parse_config(os.getenv('CREW_MCP_REGISTRY_JSON','')))
+    managed=_product_catalog(parse_config(os.getenv('CREW_MCP_MANAGER_CATALOG_JSON','')))
     if (set(legacy)&set(managed) or len(legacy)+len(managed)>MAX_SERVERS
             or sum(len(s.tools) for s in (*legacy.values(),*managed.values()))>MAX_TOOLS):
         raise McpUnavailable('Duplicate MCP IDs or combined catalog resource limit')
@@ -209,7 +218,7 @@ def servers():
     return [{'id':s.id,'approved_tools':len(s.tools)} for s in configured.values()]
 
 
-def snapshot(enabled=None):
+def snapshot(enabled=None,*,project_id=None):
     try: configured=config()
     except McpUnavailable:return []
     selected=None if enabled is None else set(enabled)
@@ -221,7 +230,8 @@ def snapshot(enabled=None):
         if not cached or cached[0]<=time.monotonic() or cached[2]!=server:continue
         current={p['key']:p for p in server.tools}
         for descriptor in cached[1]:
-            if current.get(descriptor['key'])==descriptor and (selected is None or descriptor['key'] in selected):
+            if (current.get(descriptor['key'])==descriptor and (selected is None or descriptor['key'] in selected)
+                    and (project_id is None or not server.direct or descriptor.get('project_id')==project_id)):
                 result.append(deepcopy(descriptor))
     return result
 
@@ -283,7 +293,9 @@ async def _discover(server,token,*,rpc=None):
         remote=seen.get(local['tool_name'])
         if not remote:continue
         annotations=remote.get('annotations')
-        if not isinstance(annotations,dict) or annotations.get('readOnlyHint') is not True:continue
+        if (not isinstance(annotations,dict) or annotations.get('readOnlyHint') is not True
+                or annotations.get('destructiveHint') is True
+                or ('destructiveHint' in annotations and type(annotations['destructiveHint']) is not bool)):continue
         if canonical(remote.get('inputSchema'))!=canonical(local['parameters']):continue
         approved.append(deepcopy(local))
     return approved
@@ -307,18 +319,15 @@ async def discover(server_id):
         raise McpUnavailable('Authenticated MCP discovery failed or schema policy changed') from None
 
 
-def check_selection(enabled, previous=()):
+def check_selection(enabled, previous=(), *, project_id=None):
     """A stale enabled key may be removed; it cannot be newly authorized."""
-    available={t['key'] for t in snapshot()}
+    available={t['key'] for t in snapshot(project_id=project_id)}
     if any(is_grant(k) and k not in available and k not in previous for k in enabled):
         raise McpUnavailable('Discover and review the current version of this MCP tool before enabling it')
 
 
 def validated_arguments(tool,args,*,max_bytes=8192):
-    if tool.get('server_id','').startswith('direct-'):
-        import mcp_direct
-        mcp_direct.validate_bridge_arguments(tool['parameters'],args)
-    else:plugin_registry.validate_arguments(tool['parameters'],args)
+    plugin_registry.validate_arguments(tool['parameters'],args)
     if len(canonical(args))>max_bytes:
         raise ValueError('MCP arguments exceed resource policy')
 
@@ -371,19 +380,19 @@ def availability(enabled):
     return result
 
 
-async def prepare_call(frozen,args):
+async def prepare_call(frozen,args,*,project_id=None):
     """Authenticated fresh discovery before calling, then return pinned target."""
     validated_arguments(frozen,args)
     server=config().get(frozen['server_id'])
-    if server is None or frozen not in server.tools:raise McpUnavailable('MCP tool policy was revoked or changed')
+    if server is None or frozen not in server.tools or server.direct and (not project_id or frozen.get('project_id')!=project_id):raise McpUnavailable('MCP tool policy or project review was revoked or changed')
     discovered=await discover(server.id)
     if frozen not in discovered:raise McpUnavailable('MCP tool no longer matches the pinned read-only schema')
     return server
 
 
-async def call(server,frozen,args):
+async def call(server,frozen,args,*,project_id=None):
     """Caller must recheck live project authorization immediately before this."""
-    if config().get(server.id)!=server or frozen not in server.tools:
+    if config().get(server.id)!=server or frozen not in server.tools or server.direct and (not project_id or frozen.get('project_id')!=project_id):
         raise McpUnavailable('MCP tool policy was revoked or changed')
     token=credential(server)
     result=await _server_rpc(server,token,'tools/call',{'name':frozen['tool_name'],'arguments':args})
@@ -399,6 +408,6 @@ async def call(server,frozen,args):
     if token:text=text.replace(token,'[REDACTED]')
     data=text.encode()
     if not text.strip():return {'error':'MCP result has no usable text evidence'}
-    if len(data)>(262144 if server.direct and server.endpoint=='http://127.0.0.1:8777/mcp' else MAX_OUTPUT_BYTES):
+    if len(data)>MAX_OUTPUT_BYTES:
         return {'error':'MCP output exceeds the evidence resource limit'}
     return {'text':text}

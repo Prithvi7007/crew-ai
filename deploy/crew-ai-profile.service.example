@@ -1,0 +1,34 @@
+[Unit]
+Description=CREW AI private profile %i
+After=network-online.target systemd-tmpfiles-setup.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=crew-ai-%i
+Group=crew-ai-%i
+SupplementaryGroups=crew-ai-inference
+WorkingDirectory=/opt/crew-ai/current
+EnvironmentFile=/etc/crew-ai/profiles/%i.env
+StateDirectory=crew-ai-%i
+StateDirectoryMode=0700
+RuntimeDirectory=crew-ai-%i
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/crew-ai/current/.venv/bin/python -m deploy.run_profile %i
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/run/crew-ai-inference/model.lock
+
+[Install]
+WantedBy=multi-user.target
