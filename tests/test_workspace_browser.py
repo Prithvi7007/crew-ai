@@ -114,8 +114,16 @@ def test_delayed_background_submission_preserves_newer_draft(browser_page):
     page.route('**/api/runs',lambda route:held.append(route) if route.request.method=='POST' else route.continue_())
     page.locator('#prompt').fill('Submit this first');page.locator('#send').click()
     expect(page.locator('#send')).to_be_disabled()
+    # Send is now disabled during the engine readiness check, before the
+    # background request is posted. Wait for the intercepted POST itself.
+    from time import monotonic
+    deadline=monotonic()+10
+    while not held and monotonic()<deadline:
+        page.wait_for_timeout(25)
+    assert len(held)==1, 'Background request was not intercepted'
+    assert held[0].request.post_data_json['chat']['content']=='Submit this first'
     page.locator('#prompt').fill('A newer unsent draft')
-    assert held;held[0].continue_()
+    held[0].continue_()
     expect(page.locator('#send')).to_be_enabled()
     expect(page.locator('#prompt')).to_have_value('A newer unsent draft')
 
