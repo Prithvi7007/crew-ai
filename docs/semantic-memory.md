@@ -163,3 +163,25 @@ quotes, current source linkage and URL checks remain mandatory. Absent,
 cross-cited, stale, URL-only and truncated version evidence is still rejected.
 A failed version review records bounded version identifiers and matching source
 labels, without logging generated prose or raw receipt content.
+
+### Server-assigned evidence IDs
+
+The actual Exa calls and semantic recall succeeded in the live gate, but
+Qwen4's second synthesis sometimes failed because the model paraphrased a
+requested verbatim quote. Production V2 synthesis no longer asks Qwen4 to
+reproduce quotations or maintain a separate anchor list. It receives bounded
+current-source passages labeled E1, E2, etc. Only those IDs may appear in its
+structured answer. The server resolves the inline IDs to the existing
+[M/W/G/F] visible source labels, copies the exact original passage text and
+offsets, and checks the existing version, recency, citation, and URL rules.
+Unknown IDs, malformed groups, raw source-label citations, missing evidence,
+and unsupported version claims fail closed. Prior receipt validation remains
+available for historical stored anchors. A receipt records selected IDs,
+exact offsets, a bounded-packet manifest and SHA-256; the live gate
+independently reconstructs that packet from the actual tool receipts. All
+previous official-release, substantive-feature, actual call-count and
+clickable-link assertions remain required.
+
+This proves selected passage provenance, not the truth of every arbitrary
+generated sentence. The model still chooses which passages support its
+claims. Conversational recall and read authorization are unchanged.

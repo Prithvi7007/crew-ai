@@ -88,7 +88,7 @@ def test_web_review_is_independent_of_a_known_bad_draft():
     assert message
     assert '3.14.1 [W2]' not in message[1]['content']
     assert '"draft"' not in message[1]['content']
-    assert list(answer_grounding.SCHEMA['properties'])==['anchors','answer']
+    assert list(answer_grounding.SCHEMA['properties'])==['answer']
 
 
 def test_quote_matches_retrieved_title_and_normalized_whitespace_without_invention():

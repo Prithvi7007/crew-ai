@@ -85,11 +85,14 @@ def review_exa(profile):
 def verify_synthesis(run):
     evidence=run["evidence"];review=evidence.get("grounding_review",{})
     print("LIVE_SYNTHESIS",json.dumps({"status":review.get("status"),"reason":review.get("reason"),
-        "attempts":review.get("attempts"),"version_diagnostics":review.get("version_diagnostics",[]),"labels":[s.get("label") for s in evidence.get("sources",[])],
+        "method":review.get("method"),"evidence_ids":review.get("evidence_ids",[]),"attempts":review.get("attempts"),"version_diagnostics":review.get("version_diagnostics",[]),"labels":[s.get("label") for s in evidence.get("sources",[])],
         "answer":run["response"][:300]},ensure_ascii=False),flush=True)
     check(review.get("status")=="source_anchors_checked"
+          and review.get("method")=="server_evidence_ids"
           and evidence.get("verification",{}).get("synthesis_fallback") is False,
           "Model failed grounded final synthesis")
+    check(grounding.verify_evidence_receipt(run["response"],review,evidence["sources"]),
+          "Server evidence IDs did not reconstruct the supplied current-source packet")
     check(grounding.valid_review({"answer":run["response"],"anchors":review.get("anchors",[])},evidence["sources"]),
           "Saved final answer does not match actual source receipt anchors")
     return grounding.source_views(evidence["sources"]),review["anchors"]

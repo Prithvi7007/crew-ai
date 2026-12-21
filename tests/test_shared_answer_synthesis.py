@@ -19,7 +19,7 @@ def test_actual_exa_style_receipt_links_and_exact_decoded_quotes():
               'anchors':[{'label':'M1','quote':'Latest stable release: Aster 2.9.0.\nNew lazy loading improves startup.'}]}
     assert grounding.valid_review(response,rows)
     request=grounding.review_request('Find the latest release', 'wrong answer',rows,{},16000)
-    assert json.loads(request[1]['content'])['sources'][0]['text'].startswith('Title: Release notes\nURL:')
+    assert json.loads(request[1]['content'])['sources'][0]['passages'][0]['text'].startswith('Title: Release notes\nURL:')
     assert not grounding.valid_review({**response,'answer':response['answer'].replace('vendor.example','invented.example')},rows)
     assert not grounding.valid_review({**response,'answer':response['answer'].replace('2.9.0 adds','2.8.0 adds')},rows)
     assert not grounding.valid_review({**response,'answer':'Aster 2.9.0 [M2].'},rows)
@@ -62,11 +62,11 @@ def test_two_independent_mcp_versions_reconciled_and_not_cross_cited():
 
 def test_revision_reviewer_does_not_accept_urls_from_previous_chat():
     rows=[mcp('M1','Aster release is stable. Visit https://vendor.example/current')]
-    messages=grounding.review_request('Find current release','wrong',rows,{},12000,
-             history=[{'role':'assistant','content':'Previous source https://vendor.example/old'}])
+    messages,packet=grounding.review_request('Find current release','wrong',rows,{},12000,
+             history=[{'role':'assistant','content':'Previous source https://vendor.example/old'}],return_packet=True)
     payload={'answer':'Aster release is stable [M1]. https://vendor.example/old',
              'anchors':[{'label':'M1','quote':'Aster release is stable.'}]}
-    assert not grounding.valid_review(payload,json.loads(messages[1]['content'])['sources'])
+    assert not grounding.valid_review(payload,grounding.prepared_evidence_sources(packet))
 
 
 def test_all_connector_kinds_trigger_shared_synthesis_but_empty_does_not():
@@ -85,8 +85,8 @@ def test_mcp_current_version_cannot_be_replaced_with_older_archived_version():
 
 def test_validation_uses_only_source_excerpt_actually_supplied_to_model():
     rows=[mcp('M1','Current value is visible. '+'x '*20000+'Hidden version 7.8.9.')]
-    request=grounding.review_request('What is the value?','draft',rows,{},5000)
-    supplied=json.loads(request[-1]['content'])['sources']
+    request,packet=grounding.review_request('What is the value?','draft',rows,{},5000,return_packet=True)
+    supplied=grounding.prepared_evidence_sources(packet)
     assert 'Hidden version' not in supplied[0]['text']
     payload={'answer':'Version 7.8.9 [M1].','anchors':[{'label':'M1','quote':'Hidden version 7.8.9.'}]}
     assert grounding.valid_review(payload,rows)
@@ -159,7 +159,8 @@ def test_version_completion_cannot_use_truncated_or_url_only_evidence():
     payload={'answer':'The release is 7.8.9 [M1].','anchors':[{'label':'M1','quote':'New lazy imports.'}]}
     assert not grounding.valid_review(payload,rows)
     full=[mcp('M1','New lazy imports. '+'x '*20000+'Actual version 7.8.9.')]
-    supplied=json.loads(grounding.review_request('Find version','',full,{},5000)[1]['content'])['sources']
+    _,packet=grounding.review_request('Find version','',full,{},5000,return_packet=True)
+    supplied=grounding.prepared_evidence_sources(packet)
     assert grounding.valid_review(payload,full)
     assert not grounding.checked_review(payload,supplied,prepared=True)[0]
 

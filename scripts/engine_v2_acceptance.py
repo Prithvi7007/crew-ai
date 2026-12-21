@@ -188,14 +188,16 @@ def main():
                 check(not tools,'Synthesis exposed tools')
                 rows=json.loads(messages[-1]['content'])['sources']
                 check(bool(rows),'Synthesis did not receive current sources')
-                anchors=[]
+                selected=[]
                 for source in rows:
                     expected={'read_probe':token,'write_probe':write_token}.get(source['name'])
-                    check(source['kind']=='mcp' and expected is not None and source['text']==expected,
+                    check(source['kind']=='mcp' and expected is not None and
+                          ''.join(p['text'] for p in source['passages'])==expected,
                           'Synthesis did not receive the actual decoded connector evidence')
-                    anchors.append({'label':source['label'],'quote':source['text']})
-                answer='Fixture result: '+'; '.join(a['quote']+' ['+a['label']+']' for a in anchors)
-                yield terminal(json.dumps({'answer':answer,'anchors':anchors}),[])
+                    check('label' not in source,'Raw source label exposed as a competing model citation')
+                    selected.append((expected,source['passages'][0]['id']))
+                answer='Fixture result: '+'; '.join(code+' ['+eid+']' for code,eid in selected)
+                yield terminal(json.dumps({'answer':answer}),[])
                 return
             if messages[-1]['role']=='tool':
                 content=messages[-1]['content']
@@ -255,6 +257,8 @@ def main():
             evidence=run['evidence']
             review=evidence.get('grounding_review',{})
             check(review.get('status')=='source_anchors_checked','Final answer did not pass source synthesis')
+            check(review.get('method')=='server_evidence_ids' and answer_grounding.verify_evidence_receipt(run['response'],review,evidence['sources']),
+                  'Final answer lacks valid server evidence ID provenance')
             check(any(code in a['quote'] for a in review['anchors']),'Final answer lacks actual code anchor')
             check(not evidence['verification']['synthesis_fallback'],'Final answer fell back to raw excerpts')
 

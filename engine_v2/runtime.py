@@ -573,24 +573,26 @@ class Ports:
                     with closing(self.b['db']()) as c:
                         if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
                             raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
-                review=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
+                prepared=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
                     memory,(self.req.context-review_tokens)*3,
-                    history=self.plan.get('history',[]),feedback=reason,local_results=evidence.get('python',[]))
-                if not review or review_tokens<128:
+                    history=self.plan.get('history',[]),feedback=reason,local_results=evidence.get('python',[]),
+                    return_packet=True)
+                if not prepared or review_tokens<128:
                     reason='context_unavailable';break
+                review,packet=prepared
                 try:
                     payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
                         answer_grounding.SCHEMA,review_tokens)
                     for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
                     # Validate against exactly the bounded textual evidence
                     # supplied to this model call, never omitted raw material.
-                    supplied=json.loads(review[-1]['content'])['sources']
-                    anchors,reason=answer_grounding.checked_review(payload,supplied,prepared=True)
-                    version_details=(answer_grounding.version_diagnostics(payload,supplied)
+                    resolved,reason=answer_grounding.checked_evidence_review(payload,packet)
+                    version_details=(answer_grounding.evidence_version_diagnostics(payload,packet)
                                      if reason in ('unsupported_version','version_source_mismatch') else [])
                     if reason is None:
-                        answer=payload['answer']
-                        evidence['grounding_review']={'status':'source_anchors_checked','anchors':anchors,'attempts':attempt+1}
+                        answer=resolved['answer']
+                        evidence['grounding_review']={'status':'source_anchors_checked','method':'server_evidence_ids',
+                            **{k:v for k,v in resolved.items() if k!='answer'},'attempts':attempt+1}
                         accepted=True;break
                 except model_backend.ModelFailure:
                     reason='model_unavailable';break
