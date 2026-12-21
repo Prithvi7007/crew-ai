@@ -354,3 +354,21 @@ def test_prior_episode_pointer_cannot_cross_project_or_bypass_exclusion(gateway,
     _,note,meta,_=assemble(b)
     assert QUESTION not in note and 'OTHER ANSWER' not in note
     assert all(e['conversation_id']=='recall1' for e in meta['episodes'])
+
+
+def test_strong_semantic_current_notes_displace_weak_unrelated_past_exchange(gateway,monkeypatch):
+    b,_=gateway
+    with closing(b['db']()) as c,c:
+        # The note and the unrelated history are in the same workspace.
+        u,_=turn(c,'atlas','Project Atlas budget is ten thousand dollars.','Noted.')
+        memory_store.save(c,'personal','atlas budget','Project Atlas budget is ten thousand dollars.',
+                          origin='automatic',conversation_id='atlas',message_id=u)
+        turn(c,'generic','Summarize the information I just provided.','A generic summary.')
+    async def embedding(_endpoint,_model,texts):
+        # Real ranking and cache; deterministic vectors isolate relative
+        # evidence strength from unrelated words and provider behavior.
+        return [[1.,0.] if 'Atlas' in text else [.52,.85416626016] if 'Summarize' in text else [0.,1.] for text in texts]
+    monkeypatch.setattr(memory_semantic,'embeddings',embedding)
+    _,_,meta,_=assemble(b,'What were the latest details about Project Atlas?')
+    assert len(meta['used'])==1 and meta['used'][0]['source_conversation_id']=='atlas'
+    assert not meta['episodes'],meta['episodes']

@@ -381,7 +381,7 @@ def linked_sources(c,req,cache_key,query,relevant):
     return sorted(linked.values(),key=lambda x:((x[1],x[2]) not in parents,x[0],-x[1]),reverse=True)
 
 
-def choose(c,req,cache_key,query,budget):
+def choose(c,req,cache_key,query,budget,*,note_floor=0.):
     """Stream exact cosine over the indexed scoped corpus with a bounded top-k heap."""
     from memory_semantic import unpack
     count=total(c,req)
@@ -399,16 +399,16 @@ def choose(c,req,cache_key,query,budget):
         if len(top)<MAX_RECALLED:heapq.heappush(top,candidate)
         elif candidate>top[0]:heapq.heapreplace(top,candidate)
     ranked=sorted(top,reverse=True)
-    threshold=max(MIN_SIMILARITY,ranked[0][0]-.18) if ranked else MIN_SIMILARITY
+    threshold=max(MIN_SIMILARITY,note_floor,ranked[0][0]-.18) if ranked else MIN_SIMILARITY
     relevant=[x for x in ranked if x[0]>=threshold]
     # A clearly separated paraphrase is eligible even if there is just one
     # indexed turn. A single weak lexical overlap is not a fallback search.
-    if not relevant and ranked and ranked[0][0]>=MIN_RELATIVE_SIMILARITY and (
+    if not relevant and ranked and ranked[0][0]>=max(MIN_RELATIVE_SIMILARITY,note_floor) and (
             len(ranked)==1 or ranked[0][0]-ranked[1][0]>=MIN_RELATIVE_MARGIN):
         relevant=ranked[:1]
     result=[];seen=set()
     for score,uid,aid in linked_sources(c,req,cache_key,query,relevant)+relevant:
-        if (uid,aid) in seen:continue
+        if (uid,aid) in seen or score<note_floor:continue
         seen.add((uid,aid))
         item=record(c,req,uid,aid)
         if not item:continue

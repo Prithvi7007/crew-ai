@@ -90,3 +90,23 @@ retrieval. Capture's bounded existing-note inventory is reference data for
 naming and source disambiguation, not a query-ranked search or a new extraction
 source. Hypothetical source statements cannot be clipped into durable patient
 facts, although an independently stated durable preference remains eligible.
+
+## Final answer grounding (v0.18.4)
+
+Current durable notes retain original conversation/message provenance in the
+assembled model context. Strong query-relevant current notes raise the semantic
+score floor for competing historical exchanges; weaker unrelated exchanges do
+not displace useful notes. Neither selection nor fallback searches keywords.
+Original transcripts excluded by retention policy remain excluded.
+
+The final model prompt distinguishes scoped prior-chat recall from full
+transcript access. A contradictory blanket denial of memory is reconciled with
+the already retrieved data, without retrieving additional material.
+
+For runs with actual web results, the selected local model performs one
+source-grounded reconciliation before the answer is saved. Web sources are
+identified by their current-run labels; the reconciliation includes exact
+supporting excerpts and must not invent links or unsupported version
+identifiers. If evidence reconciliation is unavailable or inconsistent, the
+gateway presents literal returned excerpts rather than an unverified draft.
+This is a grounding boundary, not independent proof of every generated claim.

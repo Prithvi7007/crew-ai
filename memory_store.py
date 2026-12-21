@@ -137,8 +137,13 @@ def clear(c,project_id):
         c.execute('UPDATE memory_versions SET revision=revision+1 WHERE project_id=?',(pid,))
 
 
+def recalled_item(item):
+    # Manual notes have no transcript provenance; do not spend context on null fields.
+    return {key:item[key] for key in ('id','key','text','source_conversation_id','source_message_id') if item.get(key) is not None}
+
+
 def context(items):
-    return json.dumps([{'id':x['id'],'key':x['key'],'text':x['text']} for x in items],ensure_ascii=False,separators=(',',':'))
+    return json.dumps([recalled_item(x) for x in items],ensure_ascii=False,separators=(',',':'))
 
 
 MAX_RECALLED = 8
