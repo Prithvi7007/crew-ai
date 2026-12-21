@@ -29,7 +29,7 @@ import answer_grounding
 import tool_context
 import tool_routing
 import workspace_store
-from . import approval_store, grant_store, workflow
+from . import approval_store, grant_store, workflow, progress as execution_progress
 
 
 def enabled():
@@ -104,20 +104,26 @@ def validate_files(gateway,req,plan):
                 raise HTTPException(403,'Selected file access was revoked; retry with current permissions.')
 
 
-# Allow substantial multi-call requests (including prior 18-call workflows),
-# but stop repeated rounds that add no acknowledged result.
-MAX_TOOL_ROUNDS=32
-MAX_STALLED_ROUNDS=2
-
-
 def retrieval_progress(state):
-    evidence=state.get('evidence',{})
-    count=len(evidence.get('sources',[]))+len(evidence.get('python',[]))+sum(
-        item.get('status') in ('returned','provider_acknowledged') for item in evidence.get('tool_receipts',[]))
-    generation=state.get('generation',0)
-    stalled=state.get('stalled_rounds',0)+1 if generation and count<=state.get('tool_progress',0) else 0
-    reason='tool_round_limit' if generation>=MAX_TOOL_ROUNDS else 'no_tool_progress' if stalled>=MAX_STALLED_ROUNDS else None
-    return {'tool_progress':count,'stalled_rounds':stalled,'stop':reason is not None,'reason':reason}
+    return execution_progress.observe(state)
+
+
+def execution_stop(state,reason):
+    evidence=json.loads(json.dumps(state['evidence']))
+    evidence['execution_limit']={'reason':reason,'rounds':state['generation']}
+    evidence['warnings'].append('Tool execution stopped because '+(
+        'the remaining context cannot fit the required messages and tools.' if reason=='context_capacity'
+        else 'no new action, diagnostic or acknowledged result changed the run state.'))
+    return evidence
+
+
+def limited_answer(evidence):
+    if answer_grounding.external_sources(evidence):
+        return 'Synthesize the returned evidence.'
+    if evidence.get('python'):
+        return ('The local computation results are retained in tool activity, but the remaining input context '
+                'cannot support further synthesis. The task may be incomplete.')
+    return 'I could not complete the tool request. No usable result was returned before execution stopped.'
 
 
 def ground_answer(answer,evidence):
@@ -139,7 +145,7 @@ def ground_answer(answer,evidence):
         if failed_reads and labels:
             text+=f'\n\nLimitation: {failed_reads} additional external operation(s) failed, were blocked, or returned no usable result. The answer uses the results that were actually returned.'
         if evidence.get('execution_limit') and labels:
-            text+='\n\nTool execution stopped at its progress limit; some requested information may remain unverified.'
+            text+='\n\nTool execution stopped because '+('the remaining context is exhausted' if evidence['execution_limit'].get('reason')=='context_capacity' else 'no new execution state was observed')+'; some requested information may remain unverified.'
         return text
     status='returned' if labels else 'no_result' if attempts else 'not_used'
     verification={'status':status,'source_labels':sorted(labels),'external_attempts':len(attempts),
@@ -242,23 +248,15 @@ class Ports:
         writer=get_stream_writer();writer({'type':'workflow','step':'Selecting tools and generating response'})
         validate_files(self.b,self.req,self.plan)
         progress=retrieval_progress(state)
-        counters={k:progress[k] for k in ('tool_progress','stalled_rounds')}
+        counters={'execution_observations':progress['execution_observations']}
         if progress['stop']:
-            evidence=json.loads(json.dumps(state['evidence']))
-            evidence['execution_limit']={'reason':progress['reason'],'rounds':state['generation']}
-            evidence['warnings'].append('Tool selection stopped after the execution progress limit; no further calls were dispatched.')
+            evidence=execution_stop(state,progress['reason'])
             writer({'type':'sources','evidence':evidence})
-            # Current external receipts will be synthesized directly by
-            # finalize, instead of spending another model call on a draft.
-            if answer_grounding.external_sources(evidence):
-                return {**counters,'evidence':evidence,'pending':[],'answer':'Synthesize the returned evidence.',
-                        'done_reason':'tool_progress_limit'}
-            if not evidence.get('python'):
-                return {**counters,'evidence':evidence,'pending':[],
-                        'answer':'I could not complete the tool request within the execution progress limit. No usable result was returned.',
-                        'done_reason':'tool_progress_limit'}
-            # If local computations succeeded, permit a final no-tools
-            # response about those actual results, never another dispatch.
+            if answer_grounding.external_sources(evidence) or not evidence.get('python'):
+                return {**counters,'evidence':evidence,'pending':[],'answer':limited_answer(evidence),
+                        'done_reason':progress['reason']}
+            # Local outputs can still be synthesized with tools disabled if
+            # their messages fit the remaining context.
             state={**state,'evidence':evidence}
         with closing(self.b['db']()) as c:
             builtins=self.current_builtins(c);view=self.view(c)
@@ -266,13 +264,17 @@ class Ports:
         schemas=[t.schema for t in builtins]
         # Context-derived exposure, not a fixed tool count. No private routing
         # depends on words or categories in the user prompt.
-        messages,report=tool_context.fit(state['messages'],schemas,self.capacity,self.req.content)
+        messages,report=tool_context.fit(state['messages'],schemas,self.capacity,self.req.content,adaptive=True)
         remaining=max(0,self.capacity-tool_context.request_size(messages,schemas))//3
         budget=exposure.context_schema_budget(remaining,fraction=.25,bytes_per_token=3)
         selection=exposure.select(view,state.get('query',self.req.content),budget)
         schemas+=list(selection.schemas)
-        messages,report=tool_context.fit(messages,schemas,self.capacity,self.req.content)
-        if not report['fits']:raise HTTPException(413,'The saved conversation and tool receipts exceed the selected input budget.')
+        messages,report=tool_context.fit(messages,schemas,self.capacity,self.req.content,adaptive=True)
+        if not report['fits']:
+            evidence=execution_stop(state,'context_capacity')
+            writer({'type':'sources','evidence':evidence})
+            return {**counters,'evidence':evidence,'pending':[],'answer':limited_answer(evidence),
+                    'done_reason':'context_capacity'}
         if report['compacted_messages']:writer({'type':'context_compaction','report':report})
         offered={t.name:{'builtin':True} for t in builtins}
         for item in view.tools:
@@ -298,7 +300,7 @@ class Ports:
         if not pending and final.get('done_reason')=='length':answer+='\n\n[Response reached the selected output limit.]'
         return {**counters,'evidence':state['evidence'],'messages':messages,'offered':offered,'pending':pending,
                 'generation':generation,'metrics':metrics,'answer':answer,
-                'done_reason':'tool_progress_limit' if progress['stop'] else final.get('done_reason')}
+                'done_reason':progress['reason'] if progress['stop'] else final.get('done_reason')}
 
     async def dispatch(self,state,pending):
         from .catalog import schema_validator
@@ -571,11 +573,13 @@ class Ports:
             writer({'type':'workflow','step':'Synthesizing answer from current tool evidence'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
             reason=None;accepted=False
-            # One bounded retry only if no usable section was returned.
-            # A partial answer retains its valid sections without repeating
-            # external calls or presenting unsupported claims as verified.
-            for attempt in range(2):
-                if attempt:
+            # Retry only while feedback changes the synthesis request. A
+            # repeated failure signature cannot justify another model call.
+            # Partial valid sections are retained without replaying tools.
+            attempted_feedback=set();attempt=0
+            while reason not in attempted_feedback:
+                attempted_feedback.add(reason);attempt+=1
+                if attempt>1:
                     with closing(self.b['db']()) as c:
                         if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
                             raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
@@ -602,7 +606,7 @@ class Ports:
                         evidence['grounding_review']={
                             'status':'partial_source_sections' if resolved['omitted'] else 'source_anchors_checked',
                             'method':'structured_source_sections',
-                            **{k:v for k,v in resolved.items() if k!='answer'},'attempts':attempt+1}
+                            **{k:v for k,v in resolved.items() if k!='answer'},'attempts':attempt}
                         accepted=True;break
                     reason=','.join(sorted(set(resolved['omission_reasons']))) or 'missing_external_citation'
                 except model_backend.ModelFailure:
@@ -611,13 +615,14 @@ class Ports:
                     reason='invalid_structured_review'
             if not accepted:
                 evidence['grounding_review']={'status':'review_unavailable','method':'structured_source_sections',
-                    'reason':reason,'attempts':attempt+1}
+                    'reason':reason,'attempts':attempt}
                 answer='Tool results were retrieved, but I could not produce a supported synthesis.'
         elif has_recall and not evidence.get('external_attempts'):
             writer({'type':'workflow','step':'Checking answer completeness against recalled conversations'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
-            reason=None;accepted=False
-            for attempt in range(2):
+            reason=None;accepted=False;attempted_feedback=set();attempt=0
+            while reason not in attempted_feedback:
+                attempted_feedback.add(reason);attempt+=1
                 # A stale recall snapshot must never be sent to a second
                 # model request, including an attempted structured repair.
                 with closing(self.b['db']()) as c:
@@ -640,7 +645,7 @@ class Ports:
                         answer=revised
                         evidence['grounding_review']={'status':'recall_evidence_checked',
                             'mode':payload['mode'],'selected_labels':selected,'decisions':payload['items'],
-                            'attempts':attempt+1}
+                            'attempts':attempt}
                         accepted=True;break
                     if reason is None:reason='categorical_memory_denial'
                 except model_backend.ModelFailure:
@@ -648,7 +653,7 @@ class Ports:
                 except (ValueError,TypeError,KeyError):reason='invalid_structured_review'
             if not accepted:
                 evidence['grounding_review']={'status':'recall_review_unavailable',
-                    'reason':reason,'attempts':attempt+1}
+                    'reason':reason,'attempts':attempt}
                 answer='I found recalled context, but could not reliably reconcile it with this request. I cannot verify the recalled details for this answer. Please retry.'
         answer=ground_answer(answer,evidence)
         writer({'type':'sources','evidence':evidence})
@@ -708,7 +713,9 @@ async def events(gateway,req,plan,run_id,saver):
             async with (open_catalogs(server_ids) if req.tool_mode=='auto' and server_ids else nullcontext(SimpleNamespace(snapshots=[],diagnostics=[]))) as manager:
                 ports=Ports(gateway,req,plan,run_id,manager)
                 graph=workflow.build(ports,saver)
-                config=agent_workflow.config(run_id)
+                # Graph protection scales with the actual requested context; retained
+                # tool-call metadata consumes more bytes than graph supersteps.
+                config={**agent_workflow.config(run_id),'recursion_limit':req.context*3}
                 with tracing_context(enabled=False):
                     snapshot=await graph.aget_state(config)
                     awaiting='approval' in snapshot.next

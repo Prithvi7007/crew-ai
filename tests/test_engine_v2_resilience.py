@@ -160,15 +160,34 @@ def test_identical_failed_reviewed_read_is_not_replayed(setup):
     assert json.loads(repeated['message']['content'])['status']=='duplicate_read_failed'
 
 
-def test_tool_loop_stops_after_two_stalled_rounds_but_not_after_progress():
-    state={'generation':1,'evidence':{'sources':[],'tool_receipts':[],'python':[]},'tool_progress':0,'stalled_rounds':0}
+def test_tool_loop_continues_beyond_prior_ceiling_and_stops_on_repeated_state():
+    state={'generation':0,'messages':[],'evidence':{'sources':[],'tool_receipts':[],'python':[]}}
     first=runtime.retrieval_progress(state)
-    assert first['stalled_rounds']==1 and not first['stop']
-    second=runtime.retrieval_progress({**state,**first,'generation':2})
-    assert second['stop']
-    useful=runtime.retrieval_progress({**state,**first,'generation':2,'evidence':{'sources':[{'label':'M1'}],'tool_receipts':[],'python':[]}})
-    assert useful['stalled_rounds']==0 and not useful['stop']
-    assert runtime.retrieval_progress({**state,'generation':runtime.MAX_TOOL_ROUNDS})['stop']
+    state['execution_observations']=first['execution_observations']
+    for i in range(80):
+        state['generation']+=1
+        state['messages'].append({'role':'assistant','tool_calls':[{'id':str(i),
+            'function':{'name':'read','arguments':{'index':i}}}]})
+        state['evidence']['sources'].append({'label':'M'+str(i), 'kind':'mcp','text':'row '+str(i)})
+        step=runtime.retrieval_progress(state)
+        assert not step['stop']
+        state['execution_observations']=step['execution_observations']
+    state['generation']+=1
+    state['messages'].append({'role':'assistant','tool_calls':[{'id':'new-id',
+        'function':{'name':'read','arguments':'{"index":79}'}}]})
+    state['evidence']['sources'].append({'label':'M999','kind':'mcp','text':'row 79'})
+    assert runtime.retrieval_progress(state)['reason']=='no_new_execution_state'
+
+
+def test_context_overflow_finalizes_with_real_evidence(setup):
+    db,manager,port,state,pending,events=setup
+    port.capacity=100;port.req.content='request';port.current_builtins=lambda c:[]
+    state.update(generation=0,messages=[{'role':'user','content':'X'*1000}])
+    state['evidence']['sources']=[{'kind':'mcp','label':'M1','name':'read','text':'actual result'}]
+    result=asyncio.run(port.model(state))
+    assert result['done_reason']=='context_capacity' and not result['pending']
+    assert result['evidence']['sources']==state['evidence']['sources']
+    assert result['answer']=='Synthesize the returned evidence.'
 
 
 def test_provider_failure_is_visible_alongside_successful_source():
