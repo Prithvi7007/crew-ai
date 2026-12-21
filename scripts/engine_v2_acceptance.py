@@ -129,6 +129,7 @@ def main():
         from fastapi.testclient import TestClient
         from engine_v2 import connectors, runtime, catalog, registry
         import model_backend
+        import answer_grounding
 
         check(gateway.DB==directory/'acceptance.sqlite','Database isolation failed')
         check(runtime.available(),'V2 dependencies unavailable')
@@ -182,6 +183,20 @@ def main():
                 'done_reason':'tool_calls' if calls_ else 'stop'}
 
         async def scripted_model(ollama,req,messages,*,tools=None,**kwargs):
+            if kwargs.get('format_schema') is not None:
+                check(kwargs['format_schema']==answer_grounding.SCHEMA,'Unexpected structured model request')
+                check(not tools,'Synthesis exposed tools')
+                rows=json.loads(messages[-1]['content'])['sources']
+                check(bool(rows),'Synthesis did not receive current sources')
+                anchors=[]
+                for source in rows:
+                    expected={'read_probe':token,'write_probe':write_token}.get(source['name'])
+                    check(source['kind']=='mcp' and expected is not None and source['text']==expected,
+                          'Synthesis did not receive the actual decoded connector evidence')
+                    anchors.append({'label':source['label'],'quote':source['text']})
+                answer='Fixture result: '+'; '.join(a['quote']+' ['+a['label']+']' for a in anchors)
+                yield terminal(json.dumps({'answer':answer,'anchors':anchors}),[])
+                return
             if messages[-1]['role']=='tool':
                 content=messages[-1]['content']
                 yield terminal('Fixture result: '+content,[])
@@ -235,6 +250,13 @@ def main():
                 time.sleep(.25)
             send(client,'POST','/api/runs/'+rid+'/cancel?project_id=personal')
             raise AssertionError('Timed out waiting for '+','.join(states))
+
+        def verify_synthesis(run,code):
+            evidence=run['evidence']
+            review=evidence.get('grounding_review',{})
+            check(review.get('status')=='source_anchors_checked','Final answer did not pass source synthesis')
+            check(any(code in a['quote'] for a in review['anchors']),'Final answer lacks actual code anchor')
+            check(not evidence['verification']['synthesis_fallback'],'Final answer fell back to raw excerpts')
 
         def approval(client,rid):
             rows=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+rid)['approvals']
@@ -294,6 +316,7 @@ def main():
                 read=submit(client,'READ: Use the available read_probe tool exactly once to retrieve the unknown code. Reply with that actual code.')
                 result=wait(client,read,{'completed'})
                 check(token in result['response'],'Model did not use the actual read result')
+                verify_synthesis(result,token)
                 check(calls==[('read_probe',{})] and len(ledger(read))==1 and ledger(read)[0]['state']=='completed','Read was not dispatched exactly once')
                 print('PASS model-selected connector read and acknowledged receipt',flush=True)
                 write_start=len(calls)
@@ -319,6 +342,7 @@ def main():
                 decide(client,write,row,True)
                 result=wait(client,write,{'completed'})
                 check(write_token in result['response'],'Model did not report the actual write receipt')
+                verify_synthesis(result,write_token)
                 verify_completed_write(row,calls[write_start:],ledger(write),state,token,write_token)
                 final_approvals=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+write)['approvals']
                 check(len(final_approvals)==1 and final_approvals[0]['operation_id']==row['operation_id']
