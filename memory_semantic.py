@@ -187,7 +187,14 @@ async def recall(gateway, req, budget, revision, mode, *, episode_budget=None):
                 # Current durable facts retain priority. Use only the remaining
                 # shared context budget for episodic source excerpts.
                 note_cost=(episode_budget-budget+len(memory_store.context(chosen).encode())+1) if chosen else 0
-                episodes,episodic=memory_episodes.choose(c,req,episode_key,query,max(0,episode_budget-note_cost))
+                # Compare evidence strength across the two semantic corpora.
+                # Strong current facts/decisions should not be accompanied by
+                # weak generic historical questions merely because each corpus
+                # ranked them independently. Standing preferences do not set this floor.
+                strongest=max((sum(a*b for a,b in zip(query,vectors[r['id']]))
+                               for r in chosen if r.get('kind')!='preference'),default=0.)
+                note_floor=max(0.,strongest-.18) if strongest>=MIN_SIMILARITY else 0.
+                episodes,episodic=memory_episodes.choose(c,req,episode_key,query,max(0,episode_budget-note_cost),note_floor=note_floor)
         return result(chosen,{'method':'semantic','model':model,'candidates':len(compatible),
                        'indexed':len(compatible),'total':len(rows),'selected':len(chosen),
                        'backfill_complete':len(compatible)==len(rows),
