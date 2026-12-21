@@ -29,6 +29,7 @@ class State(TypedDict, total=False):
     waiting: dict | None
     answer: str
     done_reason: str
+    assessment: dict
 
 
 def build(ports, saver):
@@ -56,18 +57,23 @@ def build(ports, saver):
         interrupt(state['waiting'])
         return {'waiting': None}
 
+    async def assess(state):
+        return await ports.assess(state)
+
     async def finalize(state):
         await ports.finalize(state)
         return {}
 
     graph = StateGraph(State)
     for name, node in [('prepare',prepare),('model',model),('tools',tools),
-                       ('approval',approval),('finalize',finalize)]:
+                       ('approval',approval),('assess',assess),('finalize',finalize)]:
         graph.add_node(name,node)
     graph.add_edge(START,'prepare')
     graph.add_edge('prepare','model')
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'finalize',
-                                ['tools','finalize'])
+    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'assess',
+                                ['tools','assess'])
+    graph.add_conditional_edges('assess',lambda s:'model' if (s.get('assessment') or {}).get('continue') else 'finalize',
+                                ['model','finalize'])
     graph.add_conditional_edges('tools',lambda s:'approval' if s.get('waiting') else 'tools' if s.get('pending') else 'model',
                                 ['approval','tools','model'])
     graph.add_edge('approval','tools')

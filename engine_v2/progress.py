@@ -51,6 +51,11 @@ def observe(state):
         offset=prior.get(key,0)
         if type(offset) is not int or not 0<=offset<=len(items):offset=0
         return items[offset:]
+    assessment=state.get('assessment') or {}
+    if assessment.get('continue') and assessment.get('basis'):
+        # One checkpointable continuation for this distinct evidence state.
+        # The model's changing wording or confidence never mints progress.
+        seen.add('coverage:'+assessment['basis'])
     for msg in tail(messages,'messages'):
         if msg.get('role')=='assistant':
             for call in msg.get('tool_calls') or []:

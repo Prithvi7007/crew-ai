@@ -50,6 +50,21 @@ def actual_native(profile, run):
     return actual
 
 
+def check_coverage_receipt(run):
+    evidence=run['evidence'];assessment=evidence.get('coverage_assessment',{})
+    history=evidence.get('coverage_history',[])
+    check(history and assessment.get('complete') is True and not assessment.get('continue'),
+          'Actual research did not finish with complete requirement coverage')
+    check(len({row['basis'] for row in history})==len(history),'Repeated evidence state consumed another assessment')
+    check(all(r['status']=='supported' for r in assessment['coverage']),
+          'Actual research left a requested requirement uncovered')
+    check(evidence['grounding_review'].get('coverage')==assessment['coverage'],
+          'Coverage and delivered answer receipt diverged')
+    print('NATIVE_COVERAGE',json.dumps({'assessments':len(history),'requirements':[
+        {'requirement':row['requirement'],'status':row['status']} for row in assessment['coverage']]},
+        ensure_ascii=False),flush=True)
+
+
 def test_adaptive_search(profile,embed):
     start=time.monotonic()
     profile.start(embed)
@@ -65,6 +80,7 @@ def test_adaptive_search(profile,embed):
     sources,anchors=verify_synthesis(first)
     support_version(first,sources,anchors,py,PY_DOMAINS)
     check_python_features(first,sources,anchors,py)
+    check_coverage_receipt(first)
     check(not re.search(r'\b3\.14\.1\b',first['response']),'Superseded version leaked')
     status('actual Qwen4 native latest Python, official features and clickable evidence',start)
     start=time.monotonic()
@@ -90,6 +106,7 @@ def test_adaptive_search(profile,embed):
         for u in grounding.source_urls([s]))}
     check(release_labels and any(a['label'] in release_labels and len(a['quote'])>=35 for a in anchors),
           'No substantive cited official PostgreSQL release evidence')
+    check_coverage_receipt(multi)
     profile.stop()
     status('actual Qwen4 independent native multi-search and source-grounded comparison',start)
 

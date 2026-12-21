@@ -73,7 +73,8 @@ async def traverse(root):
         return {'message':{'role':'tool','tool_name':'lookup_record','tool_call_id':call['id'],
                            'content':json.dumps(result)},'evidence':evidence}
     async def finalize(state):completed.append(state)
-    port.prepare=prepare;port.dispatch=dispatch;port.finalize=finalize
+    async def assess(state):return {}  # separate live coverage fixture exercises the real assessment
+    port.prepare=prepare;port.dispatch=dispatch;port.assess=assess;port.finalize=finalize
     graph=workflow.build(port,InMemorySaver())
     await graph.ainvoke({}, {'configurable':{'thread_id':'adaptive-live-fixture'},
                              'recursion_limit':req.context*3}, durability='sync')
