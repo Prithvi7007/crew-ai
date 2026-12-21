@@ -16,6 +16,8 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
+from live_release_acceptance import model_check, evaluation_active
+from live_evaluation import run_case
 from live_v0186_acceptance import (
     Profile, MODEL_FILENAME, PROVIDER, LOCK, EMBED_MODEL, HOSTED, AcceptanceError,
     check, test_atlas, test_flights, test_native_best_effort, test_episodes,
@@ -28,13 +30,14 @@ from live_v0185_acceptance import (
 )
 
 
-def actual_native(profile, run):
+def actual_native(profile, run, *, required=False):
     rows=profile.rows('SELECT state,result_json FROM tool_operations WHERE run_id=?',(run['id'],))
-    check(rows and all(r['state']=='completed' for r in rows),'Native dispatch missing acknowledged durable receipt')
+    check(all(r['state']=='completed' for r in rows),'Native dispatch has incomplete or unknown durable receipt')
+    (check if required else model_check)(rows,'Native dispatch missing acknowledged durable receipt')
     receipts=[json.loads(r['result_json']) for r in rows]
     check(all(r['kind']=='search' for r in receipts),'Unexpected external operation')
     actual=[r for r in receipts if not r.get('search_reused') and r.get('sources')]
-    check(actual,'No actual SearXNG evidence returned')
+    (check if required else model_check)(actual,'No actual SearXNG evidence returned')
     for r in actual:
         attempts=r.get('search_attempts',[])
         returned={a['engine'] for a in attempts if a['status']=='returned'}
@@ -53,15 +56,17 @@ def actual_native(profile, run):
 def check_coverage_receipt(run):
     evidence=run['evidence'];assessment=evidence.get('coverage_assessment',{})
     history=evidence.get('coverage_history',[])
-    check(history and assessment.get('complete') is True and not assessment.get('continue'),
+    model_check(history and assessment.get('complete') is True,
           'Actual research did not finish with complete requirement coverage')
+    check(not assessment.get('continue'),'Finalized research still requested continuation')
     check(len({row['basis'] for row in history})==len(history),'Repeated evidence state consumed another assessment')
-    check(all(r['status']=='supported' for r in assessment['coverage']),
+    model_check(bool(assessment.get('coverage')) and all(r['status']=='supported' for r in assessment['coverage']),
           'Actual research left a requested requirement uncovered')
-    check(evidence['grounding_review'].get('coverage')==assessment['coverage'],
-          'Coverage and delivered answer receipt diverged')
+    if evidence.get('grounding_review',{}).get('status') in ('source_anchors_checked','partial_source_sections'):
+        check(evidence['grounding_review'].get('coverage')==assessment.get('coverage'),
+              'Coverage and delivered answer receipt diverged')
     print('NATIVE_COVERAGE',json.dumps({'assessments':len(history),'requirements':[
-        {'requirement':row['requirement'],'status':row['status']} for row in assessment['coverage']]},
+        {'requirement':row['requirement'],'status':row['status']} for row in assessment.get('coverage',[])]},
         ensure_ascii=False),flush=True)
 
 
@@ -69,6 +74,12 @@ def test_adaptive_search(profile,embed):
     start=time.monotonic()
     profile.start(embed)
     profile.call('PATCH','/api/projects/personal',{'settings':{'memory_mode':'off','plugins':['web']}})
+    if evaluation_active():
+        manual=profile.chat('Find official Python documentation; cite actual returned results.',
+            mode='manual',web_search=True,context=16384,output_tokens=512)
+        actual_native(profile,manual,required=True)
+        verify_synthesis(manual)
+        check_coverage_receipt(manual)
     py=official_latest();pg=postgres_latest()
     first=profile.chat(
         'Use web search for the latest stable Python release. Search official Python sources, '
@@ -81,7 +92,7 @@ def test_adaptive_search(profile,embed):
     support_version(first,sources,anchors,py,PY_DOMAINS)
     check_python_features(first,sources,anchors,py)
     check_coverage_receipt(first)
-    check(not re.search(r'\b3\.14\.1\b',first['response']),'Superseded version leaked')
+    model_check(not re.search(r'\b3\.14\.1\b',first['response']),'Superseded version leaked')
     status('actual Qwen4 native latest Python, official features and clickable evidence',start)
     start=time.monotonic()
     multi=profile.chat(
@@ -93,7 +104,7 @@ def test_adaptive_search(profile,embed):
     check(multi['conversation_id']!=first['conversation_id'],'Multi-search reused prior conversation')
     real=actual_native(profile,multi)
     domains=[{urlsplit(s['url']).hostname for s in r['sources']} for r in real]
-    check(any(i!=j and a.intersection(PY_DOMAINS) and b.intersection(PG_DOMAINS)
+    model_check(any(i!=j and a.intersection(PY_DOMAINS) and b.intersection(PG_DOMAINS)
               for i,a in enumerate(domains) for j,b in enumerate(domains)),
           'Separate actual search operations did not return both official sources')
     sources,anchors=verify_synthesis(multi)
@@ -104,7 +115,7 @@ def test_adaptive_search(profile,embed):
         urlsplit(u).hostname in PG_DOMAINS and ('/about/news/' in urlsplit(u).path or
         '/release-' in urlsplit(u).path or '/release/' in urlsplit(u).path)
         for u in grounding.source_urls([s]))}
-    check(release_labels and any(a['label'] in release_labels and len(a['quote'])>=35 for a in anchors),
+    model_check(release_labels and any(a['label'] in release_labels and len(a['quote'])>=35 for a in anchors),
           'No substantive cited official PostgreSQL release evidence')
     check_coverage_receipt(multi)
     profile.stop()
@@ -139,29 +150,31 @@ def main():
         state={};allowed={}
         try:
             if args.stage in ('consecutive-1','consecutive-2'):
-                test_atlas(a,embed,require_complete_review=True)
-                test_adaptive_search(web,embed)
-                test_flights(flights,embed)
-                test_native_best_effort(unavailable,embed)
+                run_case("Atlas continuity and memory",test_atlas,a,embed,require_complete_review=True)
+                run_case("native search, Python and PostgreSQL",test_adaptive_search,web,embed)
+                run_case("FlightMapWorld",test_flights,flights,embed)
+                run_case("unavailable native search",test_native_best_effort,unavailable,embed)
             else:
                 a.start(embed);a.settings()
                 if args.stage=='new':
-                    test_episodes(a,b,embed,args.browser_executable)
-                    test_multi_mcp(a,state,allowed)
-                    for rid in state['connector_runs']:verify_synthesis(a.wait_run(rid))
+                    run_case("episodic recall and mobile provenance",test_episodes,a,b,embed,args.browser_executable)
+                    run_case("DeepWiki multi-read",test_multi_mcp,a,state,allowed)
+                    for rid in state.get('connector_runs',[]):run_case('connector source integrity',verify_synthesis,a.wait_run(rid))
                 else:
-                    test_orion(a,state,args.browser_executable)
-                    test_conversation_summary(a)
+                    run_case("Orion browser and semantic memory",test_orion,a,state,args.browser_executable)
+                    run_case("conversation summary",test_conversation_summary,a)
                     name,endpoint,tool,prompt=HOSTED[1]
-                    test_connector(a,name,endpoint,tool,prompt,state,allowed)
-                    for rid in state['connector_runs']:verify_synthesis(a.wait_run(rid))
-                    test_schedule_restart(a,state,embed,allowed)
-                    verify_synthesis(a.wait_run(state['task_run'],state['task_project']))
-                    test_persistence(a,state);a.verify_read_only(allowed)
-                    test_isolation(a,b,state,embed)
+                    run_case("Microsoft Learn",test_connector,a,name,endpoint,tool,prompt,state,allowed)
+                    for rid in state.get('connector_runs',[]):run_case('connector source integrity',verify_synthesis,a.wait_run(rid))
+                    run_case("scheduled task and restart",test_schedule_restart,a,state,embed,allowed)
+                    scheduled=a.wait_run(state['task_run'],state['task_project'])
+                    if not evaluation_active() or scheduled['evidence'].get('sources'):
+                        run_case('scheduled source integrity',verify_synthesis,scheduled)
+                    run_case("persistence",test_persistence,a,state);a.verify_read_only(allowed)
+                    run_case("profile isolation",test_isolation,a,b,state,embed)
         finally:
             for profile in (a,b,web,flights,unavailable):profile.stop()
-    print('LIVE_V0188_'+args.stage.upper()+'_PASS',flush=True)
+    print('LIVE_V0188_'+args.stage.upper()+('_APPLICATION_PASS' if evaluation_active() else '_PASS'),flush=True)
 
 
 if __name__=='__main__':

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import tempfile
 import httpx
+from live_release_acceptance import model_check, evaluation_active
 from live_v0185_acceptance import (
     Profile, MODEL_FILENAME, PROVIDER, LOCK, EMBED_MODEL, HOSTED, PROJECT,
     AcceptanceError, check, test_atlas, test_exa, test_native_best_effort,
@@ -79,9 +80,9 @@ def test_flights(profile,embed_url):
     allowed={(sid,"get_route"):{"risk":risk,"argument_options":args}}
     ledger=profile.verify_read_only(allowed)
     actual=[json.loads(row["result_json"]) for row in ledger if row["run_id"]==rid]
-    check(len(actual)==2,"Actual Qwen4 did not execute exactly both requested FlightMapWorld routes")
+    model_check(len(actual)==2,"Actual Qwen4 did not execute exactly both requested FlightMapWorld routes")
     verify_synthesis(run)
-    sections=run["evidence"]["grounding_review"]["sections"]
+    sections=run["evidence"].get("grounding_review",{}).get("sections",[])
     origins=set()
     for receipt in actual:
         result=receipt["result"];check(result.get("isError") is False,"Actual FlightMapWorld route error")
@@ -96,13 +97,13 @@ def test_flights(profile,embed_url):
         related=" ".join(s["text"] for s in sections if labels.intersection(s["sources"]))
         price=Decimal(str(nonstop["lowest_fare_usd"]))
         number=re.escape(f"{price:.2f}").replace(r"\.00",r"(?:\.00)?")
-        check(re.search(r"(?<![\d.])"+number+r"(?![\d.])",related.replace(",","")),
+        model_check(re.search(r"(?<![\d.])"+number+r"(?![\d.])",related.replace(",","")),
               "Accurate nonstop fare not present in its own cited route answer")
         city="orlando" if origin=="MCO" else "tampa"
-        check(city in related.casefold() or origin in related,"Route not named in its own cited answer section")
-        check(any(a.casefold() in related.casefold() for a in nonstop.get("airlines",[])),
+        model_check(city in related.casefold() or origin in related,"Route not named in its own cited answer section")
+        model_check(any(a.casefold() in related.casefold() for a in nonstop.get("airlines",[])),
               "Nonstop airline missing from its actual route answer")
-    check(origins=={"MCO","TPA"},"Both distinct actual FlightMapWorld routes required")
+    model_check(origins=={"MCO","TPA"},"Both distinct actual FlightMapWorld routes required")
     check('structuredContent' not in run["response"] and 'lowest_fare_usd' not in run["response"],
           "Raw MCP JSON leaked into the user-visible response")
     profile.stop()

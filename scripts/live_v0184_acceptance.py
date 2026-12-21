@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from live_release_acceptance import model_check, evaluation_active
 from live_release_acceptance import (
     Profile, MODEL_FILENAME, PROVIDER, LOCK, EMBED_MODEL, check, status,
     AcceptanceError,
@@ -52,7 +53,7 @@ def test_atlas(profile, embed_url, *, require_complete_review=False):
     profile.settle_capture(original)
     changed=profile.chat(UPDATE,conversation=cid)
     profile.settle_capture(changed)
-    check("sarah" in changed["response"].lower() and re.search(r"10,?200",changed["response"]),
+    model_check("sarah" in changed["response"].lower() and re.search(r"10,?200",changed["response"]),
           "Qwen4 failed ordinary history or the relative budget correction")
     def recall(prompt):
         run=profile.chat(prompt,output_tokens=768)
@@ -62,7 +63,7 @@ def test_atlas(profile, embed_url, *, require_complete_review=False):
         notes=memory.get("used",[])
         text=" ".join(n["text"] for n in notes).lower()
         print("ATLAS_RECALL_DIAGNOSTIC",json.dumps({"query":prompt[:100],"notes":[{"key":n["key"],"text":n["text"][:80]} for n in notes],"retrieval":memory.get("retrieval",{}).get("method")},ensure_ascii=False),flush=True)
-        check("sarah" in text and re.search(r"10,?200",text) and "april 1" in text and "forecast" in text,
+        model_check("sarah" in text and re.search(r"10,?200",text) and "april 1" in text and "forecast" in text,
               "Semantic recall did not supply all four corrected project facts")
         check(all(n.get("source_conversation_id")==cid and n.get("source_message_id") for n in notes
                   if re.search(r"sarah|10,?200|april 1|forecast",n["text"],re.I)),
@@ -70,17 +71,17 @@ def test_atlas(profile, embed_url, *, require_complete_review=False):
         response=run["response"]
         if require_complete_review:
             review=run["evidence"].get("grounding_review",{})
-            check(review.get("status")=="recall_evidence_checked" and review.get("mode")=="recall",
+            model_check(review.get("status")=="recall_evidence_checked" and review.get("mode")=="recall",
                   "Final answer did not pass the independent recall completeness boundary")
-            check(bool(review.get("selected_labels")),
+            model_check(bool(review.get("selected_labels")),
                   "Independent reviewer did not select recalled evidence")
-        check("sarah" in response.lower() and re.search(r"10,?200",response)
+        model_check("sarah" in response.lower() and re.search(r"10,?200",response)
               and re.search(r"april\s+1(?:st)?\b",response,re.I) and "forecast" in response.lower(),
               "Actual Qwen4 final new-chat response omitted or changed a recalled fact")
-        check(not FALSE_DENIAL.search(response),"Qwen4 wrongly denied earlier-chat recall")
-        check(not re.search(r"\b8,?500\b|march\s+15",response,re.I),
+        model_check(not FALSE_DENIAL.search(response),"Qwen4 wrongly denied earlier-chat recall")
+        model_check(not re.search(r"\b8,?500\b|march\s+15",response,re.I),
               "Superseded Atlas details resurfaced")
-        check(not re.search(r"desert|Jamie|23,?000|photography portfolio",response,re.I),
+        model_check(not re.search(r"desert|Jamie|23,?000|photography portfolio",response,re.I),
               "Irrelevant historical or different-project context leaked into answer")
         profile.settle_capture(run)
     recall(RECALL)

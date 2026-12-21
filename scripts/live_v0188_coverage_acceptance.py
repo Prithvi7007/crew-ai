@@ -19,12 +19,13 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from live_release_acceptance import MODEL, MODEL_FILENAME, PROVIDER, LOCK, check, status
+from live_release_acceptance import MODEL, MODEL_FILENAME, PROVIDER, LOCK, check, status, model_check, evaluation_active
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 os.environ.update(CREW_INFERENCE_PROVIDER='betelgeuse',BETELGEUSE_URL=PROVIDER,
     BETELGEUSE_MODEL_FILENAME=MODEL_FILENAME,CREW_ENGINE='v2',
     LANGSMITH_TRACING='false',CREW_MODEL_IDLE_SECONDS='120',CREW_MODEL_TOTAL_SECONDS='240')
 
+from live_evaluation import scenario
 import answer_grounding
 import memory_store
 import workspace_store
@@ -88,15 +89,23 @@ async def run(root,available):
     graph=workflow.build(port,InMemorySaver())
     result=await graph.ainvoke({}, {'configurable':{'thread_id':'coverage-live'},'recursion_limit':req.context*3},durability='sync')
     history=result['evidence'].get('coverage_history',[])
-    check(len(finalized)==1 and history and history[0]['continue'] and not history[0]['complete'],
+    check(len(finalized)==1 and result['metrics']['eval_count']>0,'Coverage graph did not finalize exactly once with actual inference')
+    check(len({row['basis'] for row in history})==len(history),'Repeated evidence state consumed another assessment')
+    model_check(history and history[0]['continue'] and not history[0]['complete'],
           'Actual Qwen4 did not identify the initially missing requirement')
-    check(dispatches and result['metrics']['eval_count']>0,'Actual Qwen4 did not retrieve missing evidence')
-    check(result['assessment']['complete'] is available and not result['assessment']['continue'],
+    model_check(dispatches,'Actual Qwen4 did not retrieve missing evidence')
+    check(not result['assessment']['continue'],'Coverage graph finalized while requesting continuation')
+    model_check(result['assessment']['complete'] is available,
           'Actual Qwen4 did not terminate at the correct coverage boundary')
     answer=result['answer'];review=result['evidence']['grounding_review']
-    check(alpha in answer and (beta in answer)==available,'Fixture values missing or invented')
-    check(answer_grounding.verify_section_receipt(answer,review,result['evidence']['sources']),'Invalid coverage source receipt')
-    check(available or ('Still unverified' in answer and len(history)==1),'Unavailable evidence did not stop honestly')
+    check(available or beta not in answer,'Unavailable fixture value was invented')
+    model_check(alpha in answer and (beta in answer)==available,'Fixture values missing or invented')
+    if not evaluation_active() or review.get('status') in ('source_anchors_checked','partial_source_sections'):
+        check(answer_grounding.verify_section_receipt(answer,review,result['evidence']['sources']),'Invalid coverage source receipt')
+    else:
+        check(review.get('status')=='review_unavailable' and not review.get('complete')
+              and 'could not produce' in answer.casefold(),'Unverified fixture synthesis was not honest')
+    model_check(available or ('Still unverified' in answer and len(history)==1),'Unavailable evidence did not stop honestly')
     print('LIVE_COVERAGE_RESULT',json.dumps({'available':available,'review_states':[
         {'complete':r['complete'],'continue':r['continue'],'basis':r['basis']} for r in history],
         'reason':result['assessment']['stop_reason'],'read_calls':len(dispatches)}),flush=True)
@@ -107,9 +116,11 @@ def main():
     with open(LOCK,'rb') as lock:
         fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
         with tempfile.TemporaryDirectory(prefix='crew-v0188-coverage-') as d:
-            asyncio.run(run(Path(d),True))
+            with scenario("available missing evidence"):
+                asyncio.run(run(Path(d),True))
         with tempfile.TemporaryDirectory(prefix='crew-v0188-coverage-') as d:
-            asyncio.run(run(Path(d),False))
+            with scenario("unavailable missing evidence"):
+                asyncio.run(run(Path(d),False))
     status('actual Qwen4 coverage gap repair and honest no-progress partial answer',start)
 
 

@@ -16,6 +16,7 @@ import tempfile
 import time
 import os
 import httpx
+from live_release_acceptance import model_check, evaluation_active
 from live_release_acceptance import (
     Profile, MODEL, MODEL_FILENAME, PROVIDER, LOCK, EMBED_MODEL, EMBED_URL,
     PROJECT, HOSTED, check, status, AcceptanceError, test_orion,
@@ -65,7 +66,7 @@ def test_episodes(profile, other, embed_url, browser_executable=None):
                   and "diagnosis" in x.get("user_text","").casefold() for x in selected),
               "Prior question was not actually retrieved by semantic episodic index")
         response=run["response"].casefold()
-        check("a1c" in response and re.search(r"\b6(?:\.0)?\b",response)
+        model_check("a1c" in response and re.search(r"\b6(?:\.0)?\b",response)
               and re.search(r"glp[\s-]*1",response) and "diabet" in response
               and "patient" in response and ("stable" in response or "remain" in response or "unchanged" in response or "still" in response)
               and ("weight" in response or "obesity" in response) and "your diabetes" not in response,
@@ -130,7 +131,7 @@ def test_episodes(profile, other, embed_url, browser_executable=None):
             check(any(e.get("conversation_id")==cid for e in live["evidence"]["memory"].get("episodes",[])),
                   "Repeated real browser recall did not retrieve the original episode")
             reply=live["response"].lower()
-            check("patient" in reply and re.search(r"glp[\s-]*1",reply) and re.search(r"\b6(?:\.0)?\b",reply),
+            model_check("patient" in reply and re.search(r"glp[\s-]*1",reply) and re.search(r"\b6(?:\.0)?\b",reply),
                   "Repeated real browser Qwen4 recall did not remember patient details")
             expect(page.locator(".memory-result summary")).to_contain_text("past exchanges")
         finally:
@@ -206,7 +207,7 @@ def test_multi_mcp(profile, state, allowed):
         run=profile.wait_run(rid,allow_pending=True)
     rows=profile.verify_read_only(allowed)
     results=[json.loads(r["result_json"]) for r in rows if r["run_id"]==rid]
-    check(len(results)==2 and {r["tool_name"] for r in results}=={"read_wiki_structure","ask_wiki_question"},
+    model_check(len(results)==2 and {r["tool_name"] for r in results}=={"read_wiki_structure","ask_wiki_question"},
           "Multi-step Qwen4 run did not dispatch both actual real reads")
     receipts=run["evidence"].get("tool_receipts",[])
     for result in results:
@@ -216,10 +217,10 @@ def test_multi_mcp(profile, state, allowed):
         check(any(r.get("tool_name")==result["tool_name"] and
                   r.get("result")==result["result"] and r.get("status") in ("returned","provider_acknowledged")
                   for r in receipts), "Successful actual tool receipt was absent from UI evidence")
-    check(run["evidence"].get("verification",{}).get("synthesis_fallback") is False,"Final answer was a deterministic fallback, not model synthesis")
-    check(all(w in run["response"].casefold() for w in ("state","node","edge","checkpoint")),
+    model_check(run["evidence"].get("verification",{}).get("synthesis_fallback") is False,"Final answer was a deterministic fallback, not model synthesis")
+    model_check(all(w in run["response"].casefold() for w in ("state","node","edge","checkpoint")),
           "Final Qwen4 answer was incomplete")
-    check("M1" in run["response"] and "M2" in run["response"],"Missing citations to two live results")
+    model_check("M1" in run["response"] and "M2" in run["response"],"Missing citations to two live results")
     durations=[(json.loads(r["result_json"])["tool_name"],round(r["updated"]-r["created"],2))
                for r in rows if r["run_id"]==rid]
     print("ACTUAL_MCP_CALL_DURATIONS",durations,flush=True)
