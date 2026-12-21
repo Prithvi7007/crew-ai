@@ -16,6 +16,18 @@ pytestmark = pytest.mark.browser
 ROOT = Path(__file__).resolve().parents[1]
 ANSWER = 'Hello from the simulated local model 👋'
 
+def wait_for_browser_value(page, expression, timeout=15):
+    # Playwright's wait_for_function may internally eval its expression during
+    # polling, which strict app CSP correctly rejects. Evaluate directly via
+    # Playwright instead, while pumping browser events between checks.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if page.evaluate(expression):
+            return
+        page.wait_for_timeout(25)
+    pytest.fail('Browser condition did not become true: ' + expression)
+
+
 
 @pytest.fixture
 def ollama_control():
@@ -223,7 +235,7 @@ def test_markdown_stream_and_reload(browser_page, ollama_control):
         copy = body.get_by_role('button', name='Copy', exact=False)
         expect(copy).to_be_visible()
         copy.click()
-        page.wait_for_function('window.__copiedCode !== undefined')
+        wait_for_browser_value(page, 'window.__copiedCode !== undefined')
         copied = page.evaluate('window.__copiedCode')
         assert isinstance(copied, str) and copied.removesuffix('\n') == expected
         expect(page.locator('.turn.user .body')).to_have_text('**User text stays literal**')

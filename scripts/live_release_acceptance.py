@@ -371,10 +371,10 @@ def browser_orion(profile, state, executable):
                       "Browser request froze incorrect conversation history or memory policy")
                 # The submission has been observed, and we wait for the actual
                 # UI to load the committed conversation (not a stale prior status).
-                page.wait_for_function("""() => {
-                    const status=document.getElementById('status')?.textContent || '';
-                    return status==='Saved to history' || /^(failed|cancelled|interrupted|Waiting for your approval)/.test(status);
-                }""", timeout=300000)
+                # Locator assertions poll DOM text without CSP-blocked eval.
+                expect(page.locator("#status")).to_have_text(
+                    re.compile(r"^(Saved to history|failed|cancelled|interrupted|Waiting for your approval)"),
+                    timeout=300000)
                 expect(page.locator("#status")).to_have_text("Saved to history", timeout=10000)
                 expect(page.locator("#send")).to_be_enabled()
                 expect(page.locator(".turn.user .body")).to_have_count(i + 1)
@@ -394,8 +394,8 @@ def browser_orion(profile, state, executable):
                     # must survive an actual reload of the restored chat.
                     page.reload(wait_until="domcontentloaded")
                     expect(page.locator("#send")).to_be_enabled()
-                    page.wait_for_function("(id) => globalThis.CrewChatUI?.cid() === id", arg=cid,
-                                           timeout=20000)
+                    poll(lambda: page.evaluate("globalThis.CrewChatUI?.cid()"),
+                         lambda selected: selected == cid, 20, "Restored browser conversation")
                     expect(page.locator(".turn.user .body")).to_have_count(2)
                     expect(page.locator(".turn.assistant .body")).to_have_count(2)
                     # Generation settings are controls rather than the chat
