@@ -10,6 +10,7 @@ import conversation_context
 import github_tools
 import memory_store
 import memory_semantic
+import memory_episodes
 import workspace_store
 import model_backend
 import research_chat
@@ -137,8 +138,12 @@ def refresh_recall(c,req,plan,historical,receipts,mode,revision,items,retrieval,
         # A revision or mode change invalidates the old semantic snapshot.
         # Keep the original dialogue; never replace stale recall with a search.
         items=[]
-        retrieval={'method':'disabled' if mode=='off' else 'unavailable',
+        retrieval={'episodes':[],'episodic_retrieval':{'method':'disabled' if mode!='auto' else 'unavailable','reason':'Memory changed during retrieval or summary'},'method':'disabled' if mode=='off' else 'unavailable',
                    'reason':'Project memory disabled' if mode=='off' else 'Memory changed during retrieval or summary'}
+    if retrieval.get('episodes'):
+        note_bytes=len(note(items).encode())+bool(items)
+        retrieval['episodes']=memory_episodes.revalidate(c,req,retrieval['episodes'],max(0,memory_budget-note_bytes))
+        retrieval['episodic_retrieval']['selected']=len(retrieval['episodes'])
     return historical,receipts,mode,revision,items,retrieval
 
 
@@ -153,11 +158,11 @@ async def assemble(gateway,req,plan,previous):
         historical,receipts=historical_context(c,req,plan,min(4096,available//3))
         available=max(0,available-len(historical.encode())-bool(historical))
         memory_budget=min(int(os.getenv('CREW_MEMORY_CONTEXT_BYTES','4096')),available//4)
-    items,retrieval=await memory_semantic.recall(gateway,req,max(0,memory_budget-len(MEMORY_HEADER.encode())),revision,mode)
+    items,retrieval=await memory_semantic.recall(gateway,req,max(0,memory_budget-len(MEMORY_HEADER.encode())),revision,mode,episode_budget=memory_budget)
     with closing(gateway['db']()) as c:
         historical,receipts,mode,revision,items,retrieval=refresh_recall(
             c,req,plan,historical,receipts,mode,revision,items,retrieval,memory_budget)
-    recalled='\n'.join(x for x in (historical,note(items)) if x);summary=None;warnings=[]
+    recalled='\n'.join(x for x in (historical,note(items),memory_episodes.context(retrieval.get('episodes',[]))) if x);summary=None;warnings=[]
     reserve=min(int(os.getenv('CREW_MEMORY_SUMMARY_BYTES','2048')),max(0,capacity-overhead-len(recalled.encode()))//4) if req.context_mode=='summary' else 0
     boundary=plan.get('history_through')
     if req.conversation_id and reserve and plan.get('engine')=='v2' and (type(boundary) is not int or boundary<0):
@@ -177,7 +182,7 @@ async def assemble(gateway,req,plan,previous):
         with closing(gateway['db']()) as c:
             historical,receipts,mode,revision,items,retrieval=refresh_recall(
                 c,req,plan,historical,receipts,mode,revision,items,retrieval,memory_budget)
-        recalled='\n'.join(x for x in (historical,note(items)) if x)
+        recalled='\n'.join(x for x in (historical,note(items),memory_episodes.context(retrieval.get('episodes',[]))) if x)
     summary_note=SUMMARY_HEADER+summary['summary'] if summary and summary['summary'] else ''
     combined='\n'.join(x for x in (recalled,summary_note) if x)
     retained_count=len(selected)
@@ -188,8 +193,9 @@ async def assemble(gateway,req,plan,previous):
         allocation['generation']=plan['generation']
     if retrieval.get('method')=='unavailable':
         warnings.append('Semantic memory unavailable. No saved project facts were retrieved; the available conversation history is retained.')
+    episodes=retrieval.pop('episodes',[]);episodic_retrieval=retrieval.pop('episodic_retrieval',{'method':'disabled'})
     metadata={'mode':mode,'revision':revision,'retrieval':retrieval,'used':[{'id':x['id'],'key':x['key'],'text':x['text']} for x in items],
-              'summary':summary,'summary_metrics':summary.get('generation_metrics',{}) if summary and summary.get('generated_this_turn') else {},
+              'episodes':episodes,'episodic_retrieval':episodic_retrieval,'summary':summary,'summary_metrics':summary.get('generation_metrics',{}) if summary and summary.get('generated_this_turn') else {},
               'summary_s':summary.get('generation_s',0) if summary and summary.get('generated_this_turn') else 0,'warnings':warnings,'maintenance_s':round(time.monotonic()-started,3)}
     if plan.get('engine')=='v2':
         metadata['historical_receipts']=receipts

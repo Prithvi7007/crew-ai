@@ -26,3 +26,18 @@ def test_missing_acknowledgement_blocks_resume_even_after_process_restart(tmp_pa
     with c:c.execute("DELETE FROM analysis_runs WHERE id='r'")
     assert c.execute('SELECT count(*) FROM tool_operations').fetchone()[0]==0
     c.close()
+
+
+def test_terminal_reviewed_read_failure_is_not_an_acknowledgement_or_replayed(tmp_path):
+    path=tmp_path/'failed-read.db';c=db(path)
+    diagnostic={'kind':'mcp_read_failure','risk':'read','result':{'acknowledged':False}}
+    with c:assert l.claim(c,'r','1:0',{'id':'one'}) is None
+    with c:l.fail_read(c,'r','1:0',diagnostic)
+    c.close();c=db(path)
+    assert c.execute("SELECT state FROM tool_operations").fetchone()[0]=='read_failed'
+    assert not l.unknown(c,'r')
+    assert l.claim(c,'r','1:0',{'id':'one'})==diagnostic
+    with pytest.raises(l.UnknownToolOutcome):l.claim(c,'r','1:0',{'id':'two'})
+    with c:l.claim(c,'r','1:1',{'id':'two'})
+    assert l.unknown(c,'r')  # a different lost acknowledgement still blocks resume
+    c.close()

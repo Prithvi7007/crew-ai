@@ -7,6 +7,7 @@ dispatcher must enforce its reviewed grant and durable claim before calling.
 """
 from collections import Counter
 from copy import deepcopy
+from datetime import timedelta
 import re
 
 from mcp import ClientSession, types
@@ -15,9 +16,11 @@ from .catalog import schema_validator
 
 
 class McpSession:
-    def __init__(self, session: ClientSession, *, sensitive_values: tuple[str, ...] = ()):
+    def __init__(self, session: ClientSession, *, sensitive_values: tuple[str, ...] = (),
+                 invoke_timeout_seconds: float | None = None):
         self._session = session
         self._outputs: dict = {}
+        self._invoke_timeout = timedelta(seconds=invoke_timeout_seconds) if invoke_timeout_seconds is not None else None
         secrets = sorted({value for value in sensitive_values if isinstance(value, str) and value},
                          key=len, reverse=True)
         self._secret_pattern = re.compile("|".join(re.escape(value) for value in secrets)) if secrets else None
@@ -66,6 +69,7 @@ class McpSession:
             types.ClientRequest(types.CallToolRequest(
                 params=types.CallToolRequestParams(name=name, arguments=arguments))),
             types.CallToolResult,
+            request_read_timeout_seconds=self._invoke_timeout,
         )
         receipt = {
             "content": [block.model_dump(mode="json", by_alias=True, exclude_none=True)

@@ -24,6 +24,7 @@ import research_chat
 import research_store
 import runtime_adapters
 import runtime_catalog
+import source_contract
 import tool_context
 import tool_routing
 import workspace_store
@@ -106,26 +107,36 @@ def ground_answer(answer,evidence):
     """Report receipt availability, not a claim of semantic verification.
 
     Native selection stays with the model. The deterministic boundary stops
-    fabricated current-run connector citations and definitive-looking success
-    after every attempted connector failed. It cannot prove arbitrary prose.
+    fabricated current-run external citations and definitive-looking success
+    after every external attempt failed. It cannot prove arbitrary prose.
     """
-    external=[source for source in evidence.get('sources',[]) if source.get('kind') in ('github','mcp')]
+    external=[source for source in evidence.get('sources',[]) if source.get('kind') in ('github','mcp','web')
+              and source_contract.usable(source)]
     labels={source['label'] for source in external}
     attempts=evidence.get('external_attempts',[])
+    missing_reads=sum(item.get('status')=='unacknowledged' for item in attempts)
+    def with_read_limit(text):
+        if not missing_reads:return text
+        count='One reviewed connector read was' if missing_reads==1 else f'{missing_reads} reviewed connector reads were'
+        return text+f'\n\nLimitation: {count} unacknowledged. No result was received for the affected operation(s), and they will not be automatically replayed.'
     status='returned' if labels else 'no_result' if attempts else 'not_used'
     verification={'status':status,'source_labels':sorted(labels),'external_attempts':len(attempts),
-                  'note':{'returned':'Current connector receipts are available; generated claims are not independently verified.',
-                          'no_result':'No successful connector result was returned in this turn.',
-                          'not_used':'No current connector result was recorded in this turn.'}[status]}
+                  'note':{'returned':'Current external results are available; generated claims are not independently verified.',
+                          'no_result':'No successful external result was returned in this turn.',
+                          'not_used':'No current external result was recorded in this turn.'}[status]}
     evidence['verification']=verification
     cited=set()
-    for group in re.findall(r'\[([GM][0-9]+(?:\s*[,;]\s*[GM][0-9]+)*)\]',answer):
-        cited.update(re.findall(r'[GM][0-9]+',group))
-    if cited-labels or (labels and not cited) or (attempts and not labels and not any(x.get('kind')=='web' for x in evidence.get('sources',[]))):
-        # If the model cites a fabricated connector receipt, or every
-        # connector attempt failed, present the actual evidence boundary.
+    for group in re.findall(r'\[([FGMW][0-9]+(?:\s*[,;]\s*[FGMW][0-9]+)*)\]',answer):
+        cited.update(re.findall(r'[GMW][0-9]+',group))
+    fallback=bool(cited-labels or (labels and not cited) or (attempts and not labels))
+    evidence['verification']['synthesis_fallback']=fallback
+    if fallback:
+        # If the model cites a fabricated external result, or every
+        # external attempt failed, present the actual evidence boundary.
         if not labels:
-            return 'No successful connector result was returned for this turn. I cannot verify the requested external information or action from these attempts. Check the tool receipt details and current project access before retrying.'
+            if any(item.get('tool')=='search_web' for item in attempts) or any(x.startswith('W') for x in cited):
+                return with_read_limit('No successful external result was returned for this turn. I cannot verify the requested information or action from these attempts. Check the tool activity before retrying.')
+            return with_read_limit('No successful connector result was returned for this turn. I cannot verify the requested external information or action from these attempts. Check the tool receipt details and current project access before retrying.')
         excerpts=[]
         for source in external[:4]:
             text=source.get('text','')
@@ -135,8 +146,8 @@ def ground_answer(answer,evidence):
             excerpt=text[:3000]
             if len(text)>3000:excerpt+=' [excerpt truncated]'
             excerpts.append(f"[{source['label']}] {source.get('name','Connector result')}: "+excerpt)
-        return 'The generated answer did not cite the available current connector receipts correctly. Actual returned evidence follows (see source details for the full results):\n\n'+'\n\n'.join(excerpts)
-    return answer
+        return with_read_limit('The generated answer did not cite the available current external results correctly. Actual returned evidence follows (see source details for the full results):\n\n'+'\n\n'.join(excerpts))
+    return with_read_limit(answer)
 
 
 class Ports:
@@ -182,7 +193,7 @@ class Ports:
             'do not invent data, execution, files, connector availability or repository results. If a relevant call '
             'was unavailable, failed, or not made, explicitly distinguish what remains unknown. '
             'A GitHub configured_only repository scope is not live provider verification. '
-            'Cite current returned source labels in square brackets for each externally sourced claim, e.g. [G1]. '
+            'Cite current returned source labels in square brackets for each externally sourced claim, e.g. [G1] or [W1]. '
             'For writes distinguish provider acknowledgement from independently verified effect. '
             'Use tool_search to find additional reviewed tools when provided.'})
         evidence.update(memory=meta,context=allocation,engine='v2',mcp=[],tool_receipts=[],external_attempts=[])
@@ -255,7 +266,7 @@ class Ports:
         # The message port distinguishes actual external attempts from model
         # output even if validation/permission/discovery blocked dispatch.
         original_message=message
-        if binding.get('server_id') or (binding.get('builtin') and name=='github_read'):
+        if binding.get('server_id') or (binding.get('builtin') and name in ('github_read','search_web')):
             def message(result):
                 response=original_message(result)
                 if result.get('error'):
@@ -278,8 +289,8 @@ class Ports:
             return await self.builtin(state,name,args,op,message)
         sid=binding['server_id'];tool_name=binding['tool_name']
         payload={'name':name,'binding':binding,'arguments':args}
-        # Read existing acknowledged receipts before network preflight so a
-        # resumed checkpoint does not repeat a completed external call.
+        # Read existing acknowledged receipts or terminal read diagnostics
+        # before network preflight: a resumed checkpoint cannot repeat a call.
         with closing(self.b['db']()) as c:
             prior=c.execute('SELECT state FROM tool_operations WHERE run_id=? AND operation=?',(self.run_id,op)).fetchone()
             if prior:
@@ -322,7 +333,19 @@ class Ports:
                 return self.record(state,name,prior,message)
         writer({'type':'workflow','step':'Invoking reviewed connector tool'})
         try:result=await self.manager.invoke(sid,tool_name,args)
-        except Exception as exc:
+        except ConnectorUnavailable:
+            # Only the current explicit reviewed-read authorization can take
+            # this path. Unannotated tools and exact-approved operations are
+            # not inferred safe from their name or their arguments.
+            if decision.status!='read_allowed':
+                raise agent_ledger.UnknownToolOutcome('Connector did not acknowledge the call. Inspect the run; it will not be replayed.') from None
+            diagnostic={'kind':'mcp_read_failure','server_id':sid,'tool_name':tool_name,'risk':match.grant.risk,
+                'result':{'failed':True,'acknowledged':False,
+                          'diagnostic':'Connector read was not acknowledged; no provider result is available. Use previously returned evidence; do not assume this read succeeded.'}}
+            with closing(self.b['db']()) as c,c:
+                agent_ledger.fail_read(c,self.run_id,op,diagnostic)
+            return self.record(state,name,diagnostic,message)
+        except Exception:
             raise agent_ledger.UnknownToolOutcome('Connector did not acknowledge the call. Inspect the run; it will not be replayed.') from None
         wrapped={'kind':'mcp','result':result,'server_id':sid,'tool_name':tool_name,
                  'risk':match.grant.risk}
@@ -360,9 +383,21 @@ class Ports:
         writer=get_stream_writer()
         evidence=json.loads(json.dumps(state['evidence']))
         kind=receipt['kind'];result=receipt.get('result')
+        if kind=='mcp_read_failure':
+            # This is our local transport diagnostic, never an MCP response
+            # or citable source. Keep it visible in tool activity and context.
+            reason=result['diagnostic']
+            evidence['tool_receipts'].append({'tool':name,'kind':kind,'tool_name':receipt['tool_name'],
+                'server_id':receipt['server_id'],'risk':receipt['risk'],'status':'unacknowledged','result':result})
+            evidence.setdefault('external_attempts',[]).append({'tool':receipt['tool_name'],
+                'status':'unacknowledged','reason':reason})
+            evidence['warnings'].append(reason)
+            writer({'type':'sources','evidence':evidence})
+            return {**message(result),'evidence':evidence}
         if kind=='search':
             result=[]
             for item in receipt['sources']:
+                if not isinstance(item,dict) or not source_contract.usable(item):continue
                 label='W'+str(1+sum(s.get('label','').startswith('W') for s in evidence['sources']))
                 row={**item,'label':label,'kind':'web'};evidence['sources'].append(row);result.append(row)
             evidence['warnings']+=receipt['warnings']
@@ -380,6 +415,10 @@ class Ports:
         evidence['tool_receipts'].append(entry)
         if kind=='search':
             prompt_result={'sources':result,'warnings':receipt['warnings']}
+            entry['status']='returned' if result else 'no_result'
+            evidence.setdefault('external_attempts',[]).append({'tool':name,'status':entry['status'],
+                **({'labels':[item['label'] for item in result]} if result else
+                   {'reason':'; '.join(receipt['warnings']) or 'Web search returned no usable results.'})})
         elif kind in ('mcp','github'):
             prefix='M' if kind=='mcp' else 'G'
             failed=bool(result.get('isError') or result.get('error'))

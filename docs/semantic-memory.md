@@ -6,27 +6,87 @@ in [private CPU semantic memory](../deploy/memory-embedding.md).
 Standalone development can configure a reviewed private local embedding
 endpoint using `CREW_MEMORY_EMBED_MODEL` and `CREW_MEMORY_EMBED_URL`.
 
+## Durable project notes
+
 Recall searches approved, indexed notes only within the selected project.
 It persists normalized vectors per note version, endpoint and embedding model;
-up to 48 pending notes are indexed in a single request alongside the query.
-Each input is clipped to 3,200 UTF-8 bytes. Cosine similarity determines
-relevance, including clearly separated paraphrases with no exact word overlap.
-Standing preferences can contribute bounded scoped context independently of
-query similarity. No keyword supplement is included during partial backfill.
-The note inventory remains available through the Memory panel.
+up to 48 pending notes are indexed in a single request alongside the query,
+sharing that batch cap with episodic indexing below. Each input is clipped to
+3,200 UTF-8 bytes. Cosine similarity determines relevance, including clearly
+separated paraphrases with no exact word overlap. Standing preferences can
+contribute bounded scoped context independently of query similarity. No keyword
+supplement is included during partial backfill. The note inventory remains
+available through the Memory panel.
 
-The gateway rechecks the project's memory revision and policy before using
-results. Missing or malfunctioning embeddings produce explicit semantic
-unavailability in response evidence, with no retrieved saved notes and no
-fallback search. Original retained conversation dialogue and source-grounded
-summaries are separate context and continue to work. The UI displays the
-semantic method, indexing progress, or unavailability reason. Memory mode
-off and insufficient context budget are reported as disabled.
+## Episodic recall from other conversations
+
+Automatic memory also searches a separate semantic index of user-authored
+messages in completed exchanges in other chats in the same project. Questions,
+hypothetical examples and one-off requests can be recalled without becoming user
+facts or standing preferences. The model receives a bounded literal user
+excerpt with original conversation, user-message and assistant-message IDs.
+A paired historical assistant excerpt is included only when the source
+conversation prefix has no recorded file/tool results, prior recalled memory,
+or excluded user messages; it is explicitly unverified historical text, not
+new evidence of facts, permission or execution. Only the user text contributes
+to the episode embedding. Tool receipt text, selected file content and
+assistant-authored text are never indexed. The current chat still uses its
+ordinary dialogue/history policy.
+
+The additive SQLite cache stores vectors, model/endpoint identifiers and
+original message IDs, not another transcript. Vectors use the same private
+embedding endpoint as notes. Each foreground recall shares a single request of
+at most 49 inputs (query + up to 48 notes/exchanges, of which at most 16 are
+missing episodes). Exact cosine ranking streams the indexed corpus and
+returns at most three historical excerpts in the remaining shared memory
+context budget after durable notes. Long source turns over 32 KiB and common
+credential syntax or explicit non-retention language are excluded. Credential
+detection is conservative and not exhaustive; do not paste credentials into
+chat. User excerpts may be shortened and are explicitly marked as such.
+
+The existing idle memory-maintenance worker also backfills up to eight
+eligible episodes at a time, with five seconds between idle batches, after
+queued automatic capture work. It does not acquire the generation lock,
+does not run another language model, and cancels in-flight indexing when
+interactive work takes priority (the private CPU service may still finish a
+dispatched batch). Both recent saved exchanges and existing historical
+transcripts are eligible; a large history takes time to index and a busy
+gateway may make slower progress. Before the backfill completes, an
+unindexed old turn is not searchable, and the response reports indexed/total
+and incomplete coverage instead of a keyword fallback. Relevance is still
+thresholded even with complete coverage: no promise of exhaustive or
+perfect recall.
+
+Explicit-only and off modes disable episodic recall and indexing. New turns
+committed in those modes are marked ineligible, and historical turns with
+recorded matching memory-mode evidence are excluded. For older transcripts
+without such evidence, original per-turn mode is unknown; switching to
+automatic permits their indexing. Source turns and dependencies of saved
+durable notes remain governed by the note corpus rather than a parallel
+raw-episode copy. Superseding, manually editing or forgetting a note suppresses
+its original source turn(s) from future episodic recall. Clearing project
+memory suppresses all existing source turns without deleting the original
+chats; newly committed automatic-mode turns can subsequently be indexed.
+Pre-migration forgotten-note sources cannot be reconstructed if the old
+database no longer has their provenance. Deleting a message/conversation
+cascades to its episode vectors and exclusions; changing an indexed source invalidates paused memory snapshots. Previously recorded responses and run evidence can retain historical copies of excerpts. Delete those chats separately if those copies must be removed. The profile-specific databases
+and project membership rules remain the isolation boundary.
+
+## Failure behavior and provenance
+
+The gateway rechecks the project's memory revision, policy and episodic
+source before using results, including after summary generation. Missing or
+malfunctioning embeddings produce explicit semantic unavailability in response
+evidence, with no retrieved saved notes or episodes and no fallback search.
+Original retained conversation dialogue and source-grounded summaries are
+separate context and continue to work. The UI displays separate durable-note
+and episodic provenance and indexing progress. Memory mode off and insufficient
+context budget are reported as disabled.
 
 The serving process never downloads a model, opens a hosted connection, or
-stores/logs embedding requests. This feature does not index raw historical
-conversations or repository content. Source-grounded capture, explicit
-corrections, deletion, provenance, and project isolation remain independent
-of semantic retrieval. Capture's bounded existing-note inventory is reference
-data for naming and source disambiguation, not a query-ranked search or a
-new extraction source.
+stores/logs embedding requests. Source-grounded capture, explicit corrections,
+deletion, provenance and project isolation remain independent of semantic
+retrieval. Capture's bounded existing-note inventory is reference data for
+naming and source disambiguation, not a query-ranked search or a new extraction
+source. Hypothetical source statements cannot be clipped into durable patient
+facts, although an independently stated durable preference remains eligible.

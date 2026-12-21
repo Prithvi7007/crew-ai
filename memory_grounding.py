@@ -84,6 +84,12 @@ _DURABLE = re.compile(
     r"standing (?:rule|policy|preference)|permanent(?:ly)?|long[- ]term|every time|"
     r"(?:i|we)\s+(?:prefer|usually|typically|generally)|"
     r"(?:my|our)\s+(?:preference|policy|default)\b)\b", re.I)
+# Hypothetical introductory clauses can span sentences. An explicitly
+# independent personal preference/rule following a scenario may still be a
+# durable statement; patient/example details may not be clipped out as facts.
+_HYPOTHETICAL = re.compile(r"\b(?:imagine|suppose|hypothetical(?:ly)?|what if|"
+                           r"consider (?:a|an|the) (?:patient|scenario|example))\b", re.I)
+_INDEPENDENT = re.compile(r"^\s*(?:I |we |my |our |remember[:, ]|always |by default )",re.I)
 _IMPERATIVE = re.compile(
     r"^\s*(?:please[,\s]+)?(?:do\s+(?:not\b)|don['’]t\b|"
     r"never\b|only\b|avoid\b|use\b|read\b|write\b|check\b|run\b|"
@@ -116,7 +122,10 @@ def durable_quote(quote, source=None):
     statements = re.split(r"(?<=[.!?])\s+|\n+", source)
     containing = [statement for statement in statements if quote in statement]
     context = containing[0] if containing else source
-    if _TEMPORARY.search(context) or context.rstrip().endswith('?'):
+    if _TEMPORARY.search(context) or context.rstrip().endswith('?') or _HYPOTHETICAL.search(context):
+        return False
+    earlier=source[:source.find(context)]
+    if _HYPOTHETICAL.search(earlier) and not (_INDEPENDENT.match(context) and _DURABLE.search(context)):
         return False
     # A clipped relative/absolute correction is not a standalone fact.
     # Corrections are resolved against an existing fact in the store.

@@ -61,6 +61,27 @@ def test_web_receipt_success_and_unavailable(monkeypatch):
         'kind':'search','sources':[],'warnings':['unavailable']}
 
 
+@pytest.mark.parametrize('rows', [[], [{'url':'http://127.0.0.1','content':'private'}],
+                                 [{'url':'https://example.org','content':'   '}]])
+def test_web_http_200_without_usable_excerpt_warns(monkeypatch, rows):
+    from web_research import search as real_search
+
+    async def search(endpoint, query):
+        def handler(req):
+            assert req.url.params['q']=='forecasting'
+            assert req.url.params['format']=='json'
+            return httpx.Response(200,json={'results':rows})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await real_search(endpoint,query,client)
+
+    monkeypatch.setattr(adapters.research_chat,'SEARCH_URL','http://127.0.0.1:8087')
+    monkeypatch.setattr(adapters.research_chat,'search',search)
+    receipt=dispatch('search',request(args={'query':'forecasting'}),writer=lambda _:None)
+    assert receipt['warnings']==['Web search returned no usable results.']
+    assert not any(item['text'].strip() for item in receipt['sources'])
+
+
 @pytest.mark.parametrize('granted',[True,False])
 def test_github_live_grant_and_frozen_scope(monkeypatch,granted):
     events=[];calls=[]

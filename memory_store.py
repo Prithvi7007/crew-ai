@@ -5,6 +5,7 @@ import time
 from collections import Counter
 from fastapi import HTTPException
 from memory_grounding import durable_quote, correction_clauses, resolve_correction, key_words
+import memory_episodes
 
 
 def schema(c):
@@ -54,6 +55,7 @@ def schema(c):
                 SELECT memory_id FROM memory_source_dependencies WHERE message_id=OLD.id);
         END;
     ''')
+    memory_episodes.schema(c)
 
 
 def scope(c,project_id):
@@ -107,6 +109,8 @@ def edit(c,project_id,identifier,version,text,kind=None):
     item=get(c,project_id,identifier);_,text=validate(item['key'],text)
     kind=kind or item['kind']
     if not isinstance(kind,str) or kind not in {'fact','preference','decision','constraint'}:raise ValueError('Invalid memory kind')
+    if item['version']!=version:raise HTTPException(409,'Memory changed. Refresh before saving your correction.')
+    memory_episodes.exclude_memory(c,identifier)
     changed=c.execute('''UPDATE project_memories SET text=?,kind=?,origin='manual',source_conversation_id=NULL,
         source_message_id=NULL,derivation_json=NULL,version=version+1,updated=? WHERE project_id=? AND id=? AND version=?''',
         (text,kind,time.time(),item['project_id'],identifier,version)).rowcount
@@ -116,7 +120,9 @@ def edit(c,project_id,identifier,version,text,kind=None):
 
 
 def remove(c,project_id,identifier,version):
-    get(c,project_id,identifier)
+    item=get(c,project_id,identifier)
+    if item['version']!=version:raise HTTPException(409,'Memory changed. Refresh before forgetting it.')
+    memory_episodes.exclude_memory(c,identifier)
     if not c.execute('DELETE FROM project_memories WHERE project_id=? AND id=? AND version=?',
                      (project_id or 'personal',identifier,version)).rowcount:
         raise HTTPException(409,'Memory changed. Refresh before forgetting it.')
@@ -124,6 +130,7 @@ def remove(c,project_id,identifier,version):
 
 def clear(c,project_id):
     pid=scope(c,project_id)
+    memory_episodes.exclude_project(c,pid)
     c.execute('INSERT OR IGNORE INTO memory_versions(project_id) VALUES (?)',(pid,))
     if not c.execute('DELETE FROM project_memories WHERE project_id=?',(pid,)).rowcount:
         # Clearing an empty collection must invalidate pending automatic captures too.
@@ -297,6 +304,7 @@ def capture(c,project_id,conversation_id,message_id,candidates,user_text,expecte
             # Manual corrections and later source turns outrank stale capture.
             if (old['origin']=='manual' or old['text']==text or
                     (old['source_message_id'] is not None and old['source_message_id']>message_id)):continue
+            memory_episodes.exclude_memory(c,old['id'])
             c.execute('DELETE FROM memory_source_dependencies WHERE memory_id=?',(old['id'],))
             c.execute('''UPDATE project_memories SET text=?,kind=?,source_conversation_id=?,source_message_id=?,
                 derivation_json=NULL,version=version+1,updated=? WHERE id=?''',(text,kind,conversation_id,message_id,time.time(),old['id']))

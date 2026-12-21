@@ -331,7 +331,7 @@
   $('memory-dialog').addEventListener('cancel',event=>{if(memoryBusy)event.preventDefault();});
   $('memory-dialog').addEventListener('close',()=>{++memorySeq;});
   $('memory-form').onsubmit=e=>{e.preventDefault();const pid=project.id;changeMemory(()=>json(url('/api/memory',pid),send('POST',{key:$('memory-key').value,text:$('memory-text').value,kind:$('memory-kind').value})),pid);};
-  $('memory-clear').onclick=()=>{const pid=project.id;if(confirm('Forget all saved memories in this workspace? Past chats and run evidence remain.'))changeMemory(()=>ui.api(url('/api/memory',pid),{method:'DELETE'}),pid);};
+  $('memory-clear').onclick=()=>{const pid=project.id;if(confirm('Forget all saved memories and clear past-chat recall in this workspace? Past chats and run evidence remain.'))changeMemory(()=>ui.api(url('/api/memory',pid),{method:'DELETE'}),pid);};
   function detach(){++runViewEpoch;selectedRun=null;runVersion='';}
   async function showSelectedRun(run){
     // Ordinary completed chats are conversations, not immutable one-run snapshots.

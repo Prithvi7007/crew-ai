@@ -413,3 +413,9 @@ input[type=file]::file-selector-button {font:inherit;border:1px solid #46554c;bo
 }
 #sidebar {overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
 .workspace-actions,.history-heading,#history-search,.new,.project-picker,.brand {flex-shrink:0}
+
+/* Past exchanges stay inside the existing memory disclosure. */
+.memory-result li {overflow-wrap:anywhere}
+.memory-result li p {margin:.25em 0}
+.memory-result li small {display:block}
+.episode-source {display:block;font:inherit;text-decoration:underline;border:0;background:none;color:var(--text);padding:8px 0;min-height:28px;cursor:pointer}

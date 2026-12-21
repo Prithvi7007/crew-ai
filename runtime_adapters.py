@@ -14,6 +14,7 @@ import github_tools
 import httpx
 import python_tools
 import research_chat
+import source_contract
 import workspace_store
 
 import runtime_adapter_policy
@@ -39,7 +40,10 @@ async def _handle_search(request: DispatchRequest, *, writer, db) -> dict:
         results = await research_chat.search(
             research_chat.SEARCH_URL, request.args['query']
         )
-        return {'kind': 'search', 'sources': results, 'warnings': []}
+        warnings = [] if any(source_contract.usable(item) for item in results) else [
+            'Web search returned no usable results.'
+        ]
+        return {'kind': 'search', 'sources': results, 'warnings': warnings}
     except SearchUnavailable as error:
         return {'kind': 'search', 'sources': [], 'warnings': [str(error)]}
 

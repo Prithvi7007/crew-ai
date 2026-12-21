@@ -165,6 +165,38 @@ class ResultContextTests(unittest.TestCase):
 
 
 class GroundedReplyTests(unittest.TestCase):
+    def test_web_only_receipt_gets_current_verification_and_checks_citations(self):
+        port=runtime.Ports.__new__(runtime.Ports)
+        state={'evidence':{'sources':[],'warnings':[],'mcp':[],'tool_receipts':[],'python':[]}}
+        item={'name':'Example','text':'The official date is published.','url':'https://example.org','kind':'web'}
+        receipt={'kind':'search','sources':[item,{'kind':'web','name':'Empty','text':'  '}],'warnings':[]}
+        with patch.object(runtime,'get_stream_writer',return_value=lambda _:None):
+            result=port.record(state,'search_web',receipt,lambda value:{'message':{'content':json.dumps(value)}})
+        evidence=result['evidence']
+        self.assertEqual([s['label'] for s in evidence['sources']],['W1'])
+        self.assertEqual(evidence['external_attempts'][0]['status'],'returned')
+        self.assertEqual(runtime.ground_answer('The date is published [W1].',evidence),'The date is published [W1].')
+        self.assertEqual(evidence['verification']['status'],'returned')
+        self.assertEqual(evidence['verification']['source_labels'],['W1'])
+        for unsupported in ('Imaginary detail [W2].','Imaginary detail [W1, G2].','Imaginary detail [F1, W2].'):
+            answer=runtime.ground_answer(unsupported,evidence)
+            self.assertNotIn('Imaginary detail',answer)
+            self.assertIn('The official date is published.',answer)
+
+    def test_failed_web_search_stays_visible_without_source_labels(self):
+        port=runtime.Ports.__new__(runtime.Ports)
+        state={'evidence':{'sources':[],'warnings':[],'mcp':[],'tool_receipts':[],'python':[]}}
+        receipt={'kind':'search','sources':[],'warnings':['Web search returned no usable results.']}
+        with patch.object(runtime,'get_stream_writer',return_value=lambda _:None):
+            result=port.record(state,'search_web',receipt,lambda value:{'message':{'content':json.dumps(value)}})
+        evidence=result['evidence']
+        self.assertEqual(evidence['external_attempts'][0]['status'],'no_result')
+        self.assertEqual(evidence['tool_receipts'][0]['status'],'no_result')
+        self.assertEqual(evidence['sources'],[])
+        answer=runtime.ground_answer('Imaginary result [W1].',evidence)
+        self.assertNotIn('Imaginary result',answer)
+        self.assertEqual(evidence['verification']['status'],'no_result')
+
     def test_no_connector_call_is_not_verified_live_data(self):
         evidence={'sources':[],'external_attempts':[]}
         self.assertEqual(runtime.ground_answer('General answer.',evidence),'General answer.')

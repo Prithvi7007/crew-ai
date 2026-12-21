@@ -10,6 +10,7 @@ import time
 from contextlib import asynccontextmanager, closing, suppress
 
 import memory_context
+import memory_episodes
 import memory_store
 import workspace_store
 
@@ -17,6 +18,7 @@ VERSION=1
 IDLE_GRACE=1.0
 POLL=.15
 CAPTURE_TIMEOUT=30.0
+EPISODE_IDLE_INTERVAL=5.0
 
 
 def schema(c):
@@ -176,15 +178,35 @@ async def run_one(gateway):
         return True
 
 
+async def idle_episode_batch(gateway):
+    # This private CPU embedding call does not acquire the generation lock.
+    # Interactive work preempts further indexing; the local service may
+    # finish an already-dispatched small batch even after HTTP cancellation.
+    task=asyncio.create_task(memory_episodes.backfill_one(gateway))
+    try:
+        while not task.done():
+            await asyncio.wait({task},timeout=POLL)
+            if gateway['lock'].locked() or priority(gateway):
+                return False
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError,Exception):await task
+
+
 async def worker(gateway):
-    idle_since=None
+    idle_since=None;next_episode=0.0
     while True:
         if gateway['lock'].locked() or priority(gateway):
             idle_since=None
         else:
             if idle_since is None:idle_since=time.monotonic()
             if time.monotonic()-idle_since>=IDLE_GRACE:
-                await run_one(gateway)
+                captured=await run_one(gateway)
+                if not captured and time.monotonic()>=next_episode and not gateway['lock'].locked() and not priority(gateway):
+                    await idle_episode_batch(gateway)
+                    next_episode=time.monotonic()+EPISODE_IDLE_INTERVAL
         await asyncio.sleep(POLL)
 
 

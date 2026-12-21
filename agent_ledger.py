@@ -23,7 +23,7 @@ def claim(c,run_id,operation,payload):
     row=c.execute('SELECT * FROM tool_operations WHERE run_id=? AND operation=?',(run_id,operation)).fetchone()
     if row:
         if row['payload_sha256']!=digest:raise UnknownToolOutcome('Recorded tool inputs differ; start a new run explicitly.')
-        if row['state']!='completed':raise UnknownToolOutcome('A tool dispatch has no acknowledged result. Inspect it before starting a new run; resume will not repeat it.')
+        if row['state'] not in ('completed','read_failed'):raise UnknownToolOutcome('A tool dispatch has no acknowledged result. Inspect it before starting a new run; resume will not repeat it.')
         return json.loads(row['result_json'])
     now=time.time()
     c.execute("INSERT INTO tool_operations VALUES (?,?,?,'started',NULL,?,?)",(run_id,operation,digest,now,now))
@@ -35,5 +35,19 @@ def complete(c,run_id,operation,result):
                      (json.dumps(result,ensure_ascii=False,allow_nan=False),time.time(),run_id,operation)).rowcount==1
 
 
+def fail_read(c,run_id,operation,diagnostic):
+    """Persist a local terminal failure, NOT a provider acknowledgement.
+
+    Only the dispatcher that just authorized a reviewed read may call this.
+    A checkpoint may replay the diagnostic, never the underlying invocation.
+    """
+    if (diagnostic['kind']!='mcp_read_failure' or diagnostic['risk']!='read'
+            or diagnostic['result']['acknowledged'] is not False):
+        raise ValueError('Only an unacknowledged reviewed read may be recorded as a terminal read failure.')
+    changed=c.execute("UPDATE tool_operations SET state='read_failed',result_json=?,updated=? WHERE run_id=? AND operation=? AND state='started'",
+                      (json.dumps(diagnostic,ensure_ascii=False,allow_nan=False),time.time(),run_id,operation))
+    if changed.rowcount!=1:raise UnknownToolOutcome('Read failure has no in-flight claim; inspect this run.')
+
+
 def unknown(c,run_id):
-    return c.execute("SELECT 1 FROM tool_operations WHERE run_id=? AND state!='completed'",(run_id,)).fetchone() is not None
+    return c.execute("SELECT 1 FROM tool_operations WHERE run_id=? AND state NOT IN ('completed','read_failed')",(run_id,)).fetchone() is not None

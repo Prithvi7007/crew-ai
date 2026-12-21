@@ -1,16 +1,18 @@
 """Bounded local embedding recall over user-approved project notes.
 
 Operator-configured private embedding endpoint. Persist normalized vectors per note/version;
-search all indexed notes in the current project. No automatic model downloads or raw chat indexing.
+search indexed notes and, for automatic memory, a separate transcript episodic index. No model downloads.
 """
 import asyncio
 import math
 import os
+import sqlite3
 import struct
 from contextlib import closing
 
 import httpx
 import memory_store
+import memory_episodes
 
 MAX_CANDIDATES = 24  # legacy bounded candidate helper
 BACKFILL_BATCH = 48
@@ -130,26 +132,45 @@ def corpus(c,project_id,model):
     return rows,vectors
 
 
-async def recall(gateway, req, budget, revision, mode):
+async def recall(gateway, req, budget, revision, mode, *, episode_budget=None):
     model=model_name()
-    if mode=='off' or budget<2:
-        return [],{'method':'disabled','reason':'Project memory or context budget disabled'}
+    episodes=[];episodic={'method':'disabled','reason':'Episodic recall requires automatic memory and context budget'}
+    episodic_enabled=episode_budget is not None and mode=='auto' and episode_budget>len(memory_episodes.HEADER.encode())
+    def result(notes,meta):
+        if episode_budget is not None:
+            meta={**meta,'episodes':episodes,'episodic_retrieval':episodic}
+        return notes,meta
+    def unavailable(reason):
+        nonlocal episodic
+        if episodic_enabled:episodic={'method':'unavailable','reason':reason}
+        return result([],{'method':'unavailable','reason':reason})
+    if mode=='off' or (budget<2 and not episodic_enabled):
+        return result([],{'method':'disabled','reason':'Project memory or context budget disabled'})
     if not model:
-        return [],{'method':'unavailable','reason':'Local semantic embedding model not enabled'}
+        return unavailable('Local semantic embedding model not enabled')
     endpoint=os.getenv('CREW_MEMORY_EMBED_URL','').strip().rstrip('/') or gateway['OLLAMA']
     # Endpoint and model are operator settings, not generated from prompts.
     cache_key=endpoint+'|'+model+'|'+NOTE_INPUT_VERSION
+    episode_key=endpoint+'|'+model+'|'+memory_episodes.INPUT_VERSION
     try:
-        with closing(gateway['db']()) as c:
+        with closing(gateway['db']()) as c,c:
             rows,vectors=corpus(c,req.project_id,cache_key)
-        if not rows:return [],{'method':'semantic','model':model,'candidates':0,'indexed':0,'total':0,'selected':0,'backfill_complete':True,'reason':'No saved notes'}
-        missing=[r for r in rows if r['id'] not in vectors][:BACKFILL_BATCH]
-        embedded=await asyncio.wait_for(embeddings(endpoint,model,[req.content]+[note_input(r) for r in missing]),timeout=25)
-        if len(embedded)!=1+len(missing):raise ValueError('Invalid embedding count')
+            if episodic_enabled and memory_episodes.available(c):
+                pending=memory_episodes.pending(c,req,episode_key,memory_episodes.BACKFILL_BATCH)
+                episode_total=memory_episodes.total(c,req)
+            else:episode_total=0;pending=[];episodic_enabled=False
+        if not rows and not episode_total:
+            if episodic_enabled:episodic={'method':'semantic','indexed':0,'total':0,'selected':0,'backfill_complete':True}
+            return result([],{'method':'semantic','model':model,'candidates':0,'indexed':0,'total':0,'selected':0,'backfill_complete':True,'reason':'No saved notes'})
+        # Share one bounded batch and one query embedding, preserving the
+        # private CPU endpoint's 49-input request contract.
+        missing=[r for r in rows if r['id'] not in vectors][:BACKFILL_BATCH-len(pending)]
+        embedded=await asyncio.wait_for(embeddings(endpoint,model,[req.content]+[note_input(r) for r in missing]+[r['user_text'] for r in pending]),timeout=25)
+        if len(embedded)!=1+len(missing)+len(pending):raise ValueError('Invalid embedding count')
         query=embedded[0]
         with closing(gateway['db']()) as c,c:
             if memory_store.epoch(c,req.project_id)!=revision:
-                return [],{'method':'unavailable','reason':'Memory changed during semantic retrieval'}
+                return unavailable('Memory changed during semantic retrieval')
             for row,vector in zip(missing,embedded[1:]):
                 if len(vector)!=len(query):raise ValueError('Embedding dimension changed')
                 c.execute("""INSERT INTO project_memory_vectors(memory_id,model,version,dimensions,vector)
@@ -157,14 +178,20 @@ async def recall(gateway, req, budget, revision, mode):
                    ON CONFLICT(memory_id,model) DO UPDATE SET version=excluded.version,dimensions=excluded.dimensions,vector=excluded.vector""",
                    (cache_key,row['version'],len(vector),pack(vector),row['id'],memory_store.scope(c,req.project_id),row['version']))
                 vectors[row['id']]=vector
-        compatible=[r for r in rows if r['id'] in vectors and len(vectors[r['id']])==len(query)]
-        # Exact cosine over the indexed project corpus. Not-yet-indexed
-        # facts remain pending; no keyword substitution on partial backfill.
-        chosen=choose(query,compatible,[vectors[r['id']] for r in compatible],budget)
-        return chosen,{'method':'semantic','model':model,'candidates':len(compatible),
+            compatible=[r for r in rows if r['id'] in vectors and len(vectors[r['id']])==len(query)]
+            # Exact cosine over the indexed project corpus. Not-yet-indexed
+            # facts remain pending; no keyword substitution on partial backfill.
+            chosen=choose(query,compatible,[vectors[r['id']] for r in compatible],budget)
+            if episodic_enabled:
+                memory_episodes.cache(c,req,episode_key,pending,embedded[1+len(missing):],len(query))
+                # Current durable facts retain priority. Use only the remaining
+                # shared context budget for episodic source excerpts.
+                note_cost=(episode_budget-budget+len(memory_store.context(chosen).encode())+1) if chosen else 0
+                episodes,episodic=memory_episodes.choose(c,req,episode_key,query,max(0,episode_budget-note_cost))
+        return result(chosen,{'method':'semantic','model':model,'candidates':len(compatible),
                        'indexed':len(compatible),'total':len(rows),'selected':len(chosen),
                        'backfill_complete':len(compatible)==len(rows),
-                       'ranking':'bounded cosine similarity + semantic deduplication'}
+                       'ranking':'bounded cosine similarity + semantic deduplication'})
 
-    except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError,asyncio.TimeoutError,struct.error):
-        return [],{'method':'unavailable','reason':'Local semantic embedding retrieval unavailable'}
+    except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError,asyncio.TimeoutError,struct.error,sqlite3.Error):
+        return unavailable('Local semantic embedding retrieval unavailable')

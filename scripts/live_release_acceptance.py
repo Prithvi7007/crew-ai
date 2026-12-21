@@ -77,8 +77,9 @@ def poll(fetch, predicate, timeout, label):
 
 
 class Profile:
-    def __init__(self, directory, name):
+    def __init__(self, directory, name, search_url=None):
         self.directory = directory
+        self.search_url = search_url
         directory.mkdir(mode=0o700)
         self.db_path = directory / "acceptance.sqlite"
         self.user, self.password = "acceptance-" + name, secrets.token_urlsafe(32)
@@ -109,6 +110,8 @@ class Profile:
                 CREW_AUTO_CONTEXT_MAX="8192", CREW_MODEL_IDLE_SECONDS="120",
                 CREW_MODEL_TOTAL_SECONDS="240", PYTHONUNBUFFERED="1",
             )
+            if self.search_url:
+                env["CREW_SEARCH_URL"] = self.search_url
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "uvicorn", "app:app", "--fd", str(listener.fileno()),
                  "--no-access-log", "--log-level", "critical", "--timeout-graceful-shutdown", "8"],
@@ -180,10 +183,10 @@ class Profile:
         return run
 
     def chat(self, prompt, *, conversation=None, project=PROJECT, mode="off", allow_pending=False,
-             context=8192, output_tokens=512):
+             context=8192, output_tokens=512, web_search=False):
         body = {"request_key": uuid4().hex, "chat": {
             "model": MODEL, "content": prompt, "project_id": project,
-            "execution_engine": "v2", "tool_mode": mode, "context": context,
+            "execution_engine": "v2", "tool_mode": mode, "context": context, "web_search": web_search,
             "output_tokens": output_tokens, "context_mode": "summary", "think": False,
             "generation_mode": "manual",
         }}

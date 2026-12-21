@@ -340,12 +340,12 @@ async def chat_response(req, plan=None):
                             memory_metadata['warnings']+=pending_memory['warnings']
                             evidence['context'] = allocation
                             evidence['plan'] = {k:v for k,v in plan.items() if k!='history'}
-                            if req.file_ids or req.web_search or req.python or req.project_id or plan.get('generation') or saved_memory or memory_metadata['used'] or memory_metadata['warnings'] or memory_metadata['summary'] or pending_memory['metrics']:
+                            if req.file_ids or req.web_search or req.python or req.project_id or plan.get('generation') or saved_memory or memory_metadata['used'] or memory_metadata.get('episodes') or memory_metadata['warnings'] or memory_metadata['summary'] or pending_memory['metrics']:
                                 c.execute('INSERT INTO research_evidence VALUES (?,?)', (mid, json.dumps(evidence, ensure_ascii=False)))
                         duration = item.get('eval_duration', 0)
                         entry['state'] = 'completed'
                         release_slot()
-                        if saved_memory or memory_metadata['used'] or memory_metadata['summary'] or memory_metadata['warnings'] or pending_memory['metrics']:
+                        if saved_memory or memory_metadata['used'] or memory_metadata.get('episodes') or memory_metadata['summary'] or memory_metadata['warnings'] or pending_memory['metrics']:
                             yield event('memory',memory=memory_metadata)
                         yield event('done', conversation_id=cid, metrics={'ttft_s': round(first, 3), 'wall_s': round(time.monotonic()-started, 3), 'tokens': item.get('eval_count'), 'tps': round(item.get('eval_count',0)*1e9/duration,2) if duration else None, 'load_s': round(item.get('load_duration',0)/1e9,3), 'done_reason': item.get('done_reason')})
                     else:

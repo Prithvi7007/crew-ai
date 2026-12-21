@@ -531,3 +531,26 @@ real semantic ranking measurements, atomic per-write claims and the
 new LangGraph run lifecycle remain integration gates. The reviewed grant
 store does not itself authenticate or dispatch; only trusted app code may
 call review/revoke with fresh catalog snapshots.
+
+
+## v0.18.3 — cohesive memory/tool/search release candidate
+
+The deployed v0.18.2 tree lacked automatic previous-conversation recall of
+questions, used the same short deadline for discovery and remote tool
+execution, and had no configured web-search service. This release adds
+project-scoped semantic episode retrieval alongside independent working
+history, summaries and durable facts; bounded background index completion;
+a separate per-call MCP deadline and honest partial read recovery; and a
+private SearXNG provisioning procedure. Automatic recall never requires a
+model-initiated memory call or uses lexical fallback. Project/user isolation,
+explicit permission and no-unknown-mutation-replay remain mandatory.
+
+Release gates: exact candidate source tests and hosted CI; actual Qwen4
+ordinary conversation recall in a new chat and after restart; actual single-run
+DeepWiki structure and question results and durable receipts; real web
+queries with cited results in Auto and Manual; existing browser working
+history, correction, summary, scheduled Microsoft Learn read and restart
+persistence; both profiles isolated. Only after the live gate passes and
+the checked revision is merged can the production release be activated.
+This source entry is a target checklist, not evidence that those live gates
+have already passed.
