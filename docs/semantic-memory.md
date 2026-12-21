@@ -185,3 +185,31 @@ clickable-link assertions remain required.
 This proves selected passage provenance, not the truth of every arbitrary
 generated sentence. The model still chooses which passages support its
 claims. Conversational recall and read authorization are unchanged.
+
+
+### Simplified answer synthesis (v0.18.6 candidate)
+
+The deployed flight comparison demonstrated four successful MCP calls and two
+relevant past exchanges, yet the user received raw JSON after a citation
+failure. The earlier evidence-ID candidate also rejected an otherwise useful
+Exa answer when Qwen4 invented an ID inside a free-text string.
+
+V2 now uses one source-only structured synthesis with short Markdown sections
+and a separate array of source IDs constrained to the current packet by JSON
+Schema. The server validates each section against its own selected source
+records, renders its citation labels, and records exact receipt anchors and a
+packet hash. It never asks the model to generate passage IDs or quotes.
+Duplicate MCP structured/text JSON forms are collapsed for model presentation;
+original durable receipts remain intact. Invalid versions, missing or
+unknown source IDs and unsupported links are rejected per section. Other
+valid sections survive, with an explicit omission notice. If no section is
+usable, one bounded source-only retry is allowed; then show a clear
+limitation and leave raw results in the expandable source cards. This proves
+source provenance and consistency checks, not independent semantic truth.
+
+No memory retrieval, scheduling, connector authorization, or tool dispatch
+policy is changed. Both consecutive Qwen4 release gates additionally compare
+the actual non-stop prices and airline returned by FlightMapWorld for MCO-DEN
+and TPA-DEN with their respective cited answer sections. Exa official-source
+and multi-call tests, Chromium, cross-chat recall, task/restart, account
+isolation, and all existing regressions remain mandatory.

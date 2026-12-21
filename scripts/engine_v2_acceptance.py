@@ -184,20 +184,19 @@ def main():
 
         async def scripted_model(ollama,req,messages,*,tools=None,**kwargs):
             if kwargs.get('format_schema') is not None:
-                check(kwargs['format_schema']==answer_grounding.SCHEMA,'Unexpected structured model request')
                 check(not tools,'Synthesis exposed tools')
                 rows=json.loads(messages[-1]['content'])['sources']
                 check(bool(rows),'Synthesis did not receive current sources')
-                selected=[]
+                schema=kwargs['format_schema']
+                choices=schema['properties']['sections']['items']['properties']['sources']['items']['enum']
+                check(choices==[source['id'] for source in rows],'Schema did not constrain source IDs to current receipts')
+                sections=[]
                 for source in rows:
                     expected={'read_probe':token,'write_probe':write_token}.get(source['name'])
-                    check(source['kind']=='mcp' and expected is not None and
-                          ''.join(p['text'] for p in source['passages'])==expected,
+                    check(source['kind']=='mcp' and expected is not None and source['text']==expected,
                           'Synthesis did not receive the actual decoded connector evidence')
-                    check('label' not in source,'Raw source label exposed as a competing model citation')
-                    selected.append((expected,source['passages'][0]['id']))
-                answer='Fixture result: '+'; '.join(code+' ['+eid+']' for code,eid in selected)
-                yield terminal(json.dumps({'answer':answer}),[])
+                    sections.append({'text':'Fixture result: '+expected,'sources':[source['id']]})
+                yield terminal(json.dumps({'sections':sections}),[])
                 return
             if messages[-1]['role']=='tool':
                 content=messages[-1]['content']
@@ -257,7 +256,7 @@ def main():
             evidence=run['evidence']
             review=evidence.get('grounding_review',{})
             check(review.get('status')=='source_anchors_checked','Final answer did not pass source synthesis')
-            check(review.get('method')=='server_evidence_ids' and answer_grounding.verify_evidence_receipt(run['response'],review,evidence['sources']),
+            check(review.get('method')=='structured_source_sections' and answer_grounding.verify_section_receipt(run['response'],review,evidence['sources']),
                   'Final answer lacks valid server evidence ID provenance')
             check(any(code in a['quote'] for a in review['anchors']),'Final answer lacks actual code anchor')
             check(not evidence['verification']['synthesis_fallback'],'Final answer fell back to raw excerpts')

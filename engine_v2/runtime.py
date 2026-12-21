@@ -151,8 +151,12 @@ def ground_answer(answer,evidence):
     for group in re.findall(r'\[([FGMW][0-9]+(?:\s*[,;]\s*[FGMW][0-9]+)*)\]',answer):
         cited.update(re.findall(r'[GMW][0-9]+',group))
     answer=answer_grounding.memory_boundary(answer,evidence.get('memory',{}))
+    section_review=evidence.get('grounding_review',{})
+    sectioned=section_review.get('method')=='structured_source_sections'
+    # Each accepted section was checked against its own bounded sources. A
+    # second global version check would incorrectly mix unrelated subjects.
     fallback=bool(cited-labels or (labels and not cited) or (attempts and not labels)
-                  or not answer_grounding.version_supported(answer,evidence.get('sources',[])))
+                  or (not sectioned and not answer_grounding.version_supported(answer,evidence.get('sources',[]))))
     evidence['verification']['synthesis_fallback']=fallback
     if fallback:
         # If the model cites a fabricated external result, or every
@@ -161,6 +165,8 @@ def ground_answer(answer,evidence):
             if any(item.get('tool')=='search_web' for item in attempts) or any(x.startswith('W') for x in cited):
                 return with_read_limit('No successful external result was returned for this turn. I cannot verify the requested information or action from these attempts. Check the tool activity before retrying.')
             return with_read_limit('No successful connector result was returned for this turn. I cannot verify the requested external information or action from these attempts. Check the tool receipt details and current project access before retrying.')
+        if sectioned:
+            return with_read_limit('The tools returned results, but I could not produce a source-supported answer. The actual results are available in Sources & tool activity.')
         excerpts=[]
         for source in answer_grounding.source_views(external)[:4]:
             text=source.get('text','')
@@ -564,10 +570,10 @@ class Ports:
         if external:
             writer({'type':'workflow','step':'Synthesizing answer from current tool evidence'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
-            reason=None;accepted=False;version_details=[]
-            # One source-only repair is allowed when the model returns an
-            # invalid structured answer. It never repeats external tool calls,
-            # reuses the unsupported draft, or treats a failed review as proof.
+            reason=None;accepted=False
+            # One bounded retry only if no usable section was returned.
+            # A partial answer retains its valid sections without repeating
+            # external calls or presenting unsupported claims as verified.
             for attempt in range(2):
                 if attempt:
                     with closing(self.b['db']()) as c:
@@ -576,31 +582,36 @@ class Ports:
                 prepared=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
                     memory,(self.req.context-review_tokens)*3,
                     history=self.plan.get('history',[]),feedback=reason,local_results=evidence.get('python',[]),
-                    return_packet=True)
+                    return_packet=True,sectioned=True)
                 if not prepared or review_tokens<128:
                     reason='context_unavailable';break
                 review,packet=prepared
                 try:
                     payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
-                        answer_grounding.SCHEMA,review_tokens)
+                        answer_grounding.section_schema(packet),review_tokens)
                     for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
-                    # Validate against exactly the bounded textual evidence
-                    # supplied to this model call, never omitted raw material.
-                    resolved,reason=answer_grounding.checked_evidence_review(payload,packet)
-                    version_details=(answer_grounding.evidence_version_diagnostics(payload,packet)
-                                     if reason in ('unsupported_version','version_source_mismatch') else [])
-                    if reason is None:
+                    if isinstance(payload.get('sections'),list):
+                        payload={**payload,'sections':[
+                            {**section,'text':answer_grounding.memory_boundary(section['text'],memory)}
+                            if isinstance(section,dict) and isinstance(section.get('text'),str) else section
+                            for section in payload['sections']]}
+                    resolved=answer_grounding.checked_section_review(payload,packet)
+                    if resolved['answer'] and any(ref.startswith(('G','M','W'))
+                            for section in resolved['sections'] for ref in section['sources']):
                         answer=resolved['answer']
-                        evidence['grounding_review']={'status':'source_anchors_checked','method':'server_evidence_ids',
+                        evidence['grounding_review']={
+                            'status':'partial_source_sections' if resolved['omitted'] else 'source_anchors_checked',
+                            'method':'structured_source_sections',
                             **{k:v for k,v in resolved.items() if k!='answer'},'attempts':attempt+1}
                         accepted=True;break
+                    reason=','.join(sorted(set(resolved['omission_reasons']))) or 'missing_external_citation'
                 except model_backend.ModelFailure:
                     reason='model_unavailable';break
                 except (ValueError,TypeError,KeyError):
                     reason='invalid_structured_review'
             if not accepted:
-                evidence['grounding_review']={'status':'review_unavailable','reason':reason,'attempts':attempt+1}
-                if version_details:evidence['grounding_review']['version_diagnostics']=version_details
+                evidence['grounding_review']={'status':'review_unavailable','method':'structured_source_sections',
+                    'reason':reason,'attempts':attempt+1}
                 answer='Tool results were retrieved, but I could not produce a supported synthesis.'
         elif has_recall and not evidence.get('external_attempts'):
             writer({'type':'workflow','step':'Checking answer completeness against recalled conversations'})
