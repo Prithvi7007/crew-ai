@@ -25,6 +25,7 @@ from live_v0183_acceptance import test_episodes, test_multi_mcp
 from live_v0184_acceptance import test_atlas, official_latest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import answer_grounding as grounding
+from scripts.live_version_validation import latest_claim_pattern, version_pattern
 
 EXA="https://mcp.exa.ai/mcp"
 PYTHON="Use the connected Exa MCP tools to find the latest stable Python release. Search official Python sources, explain the major improvements, and provide clickable source links. Base your answer strictly on actual tool results."
@@ -130,9 +131,10 @@ def check_exa_receipts(profile,sid,allowed,run,*,min_search,fetch=False):
     return set()
 
 def support_version(run,sources,anchors,version,domains):
-    cited=grounding.citations(run["response"]);pattern=r"(?<![\d.])"+re.escape(version)+r"(?!\d|\.\d)"
+    cited=grounding.citations(run["response"])
+    pattern=version_pattern(version,postgres=domains==PG_DOMAINS)
     plain=re.sub(r"[*_`#]","",run["response"])
-    claim=r"(?i)(?:\b(?:latest|newest|current)\b[^.!?]{0,110}?"+pattern+"|"+pattern+r"[^.!?]{0,90}?\b(?:is|as)\s+(?:the\s+)?(?:latest|newest|current)\b)"
+    claim=latest_claim_pattern(pattern)
     if not re.search(claim,plain):
         # Synthetic public-provider answer only, for diagnosing a failed
         # strict gate without needing another model run.
