@@ -483,19 +483,35 @@ class Ports:
         if web:
             writer({'type':'workflow','step':'Checking answer against returned web evidence'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
-            review=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
-                evidence.get('memory',{}),(self.req.context-review_tokens)*3)
-            try:
-                if not review or review_tokens<128:raise ValueError('Evidence review context unavailable')
-                payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
-                    answer_grounding.SCHEMA,review_tokens)
-                if not answer_grounding.valid_review(payload,evidence['sources']):raise ValueError('Unsupported evidence review')
-                answer=payload['answer']
-                for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
-                evidence['grounding_review']={'status':'source_anchors_checked','anchors':payload['anchors']}
-            except (ValueError,TypeError,KeyError,model_backend.ModelFailure):
-                # A failed review is not evidence that the draft is correct.
-                evidence['grounding_review']={'status':'review_unavailable'}
+            reason=None;accepted=False
+            # One source-only repair is allowed when the model returns an
+            # invalid structured answer. It never repeats external tool calls,
+            # reuses the unsupported draft, or treats a failed review as proof.
+            for attempt in range(2):
+                if attempt:
+                    with closing(self.b['db']()) as c:
+                        if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
+                            raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
+                review=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
+                    memory,(self.req.context-review_tokens)*3,
+                    history=self.plan.get('history',[]),feedback=reason)
+                if not review or review_tokens<128:
+                    reason='context_unavailable';break
+                try:
+                    payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
+                        answer_grounding.SCHEMA,review_tokens)
+                    for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
+                    anchors,reason=answer_grounding.checked_review(payload,evidence['sources'])
+                    if reason is None:
+                        answer=payload['answer']
+                        evidence['grounding_review']={'status':'source_anchors_checked','anchors':anchors,'attempts':attempt+1}
+                        accepted=True;break
+                except model_backend.ModelFailure:
+                    reason='model_unavailable';break
+                except (ValueError,TypeError,KeyError):
+                    reason='invalid_structured_review'
+            if not accepted:
+                evidence['grounding_review']={'status':'review_unavailable','reason':reason,'attempts':attempt+1}
                 answer='The web results were retrieved, but I could not verify a supported synthesis.'
         elif memory_denial and not evidence.get('external_attempts'):
             writer({'type':'workflow','step':'Reconciling answer with recalled conversations'})

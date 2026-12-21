@@ -183,3 +183,50 @@ def test_partial_backfill_does_not_supply_unindexed_exact_match(tmp_path,monkeyp
     assert meta['indexed']==semantic.BACKFILL_BATCH and not meta['backfill_complete']
     result,meta=asyncio.run(semantic.recall(gateway,req,4096,revision,'auto'))
     assert [x['id'] for x in result]==[old['id']] and meta['backfill_complete']
+
+def test_source_coherent_recall_expands_current_corrected_facts_from_measured_paraphrase():
+    """Actual MiniLM scores from the isolated Atlas Qwen4 diagnostic."""
+    import math
+    rows=[
+        {'id':1,'key':'project_atlas_name','text':"I'm planning a project called Project Atlas",'source_message_id':5},
+        {'id':2,'key':'project_atlas_manager','text':'Sarah is the project manager','source_message_id':5},
+        {'id':3,'key':'project_atlas_budget','text':'the budget is $10,200','source_message_id':7,'_source_ids':(5,7)},
+        {'id':4,'key':'project_atlas_deadline','text':'project atlas deadline: April 1','source_message_id':7,'_source_ids':(5,7)},
+        {'id':5,'key':'project_atlas_description','text':"We're building a forecasting application",'source_message_id':5},
+        {'id':6,'key':'unrelated_budget','text':'The museum budget is $23,000','source_message_id':9},
+        {'id':7,'key':'unrelated_later_fact','text':'The parking space is reserved','source_message_id':7+100},
+    ]
+    rows=[{**r,'kind':'fact','origin':'automatic','source_conversation_id':'atlas' if r['id']<=5 or r['id']==7 else 'museum','updated':r['id']} for r in rows]
+    vec=lambda score:[score,math.sqrt(1-score*score)]
+    scores=[.1564,.2187,.2848,.2802,.5263,.27,.24]
+    vectors=[[score]+[math.sqrt(1-score*score) if i==j else 0. for j in range(len(scores))] for i,score in enumerate(scores)]
+    selected=semantic.choose([1]+[0]*len(scores),rows,vectors,4096)
+    assert selected[0]['id']==5
+    assert {r['id'] for r in selected}=={1,2,3,4,5}
+    # Same-conversation but unrelated later turns cannot expand the group;
+    # no weak matches from the other project or a global threshold fallback.
+    assert len(semantic.choose([1]+[0]*len(scores),rows,vectors,2))==0
+
+
+def test_source_expansion_does_not_activate_without_a_semantic_anchor():
+    import math
+    rows=[{'id':i,'key':f'fact_{i}','text':f'The project has fact {i}.','kind':'fact',
+           'origin':'automatic','source_message_id':10,'source_conversation_id':'shared','updated':i}
+          for i in range(1,5)]
+    vec=lambda s:[s,math.sqrt(1-s*s)]
+    assert semantic.choose([1,0],rows,[vec(s) for s in [.29,.28,.27,.26]],4096)==[]
+
+
+def test_source_dependencies_of_current_notes_are_available_for_grouping(tmp_path):
+    file=tmp_path/'cohesion.db'
+    with sqlite3.connect(file) as c:
+        c.row_factory=sqlite3.Row
+        c.executescript("CREATE TABLE projects(id TEXT PRIMARY KEY); CREATE TABLE conversations(id TEXT PRIMARY KEY); CREATE TABLE messages(id INTEGER PRIMARY KEY);")
+        c.execute("INSERT INTO projects VALUES ('personal')")
+        c.execute("INSERT INTO conversations VALUES ('atlas')")
+        c.executemany("INSERT INTO messages VALUES (?)",[(5,),(7,)])
+        memory_store.schema(c)
+        note=memory_store.save(c,'personal','project_budget','The budget is $10,200',origin='automatic',conversation_id='atlas',message_id=7)
+        c.execute("INSERT INTO memory_source_dependencies VALUES (?,?)",(note['id'],5))
+        rows,_=semantic.corpus(c,'personal','fixture')
+        assert set(rows[0]['_source_ids'])=={5,7}

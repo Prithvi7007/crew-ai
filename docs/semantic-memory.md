@@ -96,17 +96,26 @@ facts, although an independently stated durable preference remains eligible.
 Current durable notes retain original conversation/message provenance in the
 assembled model context. Strong query-relevant current notes raise the semantic
 score floor for competing historical exchanges; weaker unrelated exchanges do
-not displace useful notes. Neither selection nor fallback searches keywords.
-Original transcripts excluded by retention policy remain excluded.
+not displace useful notes. A semantically relevant automatic note also admits
+bounded, indexed current notes originating from the same user statement, including
+derived corrections linked by their stored source dependencies. This one-hop
+expansion keeps related facts together even when a paraphrase matches only
+one property. Without a semantic anchor no group expands. No whole-conversation
+or keyword fallback is used. Original transcripts excluded by retention policy
+remain excluded.
 
 The final model prompt distinguishes scoped prior-chat recall from full
 transcript access. A contradictory blanket denial of memory is reconciled with
 the already retrieved data, without retrieving additional material.
 
-For runs with actual web results, the selected local model performs one
-source-grounded reconciliation before the answer is saved. Web sources are
-identified by their current-run labels; the reconciliation includes exact
-supporting excerpts and must not invent links or unsupported version
-identifiers. If evidence reconciliation is unavailable or inconsistent, the
-gateway presents literal returned excerpts rather than an unverified draft.
+For runs with actual web results, the selected local model independently
+writes a source-grounded final answer before it is saved. The unverified draft
+is deliberately excluded to prevent stale model claims from contaminating the
+final synthesis. Recent dialogue is reference context, not current evidence.
+The model selects exact source anchors first; the gateway validates citations,
+source title/excerpt quotes (preserving original whitespace), version identifiers
+and links against actual current-run results. At most one source-only repair
+is permitted after an invalid structured synthesis; no external calls are
+repeated. If evidence synthesis remains unavailable or inconsistent, the gateway
+presents literal returned excerpts rather than the unverified draft.
 This is a grounding boundary, not independent proof of every generated claim.

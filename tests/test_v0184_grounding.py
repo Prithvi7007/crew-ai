@@ -77,3 +77,27 @@ def test_memory_repair_request_includes_scoped_memory_but_no_tool_schema():
     assert '10,200' in messages[1]['content'] and 'atlas' in messages[1]['content']
     assert 'tools' not in messages[1]
     assert answer_grounding.memory_review_request('Question','Draft',memory(),16) is None
+
+
+def test_web_review_is_independent_of_a_known_bad_draft():
+    # The actual Qwen4 reviewer found 3.15.3 but repeated the stale draft
+    # 3.14.1 in a "correction to the draft" paragraph, invalidating its answer.
+    message=answer_grounding.review_request('Find latest stable Python',
+        'The latest stable release is Python 3.14.1 [W2].',
+        web()['sources'],{},8192)
+    assert message
+    assert '3.14.1 [W2]' not in message[1]['content']
+    assert '"draft"' not in message[1]['content']
+    assert list(answer_grounding.SCHEMA['properties'])==['anchors','answer']
+
+
+def test_quote_matches_retrieved_title_and_normalized_whitespace_without_invention():
+    sources=[{'kind':'web','label':'W1','name':'Python Release Python 3.15.3',
+              'url':'https://www.python.org/downloads/latest/python3.15/',
+              'text':'The maintenance release contains around 423\u00a0bugfixes and build improvements.'}]
+    payload={'answer':'Python 3.15.3 includes maintenance updates [W1].',
+             'anchors':[{'label':'W1','quote':'Python Release Python 3.15.3'},
+                        {'label':'W1','quote':'423 bugfixes and build improvements.'}]}
+    assert answer_grounding.valid_review(payload,sources)
+    payload['anchors'][1]['quote']='423 security vulnerabilities fixed'
+    assert not answer_grounding.valid_review(payload,sources)
