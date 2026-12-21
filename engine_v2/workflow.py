@@ -18,6 +18,8 @@ class State(TypedDict, total=False):
     started: float
     metrics: dict
     generation: int
+    tool_progress: int
+    stalled_rounds: int
     pending: list
     offered: dict
     query: str

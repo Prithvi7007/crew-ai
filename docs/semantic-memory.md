@@ -121,3 +121,34 @@ presents brief literal returned excerpts rather than the unverified draft.
 This is a grounding boundary, not independent proof of every generated claim.
 
 Connected search MCPs such as Exa can serve as the supported search route in Auto mode. Built-in SearXNG remains best-effort: an upstream block or empty result must be shown honestly, not filled with model knowledge.
+
+### v0.18.6: completeness and read progress
+
+Whenever a scoped recall snapshot contains durable notes or prior user exchanges,
+the finalization step evaluates every labeled recall item against the current
+request, not only when the draft incorrectly denies memory. A recall-only
+answer is rendered from the selected original evidence, including identifying
+context and current corrections; earlier user questions remain quotations, not
+personal facts. Ordinary calculations and new work preserve the original
+model response (including selected file contents and summarized earlier context),
+adding directly requested recalled facts if missing. A blanket false denial
+of supplied memory can instead trigger independent reconciliation.
+Selection still depends on the model's relevance judgment; a complete label
+inventory is not an independent guarantee that every judgment is correct.
+If the structured review cannot be validated, the app states the limitation
+rather than publishing the unchecked draft. The live semantic retrieval and
+source isolation mechanisms are unchanged.
+
+The engine reuses an identical reviewed MCP read's durable result within one
+run (only with matching arguments, connection/schema and live grant). Failed
+reads are not blindly repeated. Distinct reads and approval-gated operations
+retain their own receipts. Two no-progress selection rounds or 32 total rounds
+stop tool selection and synthesize the usable evidence, explicitly indicating
+partial or failed external results. In particular, successful tool results are
+not invalidated just because another reviewed read failed.
+
+The live release gate requires two independent runs of the original corrected
+Atlas cross-chat and Exa search/fetch prompts, including the independent
+official-source versions and citations, before the existing browser, DeepWiki,
+Microsoft Learn, scheduler/restart and account-isolation checks. No mock model
+or mock MCP provider can satisfy this gate.

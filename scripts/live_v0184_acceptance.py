@@ -36,7 +36,7 @@ FALSE_DENIAL = re.compile(
     r"(?:any |the )?(?:previous|prior|past|earlier|other) (?:chat|conversation|discussion)", re.I)
 
 
-def test_atlas(profile, embed_url):
+def test_atlas(profile, embed_url, *, require_complete_review=False):
     start=time.monotonic()
     profile.start(embed_url)
     profile.settings()
@@ -68,6 +68,12 @@ def test_atlas(profile, embed_url):
                   if re.search(r"sarah|10,?200|april 1|forecast",n["text"],re.I)),
               "Recalled facts lack original Atlas conversation provenance")
         response=run["response"]
+        if require_complete_review:
+            review=run["evidence"].get("grounding_review",{})
+            check(review.get("status")=="recall_evidence_checked" and review.get("mode")=="recall",
+                  "Final answer did not pass the independent recall completeness boundary")
+            check(bool(review.get("selected_labels")),
+                  "Independent reviewer did not select recalled evidence")
         check("sarah" in response.lower() and re.search(r"10,?200",response)
               and re.search(r"april\s+1(?:st)?\b",response,re.I) and "forecast" in response.lower(),
               "Actual Qwen4 final new-chat response omitted or changed a recalled fact")

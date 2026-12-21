@@ -18,8 +18,23 @@ def schema(c):
         message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,metrics_json TEXT NOT NULL)''')
 
 
+def payload_digest(payload):
+    return hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+
+
+def prior_read(c,run_id,payload):
+    # Lookup for a *new* model operation with identical arguments and grant
+    # binding. The caller must independently authorize access as a read.
+    row=c.execute("SELECT result_json FROM tool_operations WHERE run_id=? AND payload_sha256=? "
+                  "AND state IN ('completed','read_failed') ORDER BY created DESC LIMIT 1",
+                  (run_id,payload_digest(payload))).fetchone()
+    if not row or not row['result_json']:return None
+    receipt=json.loads(row['result_json'])
+    return receipt if receipt.get('kind') in ('mcp','mcp_read_failure') and receipt.get('risk')=='read' else None
+
+
 def claim(c,run_id,operation,payload):
-    digest=hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+    digest=payload_digest(payload)
     row=c.execute('SELECT * FROM tool_operations WHERE run_id=? AND operation=?',(run_id,operation)).fetchone()
     if row:
         if row['payload_sha256']!=digest:raise UnknownToolOutcome('Recorded tool inputs differ; start a new run explicitly.')
