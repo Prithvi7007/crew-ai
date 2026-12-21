@@ -101,7 +101,9 @@ def test_episodes(profile, other, embed_url, browser_executable=None):
                   "Browser failed to load saved episodic response")
             page.locator(".memory-result summary").click()
             expect(page.get_by_text("Relevant past conversations",exact=True)).to_be_visible()
-            expect(page.get_by_text(A1C,exact=True)).to_be_visible()
+            # The answer may quote the recalled question too; assert the actual
+            # source evidence, not an ambiguous page-wide text match.
+            expect(page.locator(".memory-result li").get_by_text(A1C,exact=True)).to_be_visible()
             page.locator(".memory-result li").filter(has_text=A1C).get_by_role("button",name="Open source chat",exact=True).click()
             expect(page.locator(".turn.user .body").first).to_have_text(A1C,timeout=15000)
             check(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),"Mobile source evidence overflow")
