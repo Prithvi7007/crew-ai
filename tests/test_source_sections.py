@@ -113,3 +113,12 @@ class Sections(unittest.TestCase):
         for url in ('https://example.org/path','http://127.1','http://0x7f.0.0.1'):
             self.assertNotIn(url,result['answer'])
         self.assertTrue(g.verify_section_receipt(result['answer'],result,rows))
+
+    def test_more_than_prior_section_ceiling_retained_and_receipt_verified(self):
+        payload={'sections':[{'text':f'Route detail {i}: Orlando nonstop fare $294.01',
+                             'sources':['M1']} for i in range(40)]}
+        result=g.checked_section_review(payload,self.packet)
+        self.assertEqual(len(result['sections']),40)
+        self.assertEqual(result['omitted'],0)
+        self.assertNotIn('maxItems',g.section_schema(self.packet)['properties']['sections'])
+        self.assertTrue(g.verify_section_receipt(result['answer'],result,self.rows))

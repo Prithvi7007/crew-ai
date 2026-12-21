@@ -18,8 +18,11 @@ class State(TypedDict, total=False):
     started: float
     metrics: dict
     generation: int
+    # Retained fields keep old V2 checkpoints readable; only the observation
+    # ledger drives the new policy.
     tool_progress: int
     stalled_rounds: int
+    execution_observations: dict
     pending: list
     offered: dict
     query: str
