@@ -70,8 +70,20 @@ async def embeddings(ollama,model,texts):
     return vectors
 
 
+
+def source_ids(row):
+    """Original user-statement provenance of a current automatic note.
+
+    No raw transcript is retrieved. Derived current values retain their source
+    dependencies, so a correction stays linked to the other facts originally
+    supplied together with it. Manual notes have no automatic source group.
+    """
+    if row.get('origin')!='automatic':return set()
+    return {n for n in (row.get('source_message_id'),*row.get('_source_ids',()))
+            if type(n) is int and n>0}
+
 def choose(query_vector, rows, vectors, budget):
-    """Select by cosine similarity only; standing preferences are scoped context."""
+    """Semantic anchors and bounded source-linked current facts; no keyword search."""
     scores={r['id']:sum(a*b for a,b in zip(query_vector,v)) for r,v in zip(rows,vectors)}
     vector_by_id={r['id']:v for r,v in zip(rows,vectors)}
     best=max(scores.values(),default=0)
@@ -84,6 +96,13 @@ def choose(query_vector, rows, vectors, budget):
         if (scores[ordered[0]]>=MIN_RELATIVE_SIMILARITY
                 and scores[ordered[0]]-scores[ordered[1]]>=MIN_RELATIVE_MARGIN):
             strong=[r for r in ranked if r['id']==ordered[0]]
+    # A semantic hit may describe just one property of a larger fact set.
+    # Expand only current, indexed sibling notes co-stated in an original user
+    # message (including correction dependencies), never every note from a
+    # conversation, unindexed notes, the raw old source, or lexical matches.
+    # Expansion is one hop from semantic anchors, not transitive across topics.
+    seed_sources=set().union(*(source_ids(r) for r in strong if r['kind']!='preference'))
+    siblings=[r for r in ranked if r not in strong and source_ids(r)&seed_sources]
     # Explicit standing preferences are scoped project context, not query
     # matches. Never append low-confidence facts merely because words match.
     preferences=[r for r in sorted(ranked,key=lambda r:(r.get('origin')=='manual',r['updated'],r['id']),reverse=True)
@@ -97,7 +116,7 @@ def choose(query_vector, rows, vectors, budget):
     # Deduplicate the recalled context, not the underlying stored notes.
     # Prefer explicit corrections; otherwise keep the newest near duplicate.
     distinct=[]
-    for r in strong+preferences:
+    for r in strong+preferences+siblings:
         match=next((i for i,p in enumerate(distinct) if duplicate(r,p)),None)
         if match is None:distinct.append(r)
         else:
@@ -120,11 +139,16 @@ def unpack(data,dimensions):
 def corpus(c,project_id,model):
     pid=memory_store.scope(c,project_id)
     rows=[];vectors={}
+    dependencies={}
+    for link in c.execute('''SELECT d.memory_id,d.message_id FROM memory_source_dependencies d
+        JOIN project_memories m ON m.id=d.memory_id WHERE m.project_id=?''',(pid,)):
+        dependencies.setdefault(link['memory_id'],[]).append(link['message_id'])
     for raw in c.execute("""SELECT m.*,v.vector AS embedding,v.dimensions AS embedding_dimensions
         FROM project_memories m LEFT JOIN project_memory_vectors v ON v.memory_id=m.id AND v.version=m.version AND v.model=?
         WHERE m.project_id=? ORDER BY m.updated DESC,m.id DESC""",(model,pid)):
         row=dict(raw);blob=row.pop('embedding');dim=row.pop('embedding_dimensions')
         if not memory_store.recallable(row,c):continue
+        row['_source_ids']=tuple(sorted(source_ids({**row,'_source_ids':dependencies.get(row['id'],[])})))
         rows.append(row)
         if blob is not None:
             try:vectors[row['id']]=unpack(blob,dim)
@@ -198,7 +222,7 @@ async def recall(gateway, req, budget, revision, mode, *, episode_budget=None):
         return result(chosen,{'method':'semantic','model':model,'candidates':len(compatible),
                        'indexed':len(compatible),'total':len(rows),'selected':len(chosen),
                        'backfill_complete':len(compatible)==len(rows),
-                       'ranking':'bounded cosine similarity + semantic deduplication'})
+                       'ranking':'bounded cosine similarity + source-linked current facts + semantic deduplication'})
 
     except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError,asyncio.TimeoutError,struct.error,sqlite3.Error):
         return unavailable('Local semantic embedding retrieval unavailable')
