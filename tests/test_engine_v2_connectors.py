@@ -153,6 +153,30 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
                     await manager.invoke(SID, "lookup", {})
                 self.assertNotIn(TOKEN, str(failure.exception))
             self.assertEqual(self.sessions[SID].calls, [("lookup", {})])
+            self.assertEqual(manager.snapshots,[])
+
+    async def test_tool_call_deadline_is_bounded_and_other_connectors_remain_active(self):
+        self.bindings[OTHER]=binding(OTHER)
+        self.sessions[OTHER]=FakeSession([tool()])
+        async def delayed(name,args):
+            self.sessions[SID].calls.append((name,args))
+            await asyncio.sleep(.2)
+            return {'content':[],'isError':False}
+        self.sessions[SID].invoke=delayed
+        async with c.open_catalogs() as manager:
+            with patch.object(c,'_tool_timeout_seconds',return_value=.05):
+                await manager.prepare_invoke(SID,'lookup')
+                with self.assertRaises(c.ConnectorUnavailable):
+                    await manager.invoke(SID,'lookup',{})
+            self.assertEqual([item.server_id for item in manager.snapshots],[OTHER])
+            await manager.prepare_invoke(OTHER,'lookup')
+            self.assertFalse((await manager.invoke(OTHER,'lookup',{}))['isError'])
+            self.assertEqual(self.sessions[SID].calls,[('lookup',{})])
+
+    async def test_operator_timeout_configuration_is_bounded(self):
+        for raw,expected in [('1',1),('300',300),('0',120),('301',120),('bad',120)]:
+            with patch.dict(os.environ,{'CREW_MCP_TOOL_TIMEOUT_SECONDS':raw}):
+                self.assertEqual(c._tool_timeout_seconds(),expected)
 
 
 class TrustedConfigTests(unittest.TestCase):
@@ -232,6 +256,43 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OfficialSdkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sequential_slow_calls_outlive_discovery_deadline(self):
+        requests = []
+        async def responder(request):
+            msg=json.loads(request.content); method=msg['method']; requests.append(method)
+            if method=='initialize':
+                result={'protocolVersion':msg['params']['protocolVersion'], 'capabilities':{'tools':{}},
+                        'serverInfo':{'name':'slow fixture','version':'1'}}
+            elif method=='notifications/initialized':
+                return httpx.Response(202,stream=RawStream([]))
+            elif method=='tools/list':
+                result={'tools':[tool('first'),tool('second')]}
+            elif method=='tools/call':
+                # Exceeds the test's intentionally short discovery deadline.
+                await asyncio.sleep(.4)
+                self.assertEqual(request.extensions['timeout']['read'],1)
+                result={'content':[{'type':'text','text':msg['params']['name']}],
+                        'structuredContent':{'ok':True},'isError':False}
+            else:raise AssertionError(method)
+            return httpx.Response(200,headers={'Content-Type':'application/json'},
+                stream=RawStream([json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}).encode()]))
+        async def target(endpoint):
+            return 'https://8.8.8.8/mcp','mcp.example.com'
+        with patch.dict(sys.modules,{'mcp_direct':SimpleNamespace(target=target)}), \
+             patch.dict(os.environ,{'CREW_MCP_TOOL_TIMEOUT_SECONDS':'1'}), \
+             patch.object(c,'MAX_CATALOG_SECONDS',.3), \
+             patch.object(c,'DISCOVERY_REQUEST_SECONDS',.2), \
+             patch.object(c,'_configured',return_value=({SID:binding()},[])), \
+             patch.object(c.httpx,'AsyncHTTPTransport',return_value=httpx.MockTransport(responder)):
+            async with c.open_catalogs() as manager:
+                for name in ('first','second'):
+                    await manager.prepare_invoke(SID,name)
+                    result=await manager.invoke(SID,name,{})
+                    self.assertEqual(result['content'][0]['text'],name)
+        self.assertEqual(requests.count('tools/call'),2)
+        self.assertEqual(requests.count('tools/list'),3)
+        self.assertEqual(requests.count('initialize'),1)
+
     async def test_public_connection_setup_and_official_sdk_reuse_persisted_empty_token(self):
         import mcp_direct as direct
         requests=[]

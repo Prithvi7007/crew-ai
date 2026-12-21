@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from test_browser import browser_page, ollama_control, running_app
+from test_browser import browser_page, ollama_control, running_app, wait_for_browser_value
 
 pytestmark = pytest.mark.browser
 
@@ -127,7 +127,7 @@ def test_old_search_response_cannot_replace_newer_results(browser_page):
     expect(page.get_by_role('button', name='Newer result', exact=True)).to_be_visible()
     wait_held(page, pending)
     pending['older'].fulfill(json=[{'id': 'older', 'title': 'Stale result', 'model': 'small-test-model', 'updated': 1}])
-    page.wait_for_function('window.__olderAborted || window.__olderResponse?.bodyUsed')
+    wait_for_browser_value(page, 'window.__olderAborted || window.__olderResponse?.bodyUsed')
     render_boundary(page)
     expect(page.locator('#history button')).to_have_text(['Newer result'])
 

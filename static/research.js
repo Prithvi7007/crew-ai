@@ -253,16 +253,41 @@
     const old=parent.querySelector('.memory-result');
     const wasOpen=old?.open || false;
     old?.remove();
-    if(!memory || (!memory.capture_status && !(memory.used||[]).length && !(memory.saved||[]).length && !memory.summary && !(memory.warnings||[]).length && !Object.keys(memory.capture_metrics||{}).length && !Object.keys(memory.summary_metrics||{}).length))return;
+    if(!memory || (!memory.capture_status && !(memory.used||[]).length && !(memory.saved||[]).length && !(memory.episodes||[]).length && !memory.episodic_retrieval && !memory.summary && !(memory.warnings||[]).length && !Object.keys(memory.capture_metrics||{}).length && !Object.keys(memory.summary_metrics||{}).length))return;
     const details=node('details',undefined,'memory-result');
     details.open=wasOpen;
     const capturePending=memory.capture_status==='queued' || memory.capture_status==='running';
     const captureLabel=capturePending?' · capture pending':memory.capture_status==='skipped'?' · capture skipped':memory.capture_status==='failed'?' · capture failed':'';
-    details.append(node('summary',`Memory · ${(memory.used||[]).length} used · ${(memory.saved||[]).length} saved${captureLabel}`));
+    details.append(node('summary',`Memory · ${(memory.used||[]).length} used · ${(memory.saved||[]).length} saved${(memory.episodes||[]).length ? ' · '+memory.episodes.length+' past exchanges' : ''}${captureLabel}`));
     if(capturePending)details.append(node('p','Your response is saved. Automatic memory capture runs when inference is idle.'));
     for(const [label,items] of [['Recalled project facts',memory.used||[]],['Saved from your message',memory.saved||[]]]) {
       if(!items.length)continue;details.append(node('b',label));const list=node('ul');
       for(const item of items)list.append(node('li',item.key+': '+item.text));details.append(list);
+    }
+    if((memory.episodes||[]).length){
+      details.append(node('b','Relevant past conversations'));
+      const list=node('ul');
+      for(const episode of memory.episodes){
+        const item=node('li');
+        item.append(node('p',episode.user_text||''));
+        if(episode.answer)item.append(node('small','Prior reply: '+episode.answer));
+        const open=node('button','Open source chat','episode-source');
+        open.type='button';
+        const sourceProject=projectId();
+        open.onclick=()=>{
+          const ui=globalThis.CrewChatUI;
+          if(projectId()!==sourceProject || !ui)return;
+          if(!ui.canNavigate()){ui.status('Finish or stop the current response before opening another chat.');return;}
+          ui.openChat(episode.conversation_id);
+        };
+        item.append(open);
+        list.append(item);
+      }
+      details.append(list);
+    }
+    if(memory.episodic_retrieval){
+      const e=memory.episodic_retrieval;
+      details.append(node('small',(e.method==='semantic'?'Past conversations: semantic retrieval ('+e.indexed+'/'+e.total+' indexed)':e.method==='disabled'?'Past conversations: disabled':'Past conversations: semantic unavailable')+(e.reason?' · '+e.reason:'')));
     }
     if(memory.summary)details.append(node('p','Earlier conversation summary (model-generated'+(memory.summary.truncated?', shortened':'')+'): '+memory.summary.summary),node('small',`Source messages ${memory.summary.from_message_id}–${memory.summary.through_message_id}`));
     if(memory.retrieval){

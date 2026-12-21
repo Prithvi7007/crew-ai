@@ -7,9 +7,7 @@ the model on CPU, producing normalized 384-dimensional vectors. It is
 English-oriented. Qwen's inference provider and residency are unchanged.
 
 The service is shared by the two private profiles but stateless: it receives
-a bounded batch and returns only the corresponding embeddings. No note text,
-vectors, prompts, or account information are logged or stored by the
-embedding service. The profile-specific application databases retain their
+a bounded batch and returns only the corresponding embeddings. No note or episodic user excerpt text, vectors, prompts, or account information are logged or stored by the embedding service. The profile-specific application databases retain their
 own vector indexes. Native networking restrictions prevent the serving
 process from opening any new socket; it accepts connections on its single
 loopback listener. Never proxy this port through a reverse proxy.
@@ -88,7 +86,7 @@ Restart the idle profiles individually. Check each one's memory retrieval
 metadata reports semantic recall, with the expected model and indexing
 progress, and verify a paraphrase in a new chat recalls the appropriate
 approved note but not the other profile's note. The first query may index
-existing notes in bounded batches; this is not a full historical chat index.
+existing notes and eligible historical user exchanges in bounded batches. The existing idle memory-maintenance worker also incrementally indexes eligible completed exchanges. See [semantic memory retrieval](../docs/semantic-memory.md) for per-mode eligibility, privacy, and partial-coverage behavior.
 Enable the service at boot only after acceptance.
 
 If the endpoint is missing or unhealthy, response evidence reports

@@ -5,7 +5,7 @@ import time
 from urllib.parse import urlparse
 
 import pytest
-from test_browser import browser_page, running_app, ollama_control
+from test_browser import browser_page, running_app, ollama_control, wait_for_browser_value
 
 pytestmark = pytest.mark.browser
 
@@ -137,7 +137,7 @@ def test_orion_keeps_v2_dialogue_across_commit_capture_activity_and_reload(v2_br
     page.locator('#send').click()
     expect(page.locator('#status')).to_have_text('Saved to history', timeout=20000)
     activity_hold[0].continue_()
-    page.wait_for_function('window.__oldActivityRead')
+    wait_for_browser_value(page, 'window.__oldActivityRead')
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     assert page.evaluate('CrewChatUI.cid()') == cid
     expect(page.locator('.turn.user .body')).to_have_text(ORION)

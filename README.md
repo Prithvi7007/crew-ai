@@ -2,7 +2,7 @@
 
 CREW AI is a private assistant powered by your existing local inference provider, with a FastAPI gateway, LangGraph, SQLite persistence, and a clean browser interface.
 
-**v0.18.2** is a single corrective release for conversational continuity, semantic project memory, credential-optional hosted HTTPS MCP connections, and scheduled-task acceptance. It retains the two isolated accounts and eight-character minimum password policy. The v0.18.0 design focuses on Chat, Memory, Tools, Tasks, and Settings. New browser chats select Engine V2 when the enabled runtime is available. The two-account installation runs the same code in two separately authenticated, privately stored runtime profiles while sharing the existing model backend. Production is not changed by a source release.
+**v0.18.3** adds semantic cross-conversation episodic recall, resilient hosted MCP execution and live private web search provisioning to the existing conversation continuity, semantic facts, two-profile isolation and persistent tasks. It retains the two isolated accounts and eight-character minimum password policy. The v0.18.0 design focuses on Chat, Memory, Tools, Tasks, and Settings. New browser chats select Engine V2 when the enabled runtime is available. The two-account installation runs the same code in two separately authenticated, privately stored runtime profiles while sharing the existing model backend. Production is not changed by a source release.
 
 Read [the v0.18.0 release guide](docs/crew-ai-simple-0.18.0.md) first for the new workflow, deployment boundaries, and acceptance checklist. The historical sections below explain preserved legacy APIs and previous capabilities, not the current default UI.
 

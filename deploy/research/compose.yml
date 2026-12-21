@@ -8,7 +8,21 @@ services:
       - ./settings.yml:/etc/searxng/settings.yml:ro
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?Generate a private instance secret}
+      SEARXNG_BASE_URL: http://127.0.0.1:8087/
+      # Current Granian images must bind IPv4 in the container and must not
+      # try to modify ownership of the host's immutable configuration.
+      GRANIAN_HOST: "0.0.0.0"
+      FORCE_OWNERSHIP: "false"
+    user: searxng:searxng
+    tmpfs:
+      - /var/cache/searxng:size=64m,mode=1777,nosuid,nodev,noexec
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 512m
     cpus: 1.0
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"

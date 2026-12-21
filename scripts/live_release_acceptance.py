@@ -77,8 +77,9 @@ def poll(fetch, predicate, timeout, label):
 
 
 class Profile:
-    def __init__(self, directory, name):
+    def __init__(self, directory, name, search_url=None):
         self.directory = directory
+        self.search_url = search_url
         directory.mkdir(mode=0o700)
         self.db_path = directory / "acceptance.sqlite"
         self.user, self.password = "acceptance-" + name, secrets.token_urlsafe(32)
@@ -109,6 +110,8 @@ class Profile:
                 CREW_AUTO_CONTEXT_MAX="8192", CREW_MODEL_IDLE_SECONDS="120",
                 CREW_MODEL_TOTAL_SECONDS="240", PYTHONUNBUFFERED="1",
             )
+            if self.search_url:
+                env["CREW_SEARCH_URL"] = self.search_url
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "uvicorn", "app:app", "--fd", str(listener.fileno()),
                  "--no-access-log", "--log-level", "critical", "--timeout-graceful-shutdown", "8"],
@@ -180,10 +183,10 @@ class Profile:
         return run
 
     def chat(self, prompt, *, conversation=None, project=PROJECT, mode="off", allow_pending=False,
-             context=8192, output_tokens=512):
+             context=8192, output_tokens=512, web_search=False):
         body = {"request_key": uuid4().hex, "chat": {
             "model": MODEL, "content": prompt, "project_id": project,
-            "execution_engine": "v2", "tool_mode": mode, "context": context,
+            "execution_engine": "v2", "tool_mode": mode, "context": context, "web_search": web_search,
             "output_tokens": output_tokens, "context_mode": "summary", "think": False,
             "generation_mode": "manual",
         }}
@@ -368,10 +371,10 @@ def browser_orion(profile, state, executable):
                       "Browser request froze incorrect conversation history or memory policy")
                 # The submission has been observed, and we wait for the actual
                 # UI to load the committed conversation (not a stale prior status).
-                page.wait_for_function("""() => {
-                    const status=document.getElementById('status')?.textContent || '';
-                    return status==='Saved to history' || /^(failed|cancelled|interrupted|Waiting for your approval)/.test(status);
-                }""", timeout=300000)
+                # Locator assertions poll DOM text without CSP-blocked eval.
+                expect(page.locator("#status")).to_have_text(
+                    re.compile(r"^(Saved to history|failed|cancelled|interrupted|Waiting for your approval)"),
+                    timeout=300000)
                 expect(page.locator("#status")).to_have_text("Saved to history", timeout=10000)
                 expect(page.locator("#send")).to_be_enabled()
                 expect(page.locator(".turn.user .body")).to_have_count(i + 1)
@@ -391,8 +394,8 @@ def browser_orion(profile, state, executable):
                     # must survive an actual reload of the restored chat.
                     page.reload(wait_until="domcontentloaded")
                     expect(page.locator("#send")).to_be_enabled()
-                    page.wait_for_function("(id) => globalThis.CrewChatUI?.cid() === id", arg=cid,
-                                           timeout=20000)
+                    poll(lambda: page.evaluate("globalThis.CrewChatUI?.cid()"),
+                         lambda selected: selected == cid, 20, "Restored browser conversation")
                     expect(page.locator(".turn.user .body")).to_have_count(2)
                     expect(page.locator(".turn.assistant .body")).to_have_count(2)
                     # Generation settings are controls rather than the chat

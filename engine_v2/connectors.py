@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import timedelta
 import logging
+import os
 
 import httpx
 from mcp import ClientSession
@@ -26,12 +27,26 @@ MAX_CONNECTORS = 8
 MAX_TOOLS = 256
 MAX_PAGES = 8
 MAX_CATALOG_SECONDS = 35
+DISCOVERY_REQUEST_SECONDS = 8
+DEFAULT_TOOL_SECONDS = 120
+MAX_TOOL_SECONDS = 300
 PUBLIC_REQUEST_LIMIT = 65536
 PUBLIC_RESPONSE_LIMIT = 262144
 
 
 class ConnectorUnavailable(ValueError):
     """A sanitized diagnostic, independent of server-controlled error text."""
+
+
+def _tool_timeout_seconds():
+    """Operator-controlled bounded deadline, never part of a tool's arguments."""
+    try:
+        seconds = int(os.environ.get("CREW_MCP_TOOL_TIMEOUT_SECONDS", DEFAULT_TOOL_SECONDS))
+        if 1 <= seconds <= MAX_TOOL_SECONDS:
+            return seconds
+    except (ValueError, TypeError):
+        pass
+    return DEFAULT_TOOL_SECONDS
 
 
 @dataclass(frozen=True)
@@ -193,23 +208,30 @@ async def _open_session(binding):
 
     if binding.endpoint == LOCAL:
         raise ConnectorUnavailable("Development Bridge is not a product connector")
+    tool_timeout = _tool_timeout_seconds()
     if binding.endpoint.startswith("package:"):
         from .package_worker import open_sdk_session
         async with open_sdk_session(binding.endpoint,binding.token) as session:
-            yield McpSession(_BoundedSession(session),sensitive_values=(binding.token,))
+            yield McpSession(_BoundedSession(session),sensitive_values=(binding.token,),
+                             invoke_timeout_seconds=tool_timeout)
         return
     url, hostname = await mcp_direct.target(binding.endpoint)
     transport = _PinnedTransport(url, hostname, binding.token)
-    timeout = 8
+    # A hosted tool may need much longer than discovery to return its first
+    # response. Set the HTTP read-inactivity limit to accommodate that work;
+    # connection, writes, initialization and catalog requests stay short.
+    timeout = httpx.Timeout(DISCOVERY_REQUEST_SECONDS,
+                            read=max(DISCOVERY_REQUEST_SECONDS, tool_timeout))
     async with httpx.AsyncClient(transport=transport, timeout=timeout,
                                  trust_env=False, follow_redirects=False) as client:
         async with streamable_http_client(url, http_client=client) as (read, write, _):
             async with ClientSession(read, write,
-                                     read_timeout_seconds=timedelta(seconds=timeout)) as session:
+                                     read_timeout_seconds=timedelta(seconds=DISCOVERY_REQUEST_SECONDS)) as session:
                 initialized=await session.initialize()
                 if "development bridge" in initialized.serverInfo.name.lower():
                     raise ConnectorUnavailable("Development Bridge is not a product connector")
-                yield McpSession(_BoundedSession(session), sensitive_values=(binding.token,))
+                yield McpSession(_BoundedSession(session), sensitive_values=(binding.token,),
+                                 invoke_timeout_seconds=tool_timeout)
 
 
 def _secret_bearing(value, token):
@@ -293,9 +315,16 @@ class ConnectorManager:
     """Turn-owned initialized sessions; no network destination in invoke inputs."""
     def __init__(self, live, diagnostics):
         self._live = live
-        self.snapshots = [deepcopy(item.snapshot) for item in live.values()]
         self.diagnostics = diagnostics
         self._closed = False
+
+    @property
+    def snapshots(self):
+        # Do not keep offering a session invalidated by a transport failure.
+        # Already-received durable results remain separate from this catalog.
+        if self._closed:
+            return []
+        return [deepcopy(item.snapshot) for item in self._live.values() if item.active]
 
     def _verified(self, server_id, tool_name):
         item = self._live.get(server_id)
@@ -343,7 +372,7 @@ class ConnectorManager:
             raise ConnectorUnavailable("MCP tool contract changed since discovery")
         marker = _private_sdk.set(True)
         try:
-            async with asyncio.timeout(MAX_CATALOG_SECONDS):
+            async with asyncio.timeout(_tool_timeout_seconds()):
                 return await item.session.invoke(tool_name, arguments)
         except Exception:
             # Dispatch might have occurred: do not retry or reinterpret as safe.
