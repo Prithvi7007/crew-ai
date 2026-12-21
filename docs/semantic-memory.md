@@ -200,8 +200,13 @@ Schema. The server validates each section against its own selected source
 records, renders its citation labels, and records exact receipt anchors and a
 packet hash. It never asks the model to generate passage IDs or quotes.
 Duplicate MCP structured/text JSON forms are collapsed for model presentation;
-original durable receipts remain intact. Invalid versions, missing or
-unknown source IDs and unsupported links are rejected per section. Other
+original durable receipts remain intact. Invalid versions and missing or
+unknown source IDs are rejected per section. The model writes prose and
+chooses source records only; the backend removes model-generated link
+destinations and renders deduplicated public URLs from retained sections'
+bounded source records. Links are limited to eight per cited record and
+reconstructed during receipt verification; no new URLs are fetched. An
+invalid model link no longer discards otherwise supported prose. Other
 valid sections survive, with an explicit omission notice. If no section is
 usable, one bounded source-only retry is allowed; then show a clear
 limitation and leave raw results in the expandable source cards. This proves

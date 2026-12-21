@@ -51,3 +51,65 @@ class Sections(unittest.TestCase):
         result=g.checked_section_review({'sections':[{'text':'Invented claim','sources':['M999']}]},self.packet)
         self.assertEqual(result['answer'],'')
         self.assertEqual(result['omitted'],1)
+
+    def test_backend_renders_exact_links_without_discarding_valid_prose(self):
+        rows=[{'label':'M1','kind':'mcp','name':'official','text':json.dumps({
+            'content':[{'type':'text','text':'Latest stable release Aster 2.9.0.\nURL: https://example.org/releases/2.9.0\nNew feature: parallel execution.'}],
+            '_meta':{'url':'https://hidden.example/private'},'isError':False})},
+            {'label':'M2','kind':'mcp','name':'other','text':'https://other.example/docs'}]
+        packet=g.evidence_packet(g.source_views(rows))
+        result=g.checked_section_review({'sections':[
+            {'text':'The latest stable version is [2.9.0](https://invented.example/release). It adds parallel execution.\nSource: https://wrong.example/news',
+             'sources':['M1']}]},packet)
+        self.assertEqual(result['omitted'],0)
+        self.assertIn('latest stable version is 2.9.0',result['answer'])
+        self.assertIn('parallel execution',result['answer'])
+        self.assertIn('](https://example.org/releases/2.9.0)',result['answer'])
+        for url in ('invented.example','wrong.example','other.example','hidden.example'):
+            self.assertNotIn(url,result['answer'])
+        self.assertTrue(g.verify_section_receipt(result['answer'],result,rows))
+        self.assertFalse(g.verify_section_receipt(result['answer'].replace('example.org','forged.example'),result,rows))
+
+    def test_backend_strips_unsafe_model_links_but_checks_remaining_facts(self):
+        rows=[{'label':'M1','kind':'mcp','name':'official','text':'Latest stable release Aster 2.9.0. https://example.org/official https://127.0.0.1/private https://alice:secret@example.org/private'}]
+        packet=g.evidence_packet(g.source_views(rows))
+        result=g.checked_section_review({'sections':[
+            {'text':'Aster 2.9.0 is current. [Guide](https:/invented.example/path) [Help](javascript:alert(1))', 'sources':['M1']},
+            {'text':'Aster 9.9.9 is latest. [Official](https://example.org/official)', 'sources':['M1']},
+            {'text':'[Guide](https://invented.example)', 'sources':['M1']}]},packet)
+        self.assertEqual(result['omitted'],2)
+        self.assertIn('Aster 2.9.0 is current',result['answer'])
+        self.assertNotIn('9.9.9',result['answer'])
+        for value in ('invented.example','javascript:','127.0.0.1','alice:secret'):
+            self.assertNotIn(value,result['answer'])
+        self.assertTrue(g.verify_section_receipt(result['answer'],result,rows))
+
+    def test_server_links_are_deduplicated_and_limited_to_retained_bounded_sources(self):
+        rows=[{'label':'M1','kind':'web','name':'Official','url':'https://example.org/official',
+               'text':'The release adds parallel execution.'},
+              {'label':'M2','kind':'mcp','name':'Official','text':'Parallel execution. https://example.org/official https://example.org/extra'},
+              {'label':'M3','kind':'mcp','name':'Unselected','text':'https://example.org/unselected'}]
+        bounded=[rows[0],{**rows[1],'text':'Parallel execution. https://example.org/official'},rows[2]]
+        packet=g.evidence_packet(bounded)
+        result=g.checked_section_review({'sections':[
+            {'text':'Parallel execution is supported.', 'sources':['M1','M2']},
+            {'text':'Parallel execution improves throughput.', 'sources':['M2']}]},packet)
+        self.assertEqual(result['omitted'],0)
+        self.assertEqual(result['answer'].count('](https://example.org/official)'),1)
+        self.assertNotIn('https://example.org/extra',result['answer'])
+        self.assertNotIn('https://example.org/unselected',result['answer'])
+        self.assertTrue(g.verify_section_receipt(result['answer'],result,rows))
+
+    def test_server_does_not_invent_truncated_or_browser_normalized_private_links(self):
+        rows=[{'kind':'web','label':'W1','name':'Official','url':'https://example.org/real.',
+               'text':'Parallel execution support.'},
+              {'kind':'mcp','label':'M1','name':'Docs','text':'Parallel execution support. '
+               'https://example.org/path(foo) http://127.1/private http://0x7f.0.0.1/private'}]
+        result=g.checked_section_review({'sections':[
+            {'text':'Parallel execution is supported.', 'sources':['W1','M1']}]},
+            g.evidence_packet(rows))
+        self.assertEqual(result['omitted'],0)
+        self.assertIn('](https://example.org/real.)',result['answer'])
+        for url in ('https://example.org/path','http://127.1','http://0x7f.0.0.1'):
+            self.assertNotIn(url,result['answer'])
+        self.assertTrue(g.verify_section_receipt(result['answer'],result,rows))
