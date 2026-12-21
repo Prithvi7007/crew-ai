@@ -564,7 +564,7 @@ class Ports:
         if external:
             writer({'type':'workflow','step':'Synthesizing answer from current tool evidence'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
-            reason=None;accepted=False
+            reason=None;accepted=False;version_details=[]
             # One source-only repair is allowed when the model returns an
             # invalid structured answer. It never repeats external tool calls,
             # reuses the unsupported draft, or treats a failed review as proof.
@@ -586,6 +586,8 @@ class Ports:
                     # supplied to this model call, never omitted raw material.
                     supplied=json.loads(review[-1]['content'])['sources']
                     anchors,reason=answer_grounding.checked_review(payload,supplied,prepared=True)
+                    version_details=(answer_grounding.version_diagnostics(payload,supplied)
+                                     if reason in ('unsupported_version','version_source_mismatch') else [])
                     if reason is None:
                         answer=payload['answer']
                         evidence['grounding_review']={'status':'source_anchors_checked','anchors':anchors,'attempts':attempt+1}
@@ -596,6 +598,7 @@ class Ports:
                     reason='invalid_structured_review'
             if not accepted:
                 evidence['grounding_review']={'status':'review_unavailable','reason':reason,'attempts':attempt+1}
+                if version_details:evidence['grounding_review']['version_diagnostics']=version_details
                 answer='Tool results were retrieved, but I could not produce a supported synthesis.'
         elif has_recall and not evidence.get('external_attempts'):
             writer({'type':'workflow','step':'Checking answer completeness against recalled conversations'})

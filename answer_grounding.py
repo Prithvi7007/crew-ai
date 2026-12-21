@@ -8,10 +8,12 @@ from web_research import public_url
 # applies to version-like identifiers in any domain, not a specific provider.
 _VERSION = re.compile(r'(?<![\w.])v?(\d+(?:\.\d+){2,})(?![\w]|\.\d)', re.I)
 _SHORT_VERSION = re.compile(r'(?i)(?:\bv(?=\d)|\b(?:version|release)\s*[:=]?\s*)(\d+\.\d+)(?![\w]|\.\d)')
+_SHORT_RELEASE = re.compile(r'\b(?:latest|newest|current)\s+(?:stable\s+)?(?:release|version)\b[^.!?\n]{0,80}?\b(\d+\.\d+)(?!\d|\.\d)',re.I)
+_SHORT_RELEASE_REVERSE = re.compile(r'(?<![\w.])(\d+\.\d+)(?!\d|\.\d)\s+(?:is|as)\s+(?:the\s+)?(?:latest|newest|current)\s+(?:stable\s+)?(?:release|version)',re.I)
 _VERSION_LITERAL = re.compile(r'(?<![\w.])v?(\d+(?:\.\d+)+)(?![\w]|\.\d)',re.I)
 _CITES = re.compile(r'\[([FGMW]\d+(?:\s*[,;]\s*[FGMW]\d+)*)\]')
-_LATEST = re.compile(r'\b(?:latest|newest|current)\b[^.!?\n]{0,100}?\b(\d+(?:\.\d+){2,})\b',re.I)
-_LATEST_REVERSE = re.compile(r'\b(\d+(?:\.\d+){2,})\b[^.!?\n]{0,65}?\b(?:is|as)\s+(?:the\s+)?(?:latest|newest|current)\s+stable\s+(?:release|version)',re.I)
+_LATEST = re.compile(r'\b(?:latest|newest|current)\b[^.!?\n]{0,100}?\b(\d+(?:\.\d+)+)\b',re.I)
+_LATEST_REVERSE = re.compile(r'\b(\d+(?:\.\d+)+)\b[^.!?\n]{0,65}?\b(?:is|as)\s+(?:the\s+)?(?:latest|newest|current)\s+stable\s+(?:release|version)',re.I)
 _URL = re.compile(r"https?://[^\s<>()\[\]\"'\\]+",re.I)
 _MARKDOWN_LINK = re.compile(r"\[[^\]\n]+\]\(([^)\n]+)\)")
 _EXTERNAL = frozenset(('mcp','github','web'))
@@ -44,8 +46,9 @@ def citations(text):
 
 
 def versions(text):
-    clean=_URL.sub('',text)
-    return set(_VERSION.findall(clean)) | set(_SHORT_VERSION.findall(clean))
+    clean=re.sub(r'[*_`#]','',_URL.sub('',text))
+    return (set(_VERSION.findall(clean)) | set(_SHORT_VERSION.findall(clean))
+            | set(_SHORT_RELEASE.findall(clean)) | set(_SHORT_RELEASE_REVERSE.findall(clean)))
 
 
 def version_literals(text):
@@ -116,6 +119,28 @@ def source_urls(sources):
     return urls
 
 
+def claim_scopes(answer):
+    """Sentence/line scopes with postfix citations kept on their claims."""
+    scopes=[]
+    for part in re.split(r'\n+|(?<=[.!?])\s+',answer):
+        part=part.strip()
+        if not part:continue
+        prefix=re.match(r'(?:\[[FGMW]\d+(?:\s*[,;]\s*[FGMW]\d+)*\]\s*)+',part)
+        if prefix and scopes and (not part[prefix.end():].strip(' .;,:') or scopes[-1][-1:] in '.!?'):
+            scopes[-1]+=' '+prefix.group().strip()
+            part=part[prefix.end():].lstrip(' .;,:')
+        if part:scopes.append(part)
+    return scopes
+
+
+def compatible_release(claim,reference):
+    # A series-level statement (3.15) does not establish which patch is
+    # current (3.15.3), nor contradict a separately evidenced patch in it.
+    # Exact same-precision versions must still match.
+    a,b=claim.split('.'),reference.split('.')
+    return a[:min(len(a),len(b))]==b[:min(len(a),len(b))]
+
+
 def version_supported(answer,sources,*,prepared=False):
     rows=sources if prepared else source_views(sources)
     by_label={s['label']:s for s in rows}
@@ -131,10 +156,10 @@ def version_supported(answer,sources,*,prepared=False):
     clean=re.sub(r'[*_`#]','',_URL.sub('',answer))
     claimed={m.group(1) for m in _LATEST.finditer(clean) if not re.search(r'\bmajor\b|\bpre[- ]?release\b',m.group(),re.I)}
     claimed.update(m.group(1) for m in _LATEST_REVERSE.finditer(clean))
-    if len(web)==len(rows) and len(latest)==1 and len(claimed)==1 and not claimed<=latest:return False
+    if len(web)==len(rows) and len(latest)==1 and len(claimed)==1 and not compatible_release(next(iter(claimed)),next(iter(latest))):return False
     # A version attached to a source must exist in that source, not just
     # somewhere in the current response or the previous conversation.
-    for para in re.split(r'\n+|(?<=[.!?])\s+',answer):
+    for para in claim_scopes(answer):
         refs=citations(para)
         if not any(label.startswith(('W','G','M')) for label in refs):continue
         available=set().union(*(version_literals(by_label[label]['text']+' '+by_label[label].get('name',''))
@@ -150,7 +175,7 @@ def version_supported(answer,sources,*,prepared=False):
         selected_claim={m.group(1) for m in _LATEST.finditer(plain)
                         if not re.search(r'\bmajor\b|\bpre[- ]?release\b',m.group(),re.I)}
         selected_claim.update(m.group(1) for m in _LATEST_REVERSE.finditer(plain))
-        if len(selected_latest)==len(selected_claim)==1 and not selected_claim<=selected_latest:return False
+        if len(selected_latest)==len(selected_claim)==1 and not compatible_release(next(iter(selected_claim)),next(iter(selected_latest))):return False
     return True
 
 
@@ -177,6 +202,8 @@ REVIEW_SYSTEM=(
     'Use only URLs supplied with actual sources, never invent links. '
     'When the user requests clickable source links, include those exact URLs in Markdown links. '
     'Use one or more exact short quotes for every cited source, including MCP, GitHub and web results. '
+    'Every claimed release/version identifier must occur verbatim in its own cited source; '
+    'quote the actual current-version statement as well as substantive features. Omit extraneous unsupported version numbers. '
     'Cite each relevant current result when the user asks for multiple searches or tools. '
     'Do not add unrequested facts from prior answers; do not invent a result after a failed read. '
     'Use supplied actual local execution results for requested calculations or artifacts, and distinguish them from external source citations. '
@@ -214,6 +241,8 @@ def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(
     system=REVIEW_SYSTEM
     if feedback:
         system+=' A previous synthesis did not pass the source consistency check ('+feedback+'). Select the exact supporting evidence again and answer directly without discussing that check.'
+        if feedback in ('unsupported_version','version_source_mismatch'):
+            system+=' Rebuild each product or subject separately from its own cited source. State only exact current version identifiers found in that source. Do not include historical, dependency, or comparison version numbers unless the request requires them and the cited source supports them.'
     def message(rows):
         return [{'role':'system','content':system},
                 {'role':'user','content':json.dumps({**base,'recent_history':recent,'sources':rows},ensure_ascii=False,separators=(',',':'))}]
@@ -254,6 +283,32 @@ def exact_anchor(quote,source):
     return None
 
 
+def exact_version_anchors(source,wanted):
+    """Index requested literal versions in the supplied source exactly once.
+
+    Feature quotes remain required from the model; this only completes a
+    missing numeric anchor in the claim's own cited source.
+    """
+    wanted={v for v in wanted if len(v)<=64}
+    found={}
+    for field in ('name','text'):
+        raw=source.get(field)
+        if not isinstance(raw,str):continue
+        masked=_URL.sub(lambda m:' '*len(m.group()),raw)
+        for match in _VERSION_LITERAL.finditer(masked):
+            version=match.group(1)
+            if version not in wanted or version in found:continue
+            start,end=match.span()
+            left=max(raw.rfind('\n',0,start)+1,start-80,0)
+            stop=raw.find('\n',end)
+            right=min(len(raw) if stop<0 else stop,end+80)
+            quote=raw[left:right].strip()
+            if version not in version_literals(quote):quote=raw[start:end]
+            found[version]={'quote':quote,'field':field}
+            if len(found)==len(wanted):return found
+    return found
+
+
 def checked_review(payload,sources,*,prepared=False):
     """Return canonical actual-source anchors or a non-sensitive failure code."""
     if not isinstance(payload,dict) or not isinstance(payload.get('answer'),str) or not payload['answer'].strip():
@@ -265,7 +320,7 @@ def checked_review(payload,sources,*,prepared=False):
     refs=citations(answer);external={label for label in refs if label.startswith(('W','G','M'))}
     if not external:return None,'missing_external_citation'
     if not refs<=set(by_label):return None,'unknown_citation'
-    verified=set();quoted_versions=set();canonical=[]
+    verified=set();anchored=set();canonical=[]
     for anchor in anchors:
         if not isinstance(anchor,dict):return None,'invalid_anchor'
         label=anchor.get('label');quote=anchor.get('quote')
@@ -273,11 +328,37 @@ def checked_review(payload,sources,*,prepared=False):
         actual=exact_anchor(quote,by_label[label])
         if actual is None:return None,'anchor_not_exact'
         verified.add(label)
-        if label in refs:quoted_versions.update(version_literals(actual['quote']))
+        if label in refs:anchored.update((label,v) for v in version_literals(actual['quote']))
         canonical.append({'label':label,**actual})
-    if versions(answer)-quoted_versions:return None,'unsupported_version'
     if not refs<=verified:return None,'missing_source_anchor'
+    # Validate the claims against their actual cited source before augmenting
+    # missing numeric anchors. A missing model-selected quote is different
+    # from a genuinely unsupported claim. Do not relax the source/recency
+    # check or synthesize an identifier from another source or omitted text.
     if not version_supported(answer,rows,prepared=True):return None,'version_source_mismatch'
+    claimed=versions(answer)
+    if len(claimed)>256 or any(len(v)>64 for v in claimed):return None,'unsupported_version'
+    # A numeric anchor is scoped to the claim's own citation, including
+    # when the model placed its citation after punctuation. Never repair a
+    # version by borrowing it from a different subject's cited result.
+    indexes={}
+    for scope in claim_scopes(answer):
+        scope_refs=citations(scope)
+        if not scope_refs:continue
+        for version in sorted(versions(scope)):
+            if any((label,version) in anchored for label in scope_refs):continue
+            for label in sorted(scope_refs):
+                if label not in by_label:continue
+                if label not in indexes:indexes[label]=exact_version_anchors(by_label[label],claimed)
+                actual=indexes[label].get(version)
+                if actual is not None:
+                    canonical.append({'label':label,**actual})
+                    anchored.add((label,version))
+                    break
+            else:return None,'unsupported_version'
+    # A heading or unscoped recap may reuse a version already anchored in
+    # the body. It cannot gain an anchor from an unrelated global source.
+    if claimed-{v for _,v in anchored}:return None,'unsupported_version'
     urls=source_urls([by_label[label] for label in refs])
     if any(url.rstrip('.,;') not in urls for url in _URL.findall(answer)):return None,'unsupported_url'
     # The browser uses the complete Markdown destination and its URL parser
@@ -285,6 +366,21 @@ def checked_review(payload,sources,*,prepared=False):
     if any(re.match(r'https?:',link,re.I) and link not in urls
             for link in _MARKDOWN_LINK.findall(answer)):return None,'unsupported_url'
     return canonical,None
+
+
+def version_diagnostics(payload,rows):
+    """Bounded numeric-only diagnostics for a failed synthesis review.
+
+    No generated prose, raw source text, URLs, secrets or tool parameters.
+    Rows must be the exact bounded evidence supplied to the model.
+    """
+    if not isinstance(payload,dict) or not isinstance(payload.get('answer'),str):return []
+    refs=citations(payload['answer'])
+    wanted=sorted(versions(payload['answer']))[:32]
+    indexes={r['label']:exact_version_anchors(r,wanted) for r in rows if r['label'] in refs}
+    return [{'version':version if len(version)<=32 and version.count('.')<=2 else '[omitted]',
+             'cited_source_labels':[label for label,index in indexes.items() if version in index]}
+            for version in wanted]
 
 
 def valid_review(payload,sources):

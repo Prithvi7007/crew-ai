@@ -152,3 +152,14 @@ Atlas cross-chat and Exa search/fetch prompts, including the independent
 official-source versions and citations, before the existing browser, DeepWiki,
 Microsoft Learn, scheduler/restart and account-isolation checks. No mock model
 or mock MCP provider can satisfy this gate.
+
+The live first-pass test confirmed real Qwen4 cross-chat memory and successful
+Exa calls, but multi-source synthesis rejected a version not covered by its
+model-selected quotes. The checker distinguishes an omitted quote from missing
+source evidence: after validating version claims against their cited sources
+and existing recency rules, it may append an exact literal version excerpt
+from the already supplied cited source. Model-selected substantive feature
+quotes, current source linkage and URL checks remain mandatory. Absent,
+cross-cited, stale, URL-only and truncated version evidence is still rejected.
+A failed version review records bounded version identifiers and matching source
+labels, without logging generated prose or raw receipt content.
