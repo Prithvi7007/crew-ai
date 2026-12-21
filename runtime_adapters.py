@@ -32,20 +32,26 @@ class DispatchRequest:
     write_proposal: dict | None = None
     run_id: str | None = None
     operation_id: str | None = None
+    search_context_bytes: int | None = None
 
 
 async def _handle_search(request: DispatchRequest, *, writer, db) -> dict:
     writer({'type': 'workflow', 'step': 'Searching the web'})
     try:
-        results = await research_chat.search(
-            research_chat.SEARCH_URL, request.args['query']
-        )
+        options={}
+        if request.args.get('category'):options['category']=request.args['category']
+        if request.search_context_bytes is not None:options['context_bytes']=request.search_context_bytes
+        results = await research_chat.search(research_chat.SEARCH_URL, request.args['query'], **options)
         warnings = [] if any(source_contract.usable(item) for item in results) else [
             'Web search returned no usable results.'
         ]
-        return {'kind': 'search', 'sources': results, 'warnings': warnings}
+        receipt={'kind':'search','sources':list(results),'warnings':warnings}
+        if getattr(results,'attempts',None):receipt['search_attempts']=results.attempts
+        return receipt
     except SearchUnavailable as error:
-        return {'kind': 'search', 'sources': [], 'warnings': [str(error)]}
+        receipt={'kind':'search','sources':[],'warnings':[str(error)]}
+        if error.attempts:receipt['search_attempts']=error.attempts
+        return receipt
 
 
 async def _handle_github_read(request: DispatchRequest, *, writer, db) -> dict:

@@ -436,10 +436,17 @@ class Ports:
                 if not isinstance(args.get('code'),str) or not args['code'].strip() or len(args['code'].encode())>200000:
                     return message({'error':'Invalid Python code.'})
                 _,inputs=research_store.selected(c,self.req.file_ids,include_data=True)
-            prior=agent_ledger.claim(c,self.run_id,op,{'builtin':name,'arguments':args})
+            payload={'builtin':name,'arguments':args}
+            prior=agent_ledger.claim(c,self.run_id,op,payload)
+            if prior is None and tool.adapter=='search':
+                cached=agent_ledger.prior_search(c,self.run_id,payload)
+                if cached is not None:
+                    prior={**cached,'search_reused':True}
+                    agent_ledger.complete(c,self.run_id,op,prior)
         if prior is None:
             request=runtime_adapters.DispatchRequest(args,self.req.project_id,tuple(self.plan['github_repos']),
-                      code=args.get('code'),inputs=tuple(inputs),run_id=self.run_id,operation_id=op)
+                      code=args.get('code'),inputs=tuple(inputs),run_id=self.run_id,operation_id=op,
+                      search_context_bytes=self.capacity if tool.adapter=='search' else None)
             result=await runtime_adapters.dispatch(tool.adapter,request,writer=writer,db=self.b['db'])
             with closing(self.b['db']()) as c,c:agent_ledger.complete(c,self.run_id,op,result)
         else:result=prior
@@ -487,8 +494,12 @@ class Ports:
             result=[]
             for item in receipt['sources']:
                 if not isinstance(item,dict) or not source_contract.usable(item):continue
-                label='W'+str(1+sum(s.get('label','').startswith('W') for s in evidence['sources']))
-                row={**item,'label':label,'kind':'web'};evidence['sources'].append(row);result.append(row)
+                row=next((s for s in evidence['sources'] if s.get('kind')=='web' and
+                          all(s.get(k)==item.get(k) for k in ('url','name','text'))),None)
+                if row is None:
+                    label='W'+str(1+sum(s.get('label','').startswith('W') for s in evidence['sources']))
+                    row={**item,'label':label,'kind':'web'};evidence['sources'].append(row)
+                result.append(row)
             evidence['warnings']+=receipt['warnings']
         elif kind=='python':
             evidence['python'].append(result)
@@ -504,10 +515,16 @@ class Ports:
         evidence['tool_receipts'].append(entry)
         if kind=='search':
             prompt_result={'sources':result,'warnings':receipt['warnings']}
-            entry['status']='returned' if result else 'no_result'
-            evidence.setdefault('external_attempts',[]).append({'tool':name,'status':entry['status'],
-                **({'labels':[item['label'] for item in result]} if result else
-                   {'reason':'; '.join(receipt['warnings']) or 'Web search returned no usable results.'})})
+            if receipt.get('search_attempts'):
+                entry['search_attempts']=receipt['search_attempts']
+                prompt_result['search_attempts']=receipt['search_attempts']
+            entry['status']='reused' if receipt.get('search_reused') else ('returned' if result else 'no_result')
+            if receipt.get('search_reused'):
+                prompt_result['status']='duplicate_read_reused' if result else 'duplicate_read_failed'
+            else:
+                evidence.setdefault('external_attempts',[]).append({'tool':name,'status':entry['status'],
+                    **({'labels':[item['label'] for item in result]} if result else
+                       {'reason':'; '.join(receipt['warnings']) or 'Web search returned no usable results.'})})
         elif kind in ('mcp','github'):
             prefix='M' if kind=='mcp' else 'G'
             failed=bool(result.get('isError') or result.get('error'))

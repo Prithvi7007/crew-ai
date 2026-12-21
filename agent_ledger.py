@@ -33,6 +33,22 @@ def prior_read(c,run_id,payload):
     return receipt if receipt.get('kind') in ('mcp','mcp_read_failure') and receipt.get('risk')=='read' else None
 
 
+def prior_search(c,run_id,payload):
+    """Reuse only an identical authorized builtin search in this run.
+
+    No cross-run cache can make yesterday's search appear to be current.
+    Failed or empty receipts are reused rather than re-triggering a blocked
+    provider with identical arguments; a distinct research query is allowed.
+    """
+    if payload.get('builtin')!='search_web':return None
+    row=c.execute("SELECT result_json FROM tool_operations WHERE run_id=? AND payload_sha256=? "
+                  "AND state='completed' ORDER BY created DESC LIMIT 1",
+                  (run_id,payload_digest(payload))).fetchone()
+    if not row or not row['result_json']:return None
+    receipt=json.loads(row['result_json'])
+    return receipt if receipt.get('kind')=='search' else None
+
+
 def claim(c,run_id,operation,payload):
     digest=payload_digest(payload)
     row=c.execute('SELECT * FROM tool_operations WHERE run_id=? AND operation=?',(run_id,operation)).fetchone()

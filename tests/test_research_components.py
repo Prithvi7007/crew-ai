@@ -49,7 +49,12 @@ def test_search_links_deny_unsafe_destinations(url):
 def test_search_results_no_follow_or_source_fetch():
     seen = []
     def handler(request):
-        seen.append(str(request.url))
+        seen.append((request.url.host,request.url.path))
+        assert request.url.host=='search.internal'
+        if request.url.path=='/config':
+            assert not request.url.params
+            return httpx.Response(200,json={'engines':[{'name':'fixture','categories':['general'],'enabled':True}]})
+        assert request.url.path=='/search' and request.url.params['engines']=='fixture'
         assert request.url.params['q'] == 'forecasting'
         return httpx.Response(200, json={'results': [
             {'url': 'https://example.org/a', 'title': '<script>title</script>', 'content': 'Annual report'},
@@ -58,7 +63,8 @@ def test_search_results_no_follow_or_source_fetch():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await search('http://search.internal', 'forecasting', client)
     sources = asyncio.run(run())
-    assert len(seen) == len(sources) == 1
+    assert seen == [('search.internal','/config'),('search.internal','/search')]
+    assert len(sources) == 1
     assert sources[0]['url'] == 'https://example.org/a'
     assert sources[0]['text'] == 'Annual report' and sources[0]['retrieved']
 
