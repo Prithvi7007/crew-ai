@@ -183,6 +183,20 @@ class GroundedReplyTests(unittest.TestCase):
             self.assertNotIn('Imaginary detail',answer)
             self.assertIn('The official date is published.',answer)
 
+    def test_structured_synthesis_never_dumps_raw_tool_results(self):
+        source={'kind':'mcp','label':'M1','name':'get_route',
+                'text':'{"content":[{"type":"text","text":"Route fare $42"}],"isError":false}'}
+        evidence={'sources':[source],'external_attempts':[{'tool':'get_route','status':'returned'}],
+                  'grounding_review':{'method':'structured_source_sections','status':'review_unavailable'}}
+        answer=runtime.ground_answer('Tool results were retrieved, but I could not produce a supported synthesis.',evidence)
+        self.assertIn('Sources & tool activity',answer)
+        self.assertNotIn('Route fare $42',answer)
+        self.assertTrue(evidence['verification']['synthesis_fallback'])
+        evidence['grounding_review']['status']='partial_source_sections'
+        partial='Route fare $42 [M1]\n\nSome requested details could not be supported by the returned sources and were omitted.'
+        self.assertEqual(runtime.ground_answer(partial,evidence),partial)
+        self.assertFalse(evidence['verification']['synthesis_fallback'])
+
     def test_failed_web_search_stays_visible_without_source_labels(self):
         port=runtime.Ports.__new__(runtime.Ports)
         state={'evidence':{'sources':[],'warnings':[],'mcp':[],'tool_receipts':[],'python':[]}}

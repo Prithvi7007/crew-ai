@@ -121,3 +121,100 @@ presents brief literal returned excerpts rather than the unverified draft.
 This is a grounding boundary, not independent proof of every generated claim.
 
 Connected search MCPs such as Exa can serve as the supported search route in Auto mode. Built-in SearXNG remains best-effort: an upstream block or empty result must be shown honestly, not filled with model knowledge.
+
+### v0.18.6: completeness and read progress
+
+Whenever a scoped recall snapshot contains durable notes or prior user exchanges,
+the finalization step evaluates every labeled recall item against the current
+request, not only when the draft incorrectly denies memory. A recall-only
+answer is rendered from the selected original evidence, including identifying
+context and current corrections; earlier user questions remain quotations, not
+personal facts. Ordinary calculations and new work preserve the original
+model response (including selected file contents and summarized earlier context),
+adding directly requested recalled facts if missing. A blanket false denial
+of supplied memory can instead trigger independent reconciliation.
+Selection still depends on the model's relevance judgment; a complete label
+inventory is not an independent guarantee that every judgment is correct.
+If the structured review cannot be validated, the app states the limitation
+rather than publishing the unchecked draft. The live semantic retrieval and
+source isolation mechanisms are unchanged.
+
+The engine reuses an identical reviewed MCP read's durable result within one
+run (only with matching arguments, connection/schema and live grant). Failed
+reads are not blindly repeated. Distinct reads and approval-gated operations
+retain their own receipts. Two no-progress selection rounds or 32 total rounds
+stop tool selection and synthesize the usable evidence, explicitly indicating
+partial or failed external results. In particular, successful tool results are
+not invalidated just because another reviewed read failed.
+
+The live release gate requires two independent runs of the original corrected
+Atlas cross-chat and Exa search/fetch prompts, including the independent
+official-source versions and citations, before the existing browser, DeepWiki,
+Microsoft Learn, scheduler/restart and account-isolation checks. No mock model
+or mock MCP provider can satisfy this gate.
+
+The live first-pass test confirmed real Qwen4 cross-chat memory and successful
+Exa calls, but multi-source synthesis rejected a version not covered by its
+model-selected quotes. The checker distinguishes an omitted quote from missing
+source evidence: after validating version claims against their cited sources
+and existing recency rules, it may append an exact literal version excerpt
+from the already supplied cited source. Model-selected substantive feature
+quotes, current source linkage and URL checks remain mandatory. Absent,
+cross-cited, stale, URL-only and truncated version evidence is still rejected.
+A failed version review records bounded version identifiers and matching source
+labels, without logging generated prose or raw receipt content.
+
+### Server-assigned evidence IDs
+
+The actual Exa calls and semantic recall succeeded in the live gate, but
+Qwen4's second synthesis sometimes failed because the model paraphrased a
+requested verbatim quote. Production V2 synthesis no longer asks Qwen4 to
+reproduce quotations or maintain a separate anchor list. It receives bounded
+current-source passages labeled E1, E2, etc. Only those IDs may appear in its
+structured answer. The server resolves the inline IDs to the existing
+[M/W/G/F] visible source labels, copies the exact original passage text and
+offsets, and checks the existing version, recency, citation, and URL rules.
+Unknown IDs, malformed groups, raw source-label citations, missing evidence,
+and unsupported version claims fail closed. Prior receipt validation remains
+available for historical stored anchors. A receipt records selected IDs,
+exact offsets, a bounded-packet manifest and SHA-256; the live gate
+independently reconstructs that packet from the actual tool receipts. All
+previous official-release, substantive-feature, actual call-count and
+clickable-link assertions remain required.
+
+This proves selected passage provenance, not the truth of every arbitrary
+generated sentence. The model still chooses which passages support its
+claims. Conversational recall and read authorization are unchanged.
+
+
+### Simplified answer synthesis (v0.18.6 candidate)
+
+The deployed flight comparison demonstrated four successful MCP calls and two
+relevant past exchanges, yet the user received raw JSON after a citation
+failure. The earlier evidence-ID candidate also rejected an otherwise useful
+Exa answer when Qwen4 invented an ID inside a free-text string.
+
+V2 now uses one source-only structured synthesis with short Markdown sections
+and a separate array of source IDs constrained to the current packet by JSON
+Schema. The server validates each section against its own selected source
+records, renders its citation labels, and records exact receipt anchors and a
+packet hash. It never asks the model to generate passage IDs or quotes.
+Duplicate MCP structured/text JSON forms are collapsed for model presentation;
+original durable receipts remain intact. Invalid versions and missing or
+unknown source IDs are rejected per section. The model writes prose and
+chooses source records only; the backend removes model-generated link
+destinations and renders deduplicated public URLs from retained sections'
+bounded source records. Links are limited to eight per cited record and
+reconstructed during receipt verification; no new URLs are fetched. An
+invalid model link no longer discards otherwise supported prose. Other
+valid sections survive, with an explicit omission notice. If no section is
+usable, one bounded source-only retry is allowed; then show a clear
+limitation and leave raw results in the expandable source cards. This proves
+source provenance and consistency checks, not independent semantic truth.
+
+No memory retrieval, scheduling, connector authorization, or tool dispatch
+policy is changed. Both consecutive Qwen4 release gates additionally compare
+the actual non-stop prices and airline returned by FlightMapWorld for MCO-DEN
+and TPA-DEN with their respective cited answer sections. Exa official-source
+and multi-call tests, Chromium, cross-chat recall, task/restart, account
+isolation, and all existing regressions remain mandatory.

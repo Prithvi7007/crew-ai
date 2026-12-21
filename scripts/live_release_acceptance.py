@@ -225,7 +225,8 @@ class Profile:
             identity = (approval["server_id"], approval["tool_name"])
             permitted = allowed.get(identity, {})
             check(permitted.get("risk") == "approval_required"
-                  and permitted.get("arguments") == json.loads(approval["arguments"])
+                  and (json.loads(approval["arguments"]) in permitted["argument_options"]
+                       if "argument_options" in permitted else permitted.get("arguments") == json.loads(approval["arguments"]))
                   and approval["state"] == "completed",
                   "Unexpected, unapproved or incomplete approval-bound operation")
             check(any(row["run_id"] == approval["run_id"] and row["operation"] == approval["operation_id"]

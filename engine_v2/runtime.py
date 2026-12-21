@@ -104,6 +104,22 @@ def validate_files(gateway,req,plan):
                 raise HTTPException(403,'Selected file access was revoked; retry with current permissions.')
 
 
+# Allow substantial multi-call requests (including prior 18-call workflows),
+# but stop repeated rounds that add no acknowledged result.
+MAX_TOOL_ROUNDS=32
+MAX_STALLED_ROUNDS=2
+
+
+def retrieval_progress(state):
+    evidence=state.get('evidence',{})
+    count=len(evidence.get('sources',[]))+len(evidence.get('python',[]))+sum(
+        item.get('status') in ('returned','provider_acknowledged') for item in evidence.get('tool_receipts',[]))
+    generation=state.get('generation',0)
+    stalled=state.get('stalled_rounds',0)+1 if generation and count<=state.get('tool_progress',0) else 0
+    reason='tool_round_limit' if generation>=MAX_TOOL_ROUNDS else 'no_tool_progress' if stalled>=MAX_STALLED_ROUNDS else None
+    return {'tool_progress':count,'stalled_rounds':stalled,'stop':reason is not None,'reason':reason}
+
+
 def ground_answer(answer,evidence):
     """Report receipt availability, not a claim of semantic verification.
 
@@ -115,10 +131,16 @@ def ground_answer(answer,evidence):
     labels={source['label'] for source in external}
     attempts=evidence.get('external_attempts',[])
     missing_reads=sum(item.get('status')=='unacknowledged' for item in attempts)
+    failed_reads=sum(item.get('status') in ('error','blocked','no_result') for item in attempts)
     def with_read_limit(text):
-        if not missing_reads:return text
-        count='One reviewed connector read was' if missing_reads==1 else f'{missing_reads} reviewed connector reads were'
-        return text+f'\n\nLimitation: {count} unacknowledged. No result was received for the affected operation(s), and they will not be automatically replayed.'
+        if missing_reads:
+            count='One reviewed connector read was' if missing_reads==1 else f'{missing_reads} reviewed connector reads were'
+            text+=f'\n\nLimitation: {count} unacknowledged. No result was received for the affected operation(s), and they will not be automatically replayed.'
+        if failed_reads and labels:
+            text+=f'\n\nLimitation: {failed_reads} additional external operation(s) failed, were blocked, or returned no usable result. The answer uses the results that were actually returned.'
+        if evidence.get('execution_limit') and labels:
+            text+='\n\nTool execution stopped at its progress limit; some requested information may remain unverified.'
+        return text
     status='returned' if labels else 'no_result' if attempts else 'not_used'
     verification={'status':status,'source_labels':sorted(labels),'external_attempts':len(attempts),
                   'note':{'returned':'Current external results are available; generated claims are not independently verified.',
@@ -129,8 +151,12 @@ def ground_answer(answer,evidence):
     for group in re.findall(r'\[([FGMW][0-9]+(?:\s*[,;]\s*[FGMW][0-9]+)*)\]',answer):
         cited.update(re.findall(r'[GMW][0-9]+',group))
     answer=answer_grounding.memory_boundary(answer,evidence.get('memory',{}))
+    section_review=evidence.get('grounding_review',{})
+    sectioned=section_review.get('method')=='structured_source_sections'
+    # Each accepted section was checked against its own bounded sources. A
+    # second global version check would incorrectly mix unrelated subjects.
     fallback=bool(cited-labels or (labels and not cited) or (attempts and not labels)
-                  or not answer_grounding.version_supported(answer,evidence.get('sources',[])))
+                  or (not sectioned and not answer_grounding.version_supported(answer,evidence.get('sources',[]))))
     evidence['verification']['synthesis_fallback']=fallback
     if fallback:
         # If the model cites a fabricated external result, or every
@@ -139,6 +165,8 @@ def ground_answer(answer,evidence):
             if any(item.get('tool')=='search_web' for item in attempts) or any(x.startswith('W') for x in cited):
                 return with_read_limit('No successful external result was returned for this turn. I cannot verify the requested information or action from these attempts. Check the tool activity before retrying.')
             return with_read_limit('No successful connector result was returned for this turn. I cannot verify the requested external information or action from these attempts. Check the tool receipt details and current project access before retrying.')
+        if sectioned:
+            return with_read_limit('The tools returned results, but I could not produce a source-supported answer. The actual results are available in Sources & tool activity.')
         excerpts=[]
         for source in answer_grounding.source_views(external)[:4]:
             text=source.get('text','')
@@ -210,10 +238,31 @@ class Ports:
 
     async def model(self,state):
         from . import exposure
+        from .registry import RegistryView
         writer=get_stream_writer();writer({'type':'workflow','step':'Selecting tools and generating response'})
         validate_files(self.b,self.req,self.plan)
+        progress=retrieval_progress(state)
+        counters={k:progress[k] for k in ('tool_progress','stalled_rounds')}
+        if progress['stop']:
+            evidence=json.loads(json.dumps(state['evidence']))
+            evidence['execution_limit']={'reason':progress['reason'],'rounds':state['generation']}
+            evidence['warnings'].append('Tool selection stopped after the execution progress limit; no further calls were dispatched.')
+            writer({'type':'sources','evidence':evidence})
+            # Current external receipts will be synthesized directly by
+            # finalize, instead of spending another model call on a draft.
+            if answer_grounding.external_sources(evidence):
+                return {**counters,'evidence':evidence,'pending':[],'answer':'Synthesize the returned evidence.',
+                        'done_reason':'tool_progress_limit'}
+            if not evidence.get('python'):
+                return {**counters,'evidence':evidence,'pending':[],
+                        'answer':'I could not complete the tool request within the execution progress limit. No usable result was returned.',
+                        'done_reason':'tool_progress_limit'}
+            # If local computations succeeded, permit a final no-tools
+            # response about those actual results, never another dispatch.
+            state={**state,'evidence':evidence}
         with closing(self.b['db']()) as c:
             builtins=self.current_builtins(c);view=self.view(c)
+        if progress['stop']:builtins=[];view=RegistryView((),())
         schemas=[t.schema for t in builtins]
         # Context-derived exposure, not a fixed tool count. No private routing
         # depends on words or categories in the user prompt.
@@ -241,13 +290,15 @@ class Ports:
         metrics={k:v+final['metrics'].get(k,0) for k,v in state['metrics'].items()}
         calls=final['tool_calls'] or []
         if not isinstance(calls,list):raise ValueError('Invalid native tool call batch')
+        if progress['stop']:calls=[]
         pending=[{'operation_id':f'v2-{generation}-{i}', 'call':call} for i,call in enumerate(calls)]
         if pending:
             messages=messages+[{'role':'assistant','content':final['text'],'tool_calls':calls}]
         answer=final['text'] if not pending else ''
         if not pending and final.get('done_reason')=='length':answer+='\n\n[Response reached the selected output limit.]'
-        return {'messages':messages,'offered':offered,'pending':pending,'generation':generation,'metrics':metrics,
-                'answer':answer,'done_reason':final.get('done_reason')}
+        return {**counters,'evidence':state['evidence'],'messages':messages,'offered':offered,'pending':pending,
+                'generation':generation,'metrics':metrics,'answer':answer,
+                'done_reason':'tool_progress_limit' if progress['stop'] else final.get('done_reason')}
 
     async def dispatch(self,state,pending):
         from .catalog import schema_validator
@@ -301,6 +352,14 @@ class Ports:
             if prior:
                 result=agent_ledger.claim(c,self.run_id,op,payload)
                 return self.record(state,name,result,message)
+            cached=agent_ledger.prior_read(c,self.run_id,payload)
+            if cached:
+                match=next((x for x in self.view(c).tools if x.tool.alias==name),None)
+                if match and (match.tool.schema_digest,match.connection_revision,match.grant.revision)==(
+                        binding['schema_digest'],binding['connector_revision'],binding['grant_revision']):
+                    decision=authorize(match.tool,match.grant,args,None,project_id=self.project,operation_id=op)
+                    if decision.status=='read_allowed':
+                        return self.reuse_read(state,name,cached,original_message)
         try:
             self.manager.validate_arguments(sid,tool_name,args)
             await self.manager.prepare_invoke(sid,tool_name)
@@ -383,6 +442,29 @@ class Ports:
             with closing(self.b['db']()) as c,c:agent_ledger.complete(c,self.run_id,op,result)
         else:result=prior
         return self.record(state,name,result,message)
+
+    def reuse_read(self,state,name,receipt,message):
+        # A new native call ID does not justify replaying the same reviewed
+        # read with the same args during one run. Its original durable receipt
+        # is authoritative; a caller with revoked scope cannot reach here.
+        evidence=json.loads(json.dumps(state['evidence']))
+        prior=next((item for item in evidence['tool_receipts']
+                    if item.get('kind')==receipt['kind'] and item.get('server_id')==receipt['server_id']
+                    and item.get('tool_name')==receipt['tool_name'] and item.get('result')==receipt['result']),None)
+        if prior is None:
+            return self.record(state,name,receipt,message)
+        label=prior.get('label')
+        source=next((s for s in evidence['sources'] if s.get('label')==label),None)
+        success=source is not None
+        entry={'tool':name,'kind':'mcp_reused','tool_name':receipt['tool_name'],
+               'server_id':receipt['server_id'],'risk':'read','status':'reused',
+               'result':{'status':'duplicate_read_reused' if success else 'duplicate_read_failed',
+                         'note':'Identical reviewed read was already attempted during this run. No new external call was made.'}}
+        if success:
+            entry['result']['label']=label
+        evidence['tool_receipts'].append(entry)
+        get_stream_writer()({'type':'sources','evidence':evidence})
+        return {**message(entry['result']),'evidence':evidence}
 
     def record(self,state,name,receipt,message):
         writer=get_stream_writer()
@@ -479,8 +561,8 @@ class Ports:
             writer({'type':'done','conversation_id':already['conversation_id'],'metrics':json.loads(already['metrics_json'])});return
         external=answer_grounding.external_sources(evidence)
         memory=evidence.get('memory',{})
-        memory_denial=answer_grounding.denial(answer,memory)
-        if external or memory_denial:
+        has_recall=bool(answer_grounding.recall_rows(memory))
+        if external or has_recall:
             # A new model call must not re-send a stale recalled snapshot.
             with closing(self.b['db']()) as c:
                 if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
@@ -489,54 +571,85 @@ class Ports:
             writer({'type':'workflow','step':'Synthesizing answer from current tool evidence'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
             reason=None;accepted=False
-            # One source-only repair is allowed when the model returns an
-            # invalid structured answer. It never repeats external tool calls,
-            # reuses the unsupported draft, or treats a failed review as proof.
+            # One bounded retry only if no usable section was returned.
+            # A partial answer retains its valid sections without repeating
+            # external calls or presenting unsupported claims as verified.
             for attempt in range(2):
                 if attempt:
                     with closing(self.b['db']()) as c:
                         if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
                             raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
-                review=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
+                prepared=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
                     memory,(self.req.context-review_tokens)*3,
-                    history=self.plan.get('history',[]),feedback=reason,local_results=evidence.get('python',[]))
-                if not review or review_tokens<128:
+                    history=self.plan.get('history',[]),feedback=reason,local_results=evidence.get('python',[]),
+                    return_packet=True,sectioned=True)
+                if not prepared or review_tokens<128:
                     reason='context_unavailable';break
+                review,packet=prepared
                 try:
                     payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
-                        answer_grounding.SCHEMA,review_tokens)
+                        answer_grounding.section_schema(packet),review_tokens)
                     for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
-                    # Validate against exactly the bounded textual evidence
-                    # supplied to this model call, never omitted raw material.
-                    supplied=json.loads(review[-1]['content'])['sources']
-                    anchors,reason=answer_grounding.checked_review(payload,supplied,prepared=True)
-                    if reason is None:
-                        answer=payload['answer']
-                        evidence['grounding_review']={'status':'source_anchors_checked','anchors':anchors,'attempts':attempt+1}
+                    if isinstance(payload.get('sections'),list):
+                        payload={**payload,'sections':[
+                            {**section,'text':answer_grounding.memory_boundary(section['text'],memory)}
+                            if isinstance(section,dict) and isinstance(section.get('text'),str) else section
+                            for section in payload['sections']]}
+                    resolved=answer_grounding.checked_section_review(payload,packet)
+                    if resolved['answer'] and any(ref.startswith(('G','M','W'))
+                            for section in resolved['sections'] for ref in section['sources']):
+                        answer=resolved['answer']
+                        evidence['grounding_review']={
+                            'status':'partial_source_sections' if resolved['omitted'] else 'source_anchors_checked',
+                            'method':'structured_source_sections',
+                            **{k:v for k,v in resolved.items() if k!='answer'},'attempts':attempt+1}
                         accepted=True;break
+                    reason=','.join(sorted(set(resolved['omission_reasons']))) or 'missing_external_citation'
                 except model_backend.ModelFailure:
                     reason='model_unavailable';break
                 except (ValueError,TypeError,KeyError):
                     reason='invalid_structured_review'
             if not accepted:
-                evidence['grounding_review']={'status':'review_unavailable','reason':reason,'attempts':attempt+1}
+                evidence['grounding_review']={'status':'review_unavailable','method':'structured_source_sections',
+                    'reason':reason,'attempts':attempt+1}
                 answer='Tool results were retrieved, but I could not produce a supported synthesis.'
-        elif memory_denial and not evidence.get('external_attempts'):
-            writer({'type':'workflow','step':'Reconciling answer with recalled conversations'})
+        elif has_recall and not evidence.get('external_attempts'):
+            writer({'type':'workflow','step':'Checking answer completeness against recalled conversations'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
-            review=answer_grounding.memory_review_request(self.req.content,answer,memory,(self.req.context-review_tokens)*3)
-            try:
-                if not review or review_tokens<128:raise ValueError('Memory review context unavailable')
-                payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
-                    answer_grounding.MEMORY_SCHEMA,review_tokens)
-                revised=payload['answer']
-                if not isinstance(revised,str) or not revised.strip() or answer_grounding.denial(revised,memory):
-                    raise ValueError('Memory review still denies recall')
-                answer=revised
-                for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
-                evidence['grounding_review']={'status':'memory_reconciled'}
-            except (ValueError,TypeError,KeyError,model_backend.ModelFailure):
-                evidence['grounding_review']={'status':'memory_boundary_only'}
+            reason=None;accepted=False
+            for attempt in range(2):
+                # A stale recall snapshot must never be sent to a second
+                # model request, including an attempted structured repair.
+                with closing(self.b['db']()) as c:
+                    if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
+                        raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
+                review=answer_grounding.recall_request(self.req.content,memory,
+                    (self.req.context-review_tokens)*3,history=self.plan.get('history',[]),
+                    feedback=reason,local_results=evidence.get('python',[]),
+                    reconcile_ordinary=answer_grounding.denial(answer,memory))
+                if not review or review_tokens<128:
+                    reason='context_unavailable';break
+                try:
+                    payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
+                        answer_grounding.RECALL_SCHEMA,review_tokens)
+                    for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
+                    supplied=json.loads(review[-1]['content'])['recall']
+                    revised,selected,reason=answer_grounding.checked_recall(payload,supplied,
+                        ordinary_answer=None if answer_grounding.denial(answer,memory) else answer)
+                    if reason is None and not answer_grounding.denial(revised,memory):
+                        answer=revised
+                        evidence['grounding_review']={'status':'recall_evidence_checked',
+                            'mode':payload['mode'],'selected_labels':selected,'decisions':payload['items'],
+                            'attempts':attempt+1}
+                        accepted=True;break
+                    if reason is None:reason='categorical_memory_denial'
+                except model_backend.ModelFailure:
+                    reason='model_unavailable';break
+                except (ValueError,TypeError,KeyError):reason='invalid_structured_review'
+            if not accepted:
+                evidence['grounding_review']={'status':'recall_review_unavailable',
+                    'reason':reason,'attempts':attempt+1}
+                answer='I found recalled context, but could not reliably reconcile it with this request. I cannot verify the recalled details for this answer. Please retry.'
         answer=ground_answer(answer,evidence)
         writer({'type':'sources','evidence':evidence})
         t=state['metrics'];duration=t['eval_duration']
@@ -551,6 +664,10 @@ class Ports:
             if committed:
                 writer({'type':'done','conversation_id':committed['conversation_id'],'metrics':json.loads(committed['metrics_json'])});return
             workspace_store.project(c,self.project)
+            # Recheck under the same transaction which publishes the answer;
+            # memory may have been corrected or disabled while inference ran.
+            if has_recall and (memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode')):
+                raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
             if self.req.conversation_id:workspace_store.owns(c,'conversation',cid,self.project)
             c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated',
                       (cid,self.req.content.strip()[:65],self.req.model,time.time()))

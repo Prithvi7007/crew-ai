@@ -85,13 +85,14 @@ def review_exa(profile):
 def verify_synthesis(run):
     evidence=run["evidence"];review=evidence.get("grounding_review",{})
     print("LIVE_SYNTHESIS",json.dumps({"status":review.get("status"),"reason":review.get("reason"),
-        "attempts":review.get("attempts"),"labels":[s.get("label") for s in evidence.get("sources",[])],
+        "method":review.get("method"),"omitted":review.get("omitted"),"omission_reasons":review.get("omission_reasons",[]),"attempts":review.get("attempts"),"version_diagnostics":review.get("version_diagnostics",[]),"labels":[s.get("label") for s in evidence.get("sources",[])],
         "answer":run["response"][:300]},ensure_ascii=False),flush=True)
     check(review.get("status")=="source_anchors_checked"
+          and review.get("method")=="structured_source_sections" and review.get("omitted")==0
           and evidence.get("verification",{}).get("synthesis_fallback") is False,
           "Model failed grounded final synthesis")
-    check(grounding.valid_review({"answer":run["response"],"anchors":review.get("anchors",[])},evidence["sources"]),
-          "Saved final answer does not match actual source receipt anchors")
+    check(grounding.verify_section_receipt(run["response"],review,evidence["sources"]),
+          "Server-rendered source sections did not reconstruct the supplied current-source packet")
     return grounding.source_views(evidence["sources"]),review["anchors"]
 
 def check_exa_receipts(profile,sid,allowed,run,*,min_search,fetch=False):
@@ -132,6 +133,10 @@ def support_version(run,sources,anchors,version,domains):
     cited=grounding.citations(run["response"]);pattern=r"(?<![\d.])"+re.escape(version)+r"(?!\d|\.\d)"
     plain=re.sub(r"[*_`#]","",run["response"])
     claim=r"(?i)(?:\b(?:latest|newest|current)\b[^.!?]{0,110}?"+pattern+"|"+pattern+r"[^.!?]{0,90}?\b(?:is|as)\s+(?:the\s+)?(?:latest|newest|current)\b)"
+    if not re.search(claim,plain):
+        # Synthetic public-provider answer only, for diagnosing a failed
+        # strict gate without needing another model run.
+        print("FAILED_PUBLIC_VERSION_ANSWER",json.dumps(run["response"][:5000],ensure_ascii=False),flush=True)
     check(re.search(claim,plain),"Final answer did not identify actual official latest version "+version)
     relevant={s["label"] for s in sources if s["label"] in cited
               and any((urlsplit(url).hostname or "") in domains for url in grounding.source_urls([s]))

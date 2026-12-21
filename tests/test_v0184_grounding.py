@@ -72,11 +72,11 @@ def test_a_real_citation_to_an_old_release_does_not_validate_absent_latest_claim
 
 
 def test_memory_repair_request_includes_scoped_memory_but_no_tool_schema():
-    messages=answer_grounding.memory_review_request('What was the budget?', 'Each conversation starts fresh without memory of past discussions.',memory(),16000)
+    messages=answer_grounding.recall_request('What was the budget?',memory(),16000)
     assert len(messages)==2
     assert '10,200' in messages[1]['content'] and 'atlas' in messages[1]['content']
     assert 'tools' not in messages[1]
-    assert answer_grounding.memory_review_request('Question','Draft',memory(),16) is None
+    assert answer_grounding.recall_request('Question',memory(),16) is None
 
 
 def test_web_review_is_independent_of_a_known_bad_draft():
@@ -88,7 +88,7 @@ def test_web_review_is_independent_of_a_known_bad_draft():
     assert message
     assert '3.14.1 [W2]' not in message[1]['content']
     assert '"draft"' not in message[1]['content']
-    assert list(answer_grounding.SCHEMA['properties'])==['anchors','answer']
+    assert list(answer_grounding.SCHEMA['properties'])==['answer']
 
 
 def test_quote_matches_retrieved_title_and_normalized_whitespace_without_invention():

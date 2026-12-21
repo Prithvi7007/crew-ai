@@ -132,3 +132,76 @@ def test_graph_continues_model_after_unacknowledged_reviewed_read(setup):
     assert result['generation']==2 and manager.invoke.await_count==2
     assert result['evidence']['sources'][0]['label']=='M1'
     assert len(finalized)==1 and 'unacknowledged' in finalized[0]
+
+
+def test_identical_reviewed_read_is_reused_not_dispatched_or_recited(setup):
+    db,manager,port,state,pending,events=setup
+    manager.invoke.return_value={'content':[{'type':'text','text':'actual structure'}],
+                                 'structuredContent':None,'isError':False}
+    first=asyncio.run(port.dispatch(state,pending('v2-1-0','structure')))
+    state['evidence']=first['evidence']
+    repeated=asyncio.run(port.dispatch(state,pending('v2-2-0','structure')))
+    assert manager.invoke.await_count==1
+    assert [s['label'] for s in repeated['evidence']['sources']]==['M1']
+    assert json.loads(repeated['message']['content'])['label']=='M1'
+    assert repeated['evidence']['tool_receipts'][-1]['status']=='reused'
+    with closing(db()) as c:
+        assert c.execute('SELECT COUNT(*) FROM tool_operations').fetchone()[0]==1
+
+
+def test_identical_failed_reviewed_read_is_not_replayed(setup):
+    db,manager,port,state,pending,events=setup
+    manager.invoke.side_effect=connectors.ConnectorUnavailable('timeout')
+    first=asyncio.run(port.dispatch(state,pending('v2-1-0','structure')))
+    state['evidence']=first['evidence']
+    repeated=asyncio.run(port.dispatch(state,pending('v2-2-0','structure')))
+    assert manager.invoke.await_count==1
+    assert not repeated['evidence']['sources']
+    assert json.loads(repeated['message']['content'])['status']=='duplicate_read_failed'
+
+
+def test_tool_loop_stops_after_two_stalled_rounds_but_not_after_progress():
+    state={'generation':1,'evidence':{'sources':[],'tool_receipts':[],'python':[]},'tool_progress':0,'stalled_rounds':0}
+    first=runtime.retrieval_progress(state)
+    assert first['stalled_rounds']==1 and not first['stop']
+    second=runtime.retrieval_progress({**state,**first,'generation':2})
+    assert second['stop']
+    useful=runtime.retrieval_progress({**state,**first,'generation':2,'evidence':{'sources':[{'label':'M1'}],'tool_receipts':[],'python':[]}})
+    assert useful['stalled_rounds']==0 and not useful['stop']
+    assert runtime.retrieval_progress({**state,'generation':runtime.MAX_TOOL_ROUNDS})['stop']
+
+
+def test_provider_failure_is_visible_alongside_successful_source():
+    evidence={'sources':[{'kind':'mcp','label':'M1','name':'read','text':'actual structure'}],
+              'external_attempts':[{'status':'returned','label':'M1','tool':'read'},
+                                   {'status':'error','tool':'fetch'}]}
+    answer=runtime.ground_answer('Structure [M1].',evidence)
+    assert 'Structure [M1]' in answer and 'failed' in answer.lower()
+
+
+def test_distinct_read_arguments_are_never_deduplicated(setup):
+    db,manager,port,state,pending,events=setup
+    manager.invoke.return_value={'content':[{'type':'text','text':'actual structure'}],
+                                 'structuredContent':None,'isError':False}
+    first=asyncio.run(port.dispatch(state,pending('one','structure')))
+    state['evidence']=first['evidence']
+    other=pending('two','structure')
+    other['call']['function']['arguments']={'query':'different'}
+    result=asyncio.run(port.dispatch(state,other))
+    assert manager.invoke.await_count==2
+    assert len(result['evidence']['sources'])==2
+
+
+def test_approved_operations_are_never_deduplicated(setup):
+    db,manager,port,state,pending,events=setup
+    manager.invoke.return_value={'content':[{'type':'text','text':'actual approved result'}],
+                                 'structuredContent':None,'isError':False}
+    first=pending('one','read_detail')
+    waiting=asyncio.run(port.dispatch(state,first))
+    with closing(db()) as c,c:
+        approval_store.decide(c,'run','personal','one',waiting['waiting']['digest'],True)
+    result=asyncio.run(port.dispatch(state,first))
+    state['evidence']=result['evidence']
+    second=asyncio.run(port.dispatch(state,pending('two','read_detail')))
+    assert second.get('waiting')
+    assert manager.invoke.await_count==1
