@@ -67,8 +67,8 @@ def test_a_real_citation_to_an_old_release_does_not_validate_absent_latest_claim
     evidence={'sources':[{'kind':'web','label':'W1','name':'Release archive','text':'Aster 2.8.1 release notes'},
                          {'kind':'web','label':'W2','name':'Downloads','text':'Latest stable release - Aster 2.9.0.'}],
               'external_attempts':[{'tool':'search_web','status':'returned'}]}
-    assert answer_grounding.web_version_supported('Aster 2.8.1 was released [W1].',evidence['sources'])
-    assert not answer_grounding.web_version_supported('The latest stable release is Aster 2.8.1 [W1].',evidence['sources'])
+    assert answer_grounding.version_supported('Aster 2.8.1 was released [W1].',evidence['sources'])
+    assert not answer_grounding.version_supported('The latest stable release is Aster 2.8.1 [W1].',evidence['sources'])
 
 
 def test_memory_repair_request_includes_scoped_memory_but_no_tool_schema():

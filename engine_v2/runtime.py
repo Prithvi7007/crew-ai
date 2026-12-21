@@ -111,8 +111,7 @@ def ground_answer(answer,evidence):
     fabricated current-run external citations and definitive-looking success
     after every external attempt failed. It cannot prove arbitrary prose.
     """
-    external=[source for source in evidence.get('sources',[]) if source.get('kind') in ('github','mcp','web')
-              and source_contract.usable(source)]
+    external=answer_grounding.external_sources(evidence)
     labels={source['label'] for source in external}
     attempts=evidence.get('external_attempts',[])
     missing_reads=sum(item.get('status')=='unacknowledged' for item in attempts)
@@ -131,7 +130,7 @@ def ground_answer(answer,evidence):
         cited.update(re.findall(r'[GMW][0-9]+',group))
     answer=answer_grounding.memory_boundary(answer,evidence.get('memory',{}))
     fallback=bool(cited-labels or (labels and not cited) or (attempts and not labels)
-                  or not answer_grounding.web_version_supported(answer,external))
+                  or not answer_grounding.version_supported(answer,evidence.get('sources',[])))
     evidence['verification']['synthesis_fallback']=fallback
     if fallback:
         # If the model cites a fabricated external result, or every
@@ -141,13 +140,13 @@ def ground_answer(answer,evidence):
                 return with_read_limit('No successful external result was returned for this turn. I cannot verify the requested information or action from these attempts. Check the tool activity before retrying.')
             return with_read_limit('No successful connector result was returned for this turn. I cannot verify the requested external information or action from these attempts. Check the tool receipt details and current project access before retrying.')
         excerpts=[]
-        for source in external[:4]:
+        for source in answer_grounding.source_views(external)[:4]:
             text=source.get('text','')
             if not isinstance(text,str):continue
             # Preserve a bounded literal excerpt, with an explicit clipping
             # marker; no fabricated interpretation of its contents.
-            excerpt=text[:3000]
-            if len(text)>3000:excerpt+=' [excerpt truncated]'
+            excerpt=text[:700]
+            if len(text)>700:excerpt+=' [excerpt truncated]'
             excerpts.append(f"[{source['label']}] {source.get('name','Connector result')}: "+excerpt)
         return with_read_limit('The generated answer did not cite the available current external results correctly. Actual returned evidence follows (see source details for the full results):\n\n'+'\n\n'.join(excerpts))
     return with_read_limit(answer)
@@ -456,8 +455,14 @@ class Ports:
                     locator=result['repository']
                     if isinstance(result.get('path'),str):locator+=' / '+result['path']
                     if isinstance(result.get('ref'),str):locator+=' @ '+result['ref']
-                evidence['sources'].append({'kind':kind,'label':label,'name':entry['tool_name'],'locator':locator,
-                    'text':serialized,'url':''})
+                source={'kind':kind,'label':label,'name':entry['tool_name'],'locator':locator,
+                    'text':serialized,'url':''}
+                if answer_grounding.source_views([source]):
+                    evidence['sources'].append(source)
+                else:
+                    entry.pop('label',None)
+                    prompt_result.pop('label',None)
+                    entry['status']='no_result'
             evidence.setdefault('external_attempts',[]).append({'tool':entry['tool_name'],'status':entry['status'],
                 **({'label':entry['label']} if 'label' in entry else {})})
         else:prompt_result=result
@@ -472,16 +477,16 @@ class Ports:
             already=c.execute('SELECT * FROM run_commits WHERE run_id=?',(self.run_id,)).fetchone()
         if already:
             writer({'type':'done','conversation_id':already['conversation_id'],'metrics':json.loads(already['metrics_json'])});return
-        web=[s for s in evidence.get('sources',[]) if s.get('kind')=='web' and source_contract.usable(s)]
+        external=answer_grounding.external_sources(evidence)
         memory=evidence.get('memory',{})
         memory_denial=answer_grounding.denial(answer,memory)
-        if web or memory_denial:
+        if external or memory_denial:
             # A new model call must not re-send a stale recalled snapshot.
             with closing(self.b['db']()) as c:
                 if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
                     raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
-        if web:
-            writer({'type':'workflow','step':'Checking answer against returned web evidence'})
+        if external:
+            writer({'type':'workflow','step':'Synthesizing answer from current tool evidence'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
             reason=None;accepted=False
             # One source-only repair is allowed when the model returns an
@@ -494,14 +499,17 @@ class Ports:
                             raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
                 review=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
                     memory,(self.req.context-review_tokens)*3,
-                    history=self.plan.get('history',[]),feedback=reason)
+                    history=self.plan.get('history',[]),feedback=reason,local_results=evidence.get('python',[]))
                 if not review or review_tokens<128:
                     reason='context_unavailable';break
                 try:
                     payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
                         answer_grounding.SCHEMA,review_tokens)
                     for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
-                    anchors,reason=answer_grounding.checked_review(payload,evidence['sources'])
+                    # Validate against exactly the bounded textual evidence
+                    # supplied to this model call, never omitted raw material.
+                    supplied=json.loads(review[-1]['content'])['sources']
+                    anchors,reason=answer_grounding.checked_review(payload,supplied,prepared=True)
                     if reason is None:
                         answer=payload['answer']
                         evidence['grounding_review']={'status':'source_anchors_checked','anchors':anchors,'attempts':attempt+1}
@@ -512,7 +520,7 @@ class Ports:
                     reason='invalid_structured_review'
             if not accepted:
                 evidence['grounding_review']={'status':'review_unavailable','reason':reason,'attempts':attempt+1}
-                answer='The web results were retrieved, but I could not verify a supported synthesis.'
+                answer='Tool results were retrieved, but I could not produce a supported synthesis.'
         elif memory_denial and not evidence.get('external_attempts'):
             writer({'type':'workflow','step':'Reconciling answer with recalled conversations'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)

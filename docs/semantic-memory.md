@@ -91,7 +91,7 @@ naming and source disambiguation, not a query-ranked search or a new extraction
 source. Hypothetical source statements cannot be clipped into durable patient
 facts, although an independently stated durable preference remains eligible.
 
-## Final answer grounding (v0.18.4)
+## Shared answer grounding (v0.18.5)
 
 Current durable notes retain original conversation/message provenance in the
 assembled model context. Strong query-relevant current notes raise the semantic
@@ -108,14 +108,16 @@ The final model prompt distinguishes scoped prior-chat recall from full
 transcript access. A contradictory blanket denial of memory is reconciled with
 the already retrieved data, without retrieving additional material.
 
-For runs with actual web results, the selected local model independently
+For runs with actual external results (web, MCP, or GitHub), the selected local model independently
 writes a source-grounded final answer before it is saved. The unverified draft
 is deliberately excluded to prevent stale model claims from contaminating the
 final synthesis. Recent dialogue is reference context, not current evidence.
-The model selects exact source anchors first; the gateway validates citations,
+MCP text and structured results are decoded into a readable evidence view; transport metadata and binary or link-only blocks do not become text evidence. Full original receipts remain available for inspection. The model selects exact source anchors first; the gateway validates citations,
 source title/excerpt quotes (preserving original whitespace), version identifiers
-and links against actual current-run results. At most one source-only repair
+and links against exactly the bounded current-run excerpts supplied to the synthesis model. At most one source-only repair
 is permitted after an invalid structured synthesis; no external calls are
 repeated. If evidence synthesis remains unavailable or inconsistent, the gateway
-presents literal returned excerpts rather than the unverified draft.
+presents brief literal returned excerpts rather than the unverified draft.
 This is a grounding boundary, not independent proof of every generated claim.
+
+Connected search MCPs such as Exa can serve as the supported search route in Auto mode. Built-in SearXNG remains best-effort: an upstream block or empty result must be shown honestly, not filled with model knowledge.
