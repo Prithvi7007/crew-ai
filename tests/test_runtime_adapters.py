@@ -68,6 +68,8 @@ def test_web_http_200_without_usable_excerpt_warns(monkeypatch, rows):
 
     async def search(endpoint, query):
         def handler(req):
+            if req.url.path=='/config':
+                return httpx.Response(200,json={'engines':[{'name':'fixture','categories':['general'],'enabled':True}]})
             assert req.url.params['q']=='forecasting'
             assert req.url.params['format']=='json'
             return httpx.Response(200,json={'results':rows})

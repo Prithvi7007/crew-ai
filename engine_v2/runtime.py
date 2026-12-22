@@ -29,7 +29,7 @@ import answer_grounding
 import tool_context
 import tool_routing
 import workspace_store
-from . import approval_store, grant_store, workflow, progress as execution_progress
+from . import approval_store, grant_store, workflow, sufficiency, progress as execution_progress
 
 
 def enabled():
@@ -242,6 +242,13 @@ class Ports:
                 'started':time.time(),'metrics':{'eval_count':0,'eval_duration':0,'load_duration':0},
                 'generation':0,'query':self.req.content,'pending':[]}
 
+    def coverage_tools(self,builtins,view):
+        from .registry import RegistryView
+        # A research repair may only read reviewed resources; it can never
+        # authorize a mutation or rerun an artifact-producing local command.
+        return ([t for t in builtins if t.adapter in ('search','github_read')],
+                RegistryView(tuple(item for item in view.tools if item.grant.risk=='read'),view.diagnostics))
+
     async def model(self,state):
         from . import exposure
         from .registry import RegistryView
@@ -260,11 +267,17 @@ class Ports:
             state={**state,'evidence':evidence}
         with closing(self.b['db']()) as c:
             builtins=self.current_builtins(c);view=self.view(c)
+        assessment=state.get('assessment') or {}
+        repairing=bool(assessment.get('continue'))
+        if repairing:builtins,view=self.coverage_tools(builtins,view)
         if progress['stop']:builtins=[];view=RegistryView((),())
+        # A feedback prompt is ephemeral and always counted in context. Keep
+        # the checkpoint's native tool history and progress cursors unchanged.
+        prompt=([sufficiency.feedback(assessment)]+state['messages'] if repairing else state['messages'])
         schemas=[t.schema for t in builtins]
         # Context-derived exposure, not a fixed tool count. No private routing
         # depends on words or categories in the user prompt.
-        messages,report=tool_context.fit(state['messages'],schemas,self.capacity,self.req.content,adaptive=True)
+        messages,report=tool_context.fit(prompt,schemas,self.capacity,self.req.content,adaptive=True)
         remaining=max(0,self.capacity-tool_context.request_size(messages,schemas))//3
         budget=exposure.context_schema_budget(remaining,fraction=.25,bytes_per_token=3)
         selection=exposure.select(view,state.get('query',self.req.content),budget)
@@ -284,9 +297,17 @@ class Ports:
                   'grant_revision':item.grant.revision}
         if selection.search_available:offered['tool_search']={'meta':True}
         final=None
-        async for item in model_backend.stream_turn(self.b['OLLAMA'],self.req,messages,tools=schemas or None,
-                on_progress=lambda info:writer({'type':'model_progress',**info})):
-            if item['type']=='model_result':final=item
+        try:
+            async for item in model_backend.stream_turn(self.b['OLLAMA'],self.req,messages,tools=schemas or None,
+                    on_progress=lambda info:writer({'type':'model_progress',**info})):
+                if item['type']=='model_result':final=item
+        except model_backend.ModelFailure:
+            if not repairing:raise
+            # A failed *optional* research turn must not erase the already
+            # checked partial answer or pretend later evidence was reviewed.
+            evidence={**state['evidence'],'coverage_repair_failure':'model_unavailable'}
+            return {**counters,'evidence':evidence,'pending':[],'answer':assessment['answer'],
+                    'done_reason':'coverage_model_unavailable'}
         if final is None:raise ValueError('Model returned no final turn')
         generation=state['generation']+1
         metrics={k:v+final['metrics'].get(k,0) for k,v in state['metrics'].items()}
@@ -294,6 +315,7 @@ class Ports:
         if not isinstance(calls,list):raise ValueError('Invalid native tool call batch')
         if progress['stop']:calls=[]
         pending=[{'operation_id':f'v2-{generation}-{i}', 'call':call} for i,call in enumerate(calls)]
+        if repairing:messages=messages[1:]
         if pending:
             messages=messages+[{'role':'assistant','content':final['text'],'tool_calls':calls}]
         answer=final['text'] if not pending else ''
@@ -436,10 +458,17 @@ class Ports:
                 if not isinstance(args.get('code'),str) or not args['code'].strip() or len(args['code'].encode())>200000:
                     return message({'error':'Invalid Python code.'})
                 _,inputs=research_store.selected(c,self.req.file_ids,include_data=True)
-            prior=agent_ledger.claim(c,self.run_id,op,{'builtin':name,'arguments':args})
+            payload={'builtin':name,'arguments':args}
+            prior=agent_ledger.claim(c,self.run_id,op,payload)
+            if prior is None and tool.adapter=='search':
+                cached=agent_ledger.prior_search(c,self.run_id,payload)
+                if cached is not None:
+                    prior={**cached,'search_reused':True}
+                    agent_ledger.complete(c,self.run_id,op,prior)
         if prior is None:
             request=runtime_adapters.DispatchRequest(args,self.req.project_id,tuple(self.plan['github_repos']),
-                      code=args.get('code'),inputs=tuple(inputs),run_id=self.run_id,operation_id=op)
+                      code=args.get('code'),inputs=tuple(inputs),run_id=self.run_id,operation_id=op,
+                      search_context_bytes=self.capacity if tool.adapter=='search' else None)
             result=await runtime_adapters.dispatch(tool.adapter,request,writer=writer,db=self.b['db'])
             with closing(self.b['db']()) as c,c:agent_ledger.complete(c,self.run_id,op,result)
         else:result=prior
@@ -487,8 +516,12 @@ class Ports:
             result=[]
             for item in receipt['sources']:
                 if not isinstance(item,dict) or not source_contract.usable(item):continue
-                label='W'+str(1+sum(s.get('label','').startswith('W') for s in evidence['sources']))
-                row={**item,'label':label,'kind':'web'};evidence['sources'].append(row);result.append(row)
+                row=next((s for s in evidence['sources'] if s.get('kind')=='web' and
+                          all(s.get(k)==item.get(k) for k in ('url','name','text'))),None)
+                if row is None:
+                    label='W'+str(1+sum(s.get('label','').startswith('W') for s in evidence['sources']))
+                    row={**item,'label':label,'kind':'web'};evidence['sources'].append(row)
+                result.append(row)
             evidence['warnings']+=receipt['warnings']
         elif kind=='python':
             evidence['python'].append(result)
@@ -504,10 +537,16 @@ class Ports:
         evidence['tool_receipts'].append(entry)
         if kind=='search':
             prompt_result={'sources':result,'warnings':receipt['warnings']}
-            entry['status']='returned' if result else 'no_result'
-            evidence.setdefault('external_attempts',[]).append({'tool':name,'status':entry['status'],
-                **({'labels':[item['label'] for item in result]} if result else
-                   {'reason':'; '.join(receipt['warnings']) or 'Web search returned no usable results.'})})
+            if receipt.get('search_attempts'):
+                entry['search_attempts']=receipt['search_attempts']
+                prompt_result['search_attempts']=receipt['search_attempts']
+            entry['status']='reused' if receipt.get('search_reused') else ('returned' if result else 'no_result')
+            if receipt.get('search_reused'):
+                prompt_result['status']='duplicate_read_reused' if result else 'duplicate_read_failed'
+            else:
+                evidence.setdefault('external_attempts',[]).append({'tool':name,'status':entry['status'],
+                    **({'labels':[item['label'] for item in result]} if result else
+                       {'reason':'; '.join(receipt['warnings']) or 'Web search returned no usable results.'})})
         elif kind in ('mcp','github'):
             prefix='M' if kind=='mcp' else 'G'
             failed=bool(result.get('isError') or result.get('error'))
@@ -553,6 +592,133 @@ class Ports:
         writer({'type':'sources','evidence':evidence})
         return {**message(prompt_result),'evidence':evidence}
 
+    async def assess(self,state,*,allow_continuation=True):
+        """Reuse the structured synthesis call as a coverage-aware graph node.
+
+        Publish only checked sections; a new source state may justify another
+        read-only model turn. No new evidence means the previous checked
+        partial answer is terminal, regardless of model wording or confidence.
+        """
+        evidence=state['evidence']
+        if not answer_grounding.external_sources(evidence):
+            # Ordinary chat, memory-only and unavailable-tool honesty retain
+            # their existing finalization paths without an extra model call.
+            return {}
+        writer=get_stream_writer()
+        validate_files(self.b,self.req,self.plan)
+        memory=evidence.get('memory',{})
+        def check_memory():
+            with closing(self.b['db']()) as c:
+                if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
+                    raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
+        check_memory()
+        prior=state.get('assessment') or {}
+        basis=sufficiency.basis(evidence)
+        evidence=dict(evidence)
+        repair_failure=evidence.get('coverage_repair_failure')
+        if prior and prior.get('basis')==basis and not repair_failure:
+            # Exact same evidence, even if another call yielded duplicate
+            # labels, never re-infer coverage or re-grant continuation.
+            assessment={**prior,'continue':False,'stop_reason':'execution_stopped' if evidence.get('execution_limit') else 'no_new_evidence'}
+            evidence['coverage_assessment']={k:v for k,v in assessment.items() if k!='answer'}
+            writer({'type':'sources','evidence':evidence})
+            return {'assessment':assessment,'answer':prior['answer'],'evidence':evidence}
+        writer({'type':'workflow','step':'Checking requirement coverage and synthesizing source-backed answer'})
+        review_tokens=min(self.req.context//3,self.req.output_tokens*2)
+        requirements=[r['requirement'] for r in prior.get('coverage',[])]
+        reason=repair_failure;attempted_feedback=set();attempt=0;resolved=None
+        metrics=dict(state['metrics'])
+        while not repair_failure and reason not in attempted_feedback:
+            attempted_feedback.add(reason);attempt+=1
+            check_memory()
+            prepared=answer_grounding.review_request(self.req.content,state['answer'],evidence['sources'],
+                memory,(self.req.context-review_tokens)*3,history=self.plan.get('history',[]),
+                feedback=reason,local_results=evidence.get('python',[]),return_packet=True,
+                sectioned=True,coverage=requirements)
+            if not prepared or review_tokens<=0:
+                reason='context_unavailable';break
+            review,packet=prepared
+            try:
+                payload,usage=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
+                    answer_grounding.coverage_schema(packet),review_tokens)
+                for key in metrics:metrics[key]+=usage.get(key,0)
+                if isinstance(payload.get('requirements'),list):
+                    payload={**payload,'requirements':[
+                        {**item,'text':answer_grounding.memory_boundary(item['text'],memory)}
+                        if isinstance(item,dict) and isinstance(item.get('text'),str) else item
+                        for item in payload['requirements']]}
+                candidate=answer_grounding.checked_coverage_review(payload,packet,prior=requirements)
+                external_sections=any(ref.startswith(('G','M','W'))
+                                      for section in candidate['sections'] for ref in section['sources'])
+                if resolved is None or external_sections:
+                    resolved=candidate
+                # A citation/version-validation error is a synthesis problem,
+                # not evidence that a new search is needed. Retain any checked
+                # partial and retry only on a distinct validator diagnostic.
+                invalid=sorted({r for r in candidate['omission_reasons'] if not r.startswith('coverage_')})
+                requirements=[r['requirement'] for r in candidate['coverage']]
+                if invalid:
+                    reason=','.join(invalid);continue
+                if external_sections or not resolved['sections']:resolved=candidate
+                break
+            except model_backend.ModelFailure:
+                reason='model_unavailable';break
+            except (ValueError,TypeError,KeyError):
+                reason='invalid_structured_review'
+        if resolved is not None:
+            external_sections=any(ref.startswith(('G','M','W'))
+                                  for section in resolved['sections'] for ref in section['sources'])
+            complete=resolved['complete'] and external_sections
+            assessment={'basis':basis,'coverage':resolved['coverage'],'complete':complete,'attempts':attempt,
+                        'invalid_requirements':resolved['invalid_requirements']}
+            if external_sections:
+                answer=resolved['answer']
+                evidence['grounding_review']={
+                    'status':'source_anchors_checked' if complete else 'partial_source_sections',
+                    'method':'structured_source_sections',
+                    **{k:v for k,v in resolved.items() if k!='answer'},'attempts':attempt}
+            else:
+                answer='Tool results were retrieved, but I could not produce a supported synthesis.'
+                evidence['grounding_review']={'status':'review_unavailable','method':'structured_source_sections',
+                    'reason':'no_supported_external_section','attempts':attempt,'coverage':resolved['coverage']}
+        else:
+            assessment={'basis':basis,'coverage':[],'complete':False,'attempts':attempt}
+            answer='Tool results were retrieved, but I could not produce a supported synthesis.'
+            evidence['grounding_review']={'status':'review_unavailable','method':'structured_source_sections',
+                'reason':reason,'attempts':attempt}
+        if not assessment['complete'] and evidence['grounding_review']['status']=='review_unavailable' and prior:
+            retained=answer_grounding.retain_prior_coverage(prior['answer'],state['evidence'].get('grounding_review',{}),evidence['sources'])
+            if retained:
+                answer,review=retained
+                evidence['grounding_review']={**review,'reason':reason or 'no_supported_external_section'}
+                assessment={**assessment,'coverage':review['coverage'],'complete':False,
+                            'invalid_requirements':review.get('invalid_requirements',[])}
+                # The prior proof is usable but no new assessment succeeded.
+                resolved=None
+        execution_stopped=bool(evidence.get('execution_limit')) or not allow_continuation or bool(repair_failure)
+        read_available=False
+        if resolved is not None and not assessment['complete'] and not execution_stopped:
+            with closing(self.b['db']()) as c:
+                builtins,view=self.coverage_tools(self.current_builtins(c),self.view(c))
+                read_available=bool(builtins or view.tools)
+        continuing=resolved is not None and sufficiency.should_continue(assessment,prior=prior,execution_stopped=execution_stopped,
+                                               read_available=read_available)
+        assessment.update({'continue':continuing,'answer':answer,
+            'stop_reason':None if continuing else 'complete' if assessment['complete'] else
+                          repair_failure if repair_failure else 'execution_stopped' if execution_stopped else
+                          'review_unavailable' if resolved is None else
+                          'no_read_capability' if not read_available else
+                          'source_validation_failed' if assessment.get('invalid_requirements') else 'no_new_evidence'})
+        summary={k:v for k,v in assessment.items() if k!='answer'}
+        evidence['coverage_assessment']=summary
+        if prior.get('basis')!=basis:evidence['coverage_history']=[*evidence.get('coverage_history',[]),summary]
+        writer({'type':'sources','evidence':evidence})
+        result={'assessment':assessment,'answer':answer,'evidence':evidence,'metrics':metrics}
+        if continuing:
+            writer({'type':'workflow','step':'Researching missing evidence'})
+            result['query']='; '.join(r['requirement'] for r in assessment['coverage'] if r['status']!='supported')
+        return result
+
     async def finalize(self,state):
         writer=get_stream_writer();answer=state['answer']
         if not answer.strip():raise ValueError('No visible model answer')
@@ -570,53 +736,12 @@ class Ports:
                 if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
                     raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
         if external:
-            writer({'type':'workflow','step':'Synthesizing answer from current tool evidence'})
-            review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
-            reason=None;accepted=False
-            # Retry only while feedback changes the synthesis request. A
-            # repeated failure signature cannot justify another model call.
-            # Partial valid sections are retained without replaying tools.
-            attempted_feedback=set();attempt=0
-            while reason not in attempted_feedback:
-                attempted_feedback.add(reason);attempt+=1
-                if attempt>1:
-                    with closing(self.b['db']()) as c:
-                        if memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode'):
-                            raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
-                prepared=answer_grounding.review_request(self.req.content,answer,evidence['sources'],
-                    memory,(self.req.context-review_tokens)*3,
-                    history=self.plan.get('history',[]),feedback=reason,local_results=evidence.get('python',[]),
-                    return_packet=True,sectioned=True)
-                if not prepared or review_tokens<128:
-                    reason='context_unavailable';break
-                review,packet=prepared
-                try:
-                    payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
-                        answer_grounding.section_schema(packet),review_tokens)
-                    for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
-                    if isinstance(payload.get('sections'),list):
-                        payload={**payload,'sections':[
-                            {**section,'text':answer_grounding.memory_boundary(section['text'],memory)}
-                            if isinstance(section,dict) and isinstance(section.get('text'),str) else section
-                            for section in payload['sections']]}
-                    resolved=answer_grounding.checked_section_review(payload,packet)
-                    if resolved['answer'] and any(ref.startswith(('G','M','W'))
-                            for section in resolved['sections'] for ref in section['sources']):
-                        answer=resolved['answer']
-                        evidence['grounding_review']={
-                            'status':'partial_source_sections' if resolved['omitted'] else 'source_anchors_checked',
-                            'method':'structured_source_sections',
-                            **{k:v for k,v in resolved.items() if k!='answer'},'attempts':attempt}
-                        accepted=True;break
-                    reason=','.join(sorted(set(resolved['omission_reasons']))) or 'missing_external_citation'
-                except model_backend.ModelFailure:
-                    reason='model_unavailable';break
-                except (ValueError,TypeError,KeyError):
-                    reason='invalid_structured_review'
-            if not accepted:
-                evidence['grounding_review']={'status':'review_unavailable','method':'structured_source_sections',
-                    'reason':reason,'attempts':attempt}
-                answer='Tool results were retrieved, but I could not produce a supported synthesis.'
+            # Compatibility for an existing checkpoint whose next node was
+            # already finalize when the assess node was introduced. Do not
+            # start retrieval from a commit node; review the current evidence.
+            if not state.get('assessment'):
+                state={**state,**await self.assess(state,allow_continuation=False)}
+                evidence=state['evidence'];answer=state['answer']
         elif has_recall and not evidence.get('external_attempts'):
             writer({'type':'workflow','step':'Checking answer completeness against recalled conversations'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)

@@ -19,7 +19,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from live_release_acceptance import MODEL, MODEL_FILENAME, PROVIDER, LOCK, check, status
+from live_release_acceptance import MODEL, MODEL_FILENAME, PROVIDER, LOCK, check, status, model_check
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 os.environ.update(CREW_INFERENCE_PROVIDER='betelgeuse',BETELGEUSE_URL=PROVIDER,
                   BETELGEUSE_MODEL_FILENAME=MODEL_FILENAME,CREW_ENGINE='v2',
@@ -73,14 +73,16 @@ async def traverse(root):
         return {'message':{'role':'tool','tool_name':'lookup_record','tool_call_id':call['id'],
                            'content':json.dumps(result)},'evidence':evidence}
     async def finalize(state):completed.append(state)
-    port.prepare=prepare;port.dispatch=dispatch;port.finalize=finalize
+    async def assess(state):return {}  # separate live coverage fixture exercises the real assessment
+    port.prepare=prepare;port.dispatch=dispatch;port.assess=assess;port.finalize=finalize
     graph=workflow.build(port,InMemorySaver())
     await graph.ainvoke({}, {'configurable':{'thread_id':'adaptive-live-fixture'},
                              'recursion_limit':req.context*3}, durability='sync')
-    check(len(completed)==1 and at==RECORDS,'Actual Qwen4 traversal ended before every record')
+    check(len(completed)==1,'Traversal graph did not finalize exactly once')
     result=completed[0]
-    check(result['generation']>32 and result['metrics']['eval_count']>0
-          and not result['evidence'].get('execution_limit')
+    check(result['metrics']['eval_count']>0,'Traversal did not use actual Qwen4 inference')
+    model_check(at==RECORDS,'Actual Qwen4 traversal ended before every record')
+    model_check(result['generation']>32 and not result['evidence'].get('execution_limit')
           and 'CHAIN_COMPLETE' in result['answer'],'Actual Qwen4 did not finalize the long traversal')
     print('ACTUAL_QWEN4_ROUNDS',result['generation'],'FIXTURE_READS',at,flush=True)
 

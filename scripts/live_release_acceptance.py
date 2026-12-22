@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+from live_evaluation import active as evaluation_active, score, record_run
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,8 +63,12 @@ def check(condition, message):
         raise AcceptanceError(message)
 
 
+def model_check(condition, message):
+    return score(condition, message, check)
+
+
 def status(label, started):
-    print("PASS " + label + " (" + str(round(time.monotonic()-started, 1)) + "s)", flush=True)
+    print(("EVALUATED " if evaluation_active() else "PASS ") + label + " (" + str(round(time.monotonic()-started, 1)) + "s)", flush=True)
 
 
 def poll(fetch, predicate, timeout, label):
@@ -180,6 +185,7 @@ class Profile:
         check(run.get("metrics", {}).get("tokens", 0) > 0 and run.get("response", "").strip(),
               "Run missing real model completion metrics or answer")
         check(not run.get("unknown_tool_outcome"), "Run has an unknown tool dispatch outcome")
+        record_run(run)
         return run
 
     def chat(self, prompt, *, conversation=None, project=PROJECT, mode="off", allow_pending=False,
@@ -265,20 +271,20 @@ def has_date(text, month, day):
 
 
 def assert_orion(text, *, revised):
-    check("sarah" in text.casefold(), "Missing project manager Sarah")
-    check(has_amount(text, 5400 if revised else 4500), "Incorrect or missing Orion budget")
-    check(has_date(text, "march" if revised else "february", 1 if revised else 15),
+    model_check("sarah" in text.casefold(), "Missing project manager Sarah")
+    model_check(has_amount(text, 5400 if revised else 4500), "Incorrect or missing Orion budget")
+    model_check(has_date(text, "march" if revised else "february", 1 if revised else 15),
           "Incorrect or missing Orion deadline")
 
 
 def semantic_orion(profile, prompt, *, manager_only=False):
     fresh = profile.chat(prompt)
     if manager_only:
-        check("sarah" in fresh["response"].casefold(),
+        model_check("sarah" in fresh["response"].casefold(),
               "Low-overlap semantic query did not recall Sarah")
     else:
         assert_orion(fresh["response"], revised=True)
-        check(not has_amount(fresh["response"], 4500) and not has_date(fresh["response"], "february", 15),
+        model_check(not has_amount(fresh["response"], 4500) and not has_date(fresh["response"], "february", 15),
               "Fresh recall included superseded Orion values")
     mem = fresh.get("evidence", {}).get("memory", {})
     retrieval = mem.get("retrieval", {})
@@ -484,7 +490,7 @@ def test_conversation_summary(profile):
           "Real source-grounded conversation summary was not generated from the omitted complete earlier turn")
     check(summary.get("generation_metrics", {}).get("eval_count", 0) > 0,
           "Conversation summary lacks actual model generation metrics")
-    check(fact in summary.get("summary", "") and fact in final["response"],
+    model_check(fact in summary.get("summary", "") and fact in final["response"],
           "Real generated conversation summary did not carry the earlier unique inspection reference into the answer")
     persisted = profile.call("GET", f"/api/conversation-memory/{cid}?project_id={project}")
     check(persisted.get("summary") == summary["summary"] and persisted.get("through_message_id") == earlier[1]["id"],
@@ -531,7 +537,9 @@ def test_connector(profile, name, endpoint, tool_name, prompt, state, allowed):
     allowed[(sid, tool_name)] = {"risk": risk, "arguments": args}
     run = profile.chat(prompt, mode="auto", allow_pending=risk == "approval_required")
     if risk == "approval_required":
-        check(run["state"] == "awaiting_approval", "DeepWiki approval-bound read did not pause")
+        if not model_check(run["state"] == "awaiting_approval", "DeepWiki model did not request the approval-bound read"):
+            profile.verify_read_only(allowed)
+            return
         rid = run["id"]
         rows = profile.call("GET", f"/api/engine-v2/approvals?project_id=personal&run_id={rid}")["approvals"]
         check(len(rows) == 1, "DeepWiki expected exactly one approval")
@@ -548,13 +556,18 @@ def test_connector(profile, name, endpoint, tool_name, prompt, state, allowed):
     actual = [r for r in entries if r["server_id"] == sid and r["tool_name"] == tool_name
               and r["result"].get("isError") is False
               and (r["result"].get("content") or r["result"].get("structuredContent"))]
-    check(actual, name + " successful actual MCP ledger receipt missing")
+    if not model_check(actual, name + " successful actual MCP ledger receipt missing"):
+        # verify_read_only already checked every actual operation and grant.
+        # Preserve a real run for the independent persistence/isolation checks.
+        state.setdefault("connector_runs", []).append(run["id"])
+        profile.settle_capture(run)
+        return
     evidence = run["evidence"].get("tool_receipts", [])
     check(any(e.get("server_id") == sid and e.get("tool_name") == tool_name
               and e.get("status") == ("returned" if risk == "read" else "provider_acknowledged") and e.get("risk") == risk
               and e.get("result") == actual[0]["result"] for e in evidence),
           name + " real receipt missing from run evidence")
-    check(any("[M" in run["response"] or "M"+str(i) in run["response"] for i in range(1, 6)),
+    model_check(any("[M" in run["response"] or "M"+str(i) in run["response"] for i in range(1, 6)),
           name + " answer missing connector evidence citation")
     if name == "Microsoft Learn":
         state["microsoft_read"] = sid
@@ -622,20 +635,20 @@ def test_schedule_restart(profile, state, embed_url, allowed):
     check(len(occurrence) == 1 and occurrence[0]["status"] == "completed" and occurrence[0]["due_at"] == due.timestamp(),
           "Scheduled run did not complete exactly one due occurrence")
     run = profile.wait_run(occurrence[0]["analysis_run_id"], task_project)
-    check(run["created"] >= task["next_run_at"] and has_amount(run["response"], 323),
-          "Scheduled Qwen4 response missing expected arithmetic result or ran early")
+    check(run["created"] >= task["next_run_at"], "Scheduled task ran early")
+    model_check(has_amount(run["response"], 323), "Scheduled Qwen4 response missing expected arithmetic result")
     if ms_sid:
         rows = profile.verify_read_only(allowed)
         entries = [json.loads(row["result_json"]) for row in rows if row["run_id"] == run["id"]]
         actual = [r for r in entries if r["server_id"] == ms_sid and r["tool_name"] == ms_tool
                   and r["risk"] == "read" and r["result"].get("isError") is False
                   and (r["result"].get("content") or r["result"].get("structuredContent"))]
-        check(actual, "Scheduled task missing actual successful Microsoft Learn read receipt")
-        check(any(e.get("server_id") == ms_sid and e.get("tool_name") == ms_tool
-                  and e.get("risk") == "read" and e.get("status") == "returned"
-                  and e.get("result") == actual[0]["result"]
-                  for e in run["evidence"].get("tool_receipts", [])),
-              "Scheduled run evidence did not include actual live Microsoft Learn receipt")
+        if model_check(actual, "Scheduled task missing actual successful Microsoft Learn read receipt"):
+            check(any(e.get("server_id") == ms_sid and e.get("tool_name") == ms_tool
+                      and e.get("risk") == "read" and e.get("status") == "returned"
+                      and e.get("result") == actual[0]["result"]
+                      for e in run["evidence"].get("tool_receipts", [])),
+                  "Scheduled run evidence did not include actual live Microsoft Learn receipt")
     else:
         check(not run["evidence"].get("tool_receipts"), "Scheduled task unexpectedly dispatched a tool")
     state["task_run"] = run["id"]
@@ -653,7 +666,7 @@ def test_schedule_restart(profile, state, embed_url, allowed):
           and history[0]["status"] == "completed", "Completed schedule did not persist")
     check(profile.wait_run(run["id"], task_project)["response"] == run["response"],
           "Scheduled result changed after restart")
-    if ms_sid:
+    if ms_sid and (not evaluation_active() or actual):
         check(profile.rows("SELECT 1 FROM tool_operations WHERE run_id=? AND state='completed'", (run["id"],)),
               "Scheduled live read receipt lost across gateway restart")
     status("real scheduled Qwen4 completion" + (" with Microsoft Learn read receipt" if ms_sid else "")

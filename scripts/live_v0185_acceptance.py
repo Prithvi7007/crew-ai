@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
+from live_release_acceptance import model_check, evaluation_active
 from live_release_acceptance import (
     Profile, MODEL_FILENAME, PROVIDER, LOCK, EMBED_MODEL, HOSTED, PROJECT,
     AcceptanceError, check, status, test_orion, test_conversation_summary,
@@ -25,6 +26,7 @@ from live_v0183_acceptance import test_episodes, test_multi_mcp
 from live_v0184_acceptance import test_atlas, official_latest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import answer_grounding as grounding
+from scripts.live_version_validation import latest_claim_pattern, version_pattern
 
 EXA="https://mcp.exa.ai/mcp"
 PYTHON="Use the connected Exa MCP tools to find the latest stable Python release. Search official Python sources, explain the major improvements, and provide clickable source links. Base your answer strictly on actual tool results."
@@ -87,13 +89,38 @@ def verify_synthesis(run):
     print("LIVE_SYNTHESIS",json.dumps({"status":review.get("status"),"reason":review.get("reason"),
         "method":review.get("method"),"omitted":review.get("omitted"),"omission_reasons":review.get("omission_reasons",[]),"attempts":review.get("attempts"),"version_diagnostics":review.get("version_diagnostics",[]),"labels":[s.get("label") for s in evidence.get("sources",[])],
         "answer":run["response"][:300]},ensure_ascii=False),flush=True)
-    check(review.get("status")=="source_anchors_checked"
+    model_check(review.get("status")=="source_anchors_checked"
           and review.get("method")=="structured_source_sections" and review.get("omitted")==0
           and evidence.get("verification",{}).get("synthesis_fallback") is False,
           "Model failed grounded final synthesis")
-    check(grounding.verify_section_receipt(run["response"],review,evidence["sources"]),
-          "Server-rendered source sections did not reconstruct the supplied current-source packet")
-    return grounding.source_views(evidence["sources"]),review["anchors"]
+    sources=evidence.get("sources",[])
+    if not evaluation_active() or review.get("status") in ("source_anchors_checked","partial_source_sections"):
+        valid=grounding.verify_section_receipt(run["response"],review,sources)
+        if evaluation_active() and not valid:
+            # Finalization can append deterministic limitations after verified
+            # sections. Accept only the exact backend-rendered result, never
+            # arbitrary trailing prose or an altered checked receipt.
+            from copy import deepcopy
+            from engine_v2.runtime import ground_answer
+            prefix=run["response"].split("\n\nLimitation:",1)[0].split("\n\nTool execution stopped because",1)[0]
+            valid=(grounding.verify_section_receipt(prefix,review,sources)
+                   and ground_answer(prefix,deepcopy(evidence))==run["response"])
+        check(valid,"Server-rendered source sections did not reconstruct the supplied current-source packet")
+    else:
+        # A model miss is permissible only with an honest, unverified boundary.
+        # A claimed checked receipt, fabricated label or false success remains fatal.
+        allowed_status=(None,"review_unavailable") if sources else (None,"review_unavailable","recall_evidence_checked","recall_review_unavailable")
+        check(review.get("status") in allowed_status
+              and not review.get("complete") and not review.get("sections")
+              and not grounding.citations(run["response"])-{row["label"] for row in sources},
+              "Unverified synthesis presented a fabricated source or checked receipt")
+        if sources:
+            check("could not produce" in run["response"].casefold()
+                  or "unverified" in run["response"].casefold(),
+                  "Unverified external synthesis lacked its honest limitation")
+            check(not set(re.findall(r"\[[^\]]+\]\((https?://[^)\s]+)\)",run["response"]))-set(grounding.source_urls(sources)),
+                  "Unverified synthesis invented a clickable external source")
+    return grounding.source_views(sources),review.get("anchors",[])
 
 def check_exa_receipts(profile,sid,allowed,run,*,min_search,fetch=False):
     rows=profile.verify_read_only(allowed)
@@ -130,22 +157,23 @@ def check_exa_receipts(profile,sid,allowed,run,*,min_search,fetch=False):
     return set()
 
 def support_version(run,sources,anchors,version,domains):
-    cited=grounding.citations(run["response"]);pattern=r"(?<![\d.])"+re.escape(version)+r"(?!\d|\.\d)"
+    cited=grounding.citations(run["response"])
+    pattern=version_pattern(version,postgres=domains==PG_DOMAINS)
     plain=re.sub(r"[*_`#]","",run["response"])
-    claim=r"(?i)(?:\b(?:latest|newest|current)\b[^.!?]{0,110}?"+pattern+"|"+pattern+r"[^.!?]{0,90}?\b(?:is|as)\s+(?:the\s+)?(?:latest|newest|current)\b)"
+    claim=latest_claim_pattern(pattern)
     if not re.search(claim,plain):
         # Synthetic public-provider answer only, for diagnosing a failed
         # strict gate without needing another model run.
         print("FAILED_PUBLIC_VERSION_ANSWER",json.dumps(run["response"][:5000],ensure_ascii=False),flush=True)
-    check(re.search(claim,plain),"Final answer did not identify actual official latest version "+version)
+    model_check(re.search(claim,plain),"Final answer did not identify actual official latest version "+version)
     relevant={s["label"] for s in sources if s["label"] in cited
               and any((urlsplit(url).hostname or "") in domains for url in grounding.source_urls([s]))
               and re.search(pattern,s["text"])}
-    check(relevant and any(a["label"] in relevant and re.search(pattern,a["quote"]) for a in anchors),
+    model_check(relevant and any(a["label"] in relevant and re.search(pattern,a["quote"]) for a in anchors),
           "Latest version lacked current official evidence anchor")
     returned_links=grounding.source_urls([s for s in sources if s["label"] in relevant])
     clickable=set(re.findall(r"\[[^\]]+\]\((https?://[^)\s]+)\)",run["response"]))
-    check(any(url in clickable and (urlsplit(url).hostname or "") in domains for url in returned_links),
+    model_check(any(url in clickable and (urlsplit(url).hostname or "") in domains for url in returned_links),
           "Final answer lacked actual clickable official source link")
     return relevant
 
@@ -166,7 +194,7 @@ def check_python_features(run,sources,anchors,version):
     quotes=" ".join(a["quote"].lower() for a in anchors if a["label"] in labels)
     matched=[m for m in markers if m in official and m in answer and m in quotes]
     print("OFFICIAL_FEATURE_ANCHORS",matched,flush=True)
-    check(len(matched)>=2,"Requested Python improvements lacked two actual authoritative evidence anchors")
+    model_check(len(matched)>=2,"Requested Python improvements lacked two actual authoritative evidence anchors")
 
 def test_exa(profile,embed_url):
     started=time.monotonic()

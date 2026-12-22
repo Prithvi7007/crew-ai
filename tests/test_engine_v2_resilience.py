@@ -126,7 +126,8 @@ def test_graph_continues_model_after_unacknowledged_reviewed_read(setup):
         return {'answer':'The first document was returned [M1].','pending':[],'generation':2}
     async def finalize(current):
         finalized.append(runtime.ground_answer(current['answer'],current['evidence']))
-    port.prepare=prepare;port.model=model;port.finalize=finalize
+    async def assess(current):return {}  # this fixture isolates receipt replay
+    port.prepare=prepare;port.model=model;port.assess=assess;port.finalize=finalize
     graph=workflow.build(port,InMemorySaver())
     result=asyncio.run(graph.ainvoke({}, {'configurable':{'thread_id':'fixture'}}, durability='sync'))
     assert result['generation']==2 and manager.invoke.await_count==2
@@ -224,3 +225,122 @@ def test_approved_operations_are_never_deduplicated(setup):
     second=asyncio.run(port.dispatch(state,pending('two','read_detail')))
     assert second.get('waiting')
     assert manager.invoke.await_count==1
+
+
+@pytest.mark.parametrize('outcome',['new','same','review_failure','validation_repair'])
+def test_real_coverage_node_routes_read_repair_or_finishes_checked_partial(setup,monkeypatch,outcome):
+    from langgraph.checkpoint.memory import InMemorySaver
+    import answer_grounding as grounding
+    db,manager,port,state,pending,events=setup
+    port.b['OLLAMA']='fixture'
+    port.req.content='Find both actual documents.'
+    port.req.context=8192;port.req.output_tokens=512
+    port.current_builtins=lambda c:[]
+    # Real reviewed reads remain exposed; an unannotated mutation does not.
+    with closing(db()) as c:
+        before=port.view(c);_,readonly=port.coverage_tools([],before)
+        assert len(readonly.tools)<len(before.tools)
+        assert all(t.grant.risk=='read' for t in readonly.tools)
+        memory={'mode':workspace_store.project(c,'personal')['settings']['memory_mode'],'used':[],'episodes':[]}
+    manager.invoke.side_effect=[
+        {'content':[{'type':'text','text':'actual structure'}],'isError':False},
+        {'content':[{'type':'text','text':'actual detail'}],'isError':False},
+    ]
+    def supported(requirement,text,label):
+        return {'requirement':requirement,'status':'supported','text':text,'sources':[label],'gap':''}
+    first={'requirements':[supported('Structure','actual structure','M1'),
+        {'requirement':'Details','status':'missing','text':'','sources':[],'gap':'Retrieve actual details'}]}
+    second={'requirements':[supported('Structure','actual structure','M1'),supported('Details','actual detail','M2')]}
+    more_evidence=outcome!='same'
+    if outcome=='review_failure':
+        replies=[(first,{}),runtime.model_backend.ModelFailure('fixture','review',0)]
+    elif outcome=='validation_repair':
+        invalid={'requirements':[supported('Structure','invented version 9.8.7','M1'),first['requirements'][1]]}
+        replies=[(invalid,{}),(first,{}),(second,{})]
+    else:replies=[(first,{}),(second,{})]
+    reviewer=AsyncMock(side_effect=replies)
+    monkeypatch.setattr(runtime.model_backend,'complete_json',reviewer)
+    finalized=[]
+    async def prepare():
+        return {**state,'messages':[{'role':'user','content':port.req.content}],
+                'generation':0,'metrics':{'eval_count':0},'evidence':{**state['evidence'],'memory':memory}}
+    async def model(current):
+        if current['generation']==0:return {'generation':1,'pending':[pending('one','structure')]}
+        if current['generation']==1:return {'generation':2,'pending':[],'answer':'draft structure'}
+        if current['generation']==2:
+            assert current['assessment']['continue']
+            return {'generation':3,'pending':[pending('two','document')] if more_evidence else [],
+                    'answer':'draft'}
+        return {'generation':4,'pending':[],'answer':'draft all'}
+    async def finalize(current):finalized.append(current)
+    port.prepare=prepare;port.model=model;port.finalize=finalize
+    result=asyncio.run(workflow.build(port,InMemorySaver()).ainvoke({},
+        {'configurable':{'thread_id':'coverage-fixture'}},durability='sync'))
+    assert len(finalized)==1
+    assert reviewer.await_count==(3 if outcome=='validation_repair' else 2 if more_evidence else 1)
+    assert manager.invoke.await_count==(2 if more_evidence else 1)
+    complete=outcome in ('new','validation_repair')
+    assert result['assessment']['complete'] is complete
+    assert not result['assessment']['continue']
+    assert 'actual structure [M1]' in finalized[0]['answer']
+    assert grounding.verify_section_receipt(finalized[0]['answer'],result['evidence']['grounding_review'],result['evidence']['sources'])
+    if complete:
+        assert 'actual detail [M2]' in finalized[0]['answer']
+    else:
+        assert 'Still unverified: Details' in finalized[0]['answer']
+        if outcome=='review_failure':
+            assert result['assessment']['stop_reason']=='review_unavailable'
+            assert result['evidence']['grounding_review']['unreconciled_sources']==['M2']
+            assert 'earlier checked evidence' in finalized[0]['answer']
+        else:assert result['assessment']['stop_reason']=='no_new_evidence'
+
+
+def test_coverage_followup_model_never_offers_write_and_prompt_is_not_checkpointed(setup,monkeypatch):
+    db,manager,port,state,pending,events=setup
+    port.b['OLLAMA']='fixture';port.req.content='Find more evidence';port.req.context=8192
+    port.req.output_tokens=512;port.capacity=24576;port.current_builtins=lambda c:[]
+    state.update(generation=1,messages=[{'role':'user','content':port.req.content}],
+                 metrics={'eval_count':0},assessment={'basis':'fixture','continue':True,'coverage':[
+                     {'requirement':'Details','status':'missing','gap':'more detail'}]})
+    with closing(db()) as c:
+        allowed={t.tool.alias for t in port.view(c).tools if t.grant.risk=='read'}
+    async def stream(_endpoint,_req,messages,*,tools=None,**kw):
+        assert {t['function']['name'] for t in tools}==allowed
+        assert 'Coverage gaps' in messages[0]['content']
+        yield {'type':'model_result','text':'partial','tool_calls':[],'metrics':{},'done_reason':'stop'}
+    monkeypatch.setattr(runtime.model_backend,'stream_turn',stream)
+    result=asyncio.run(port.model(state))
+    assert result['messages']==state['messages']
+    assert result['answer']=='partial'
+
+
+def test_failed_read_repair_model_preserves_prior_checked_answer(setup,monkeypatch):
+    import answer_grounding as grounding
+    db,manager,port,state,pending,events=setup
+    port.b['OLLAMA']='fixture';port.req.content='Find more evidence';port.req.context=8192
+    port.req.output_tokens=512;port.capacity=24576;port.current_builtins=lambda c:[]
+    with closing(db()) as c:mode=workspace_store.project(c,'personal')['settings']['memory_mode']
+    source={'kind':'mcp','label':'M1','name':'structure','text':'Actual structure'}
+    review=grounding.checked_coverage_review({'requirements':[
+        {'requirement':'Structure','status':'supported','text':'Actual structure','sources':['M1'],'gap':''},
+        {'requirement':'Detail','status':'missing','text':'','sources':[],'gap':'new source'}]},grounding.evidence_packet([source]))
+    state['evidence'].update(sources=[source],memory={'mode':mode,'used':[],'episodes':[]},
+                              grounding_review={**review,'status':'partial_source_sections'})
+    state.update(generation=1,messages=[{'role':'user','content':port.req.content}],
+                 metrics={'eval_count':0},assessment={'basis':runtime.sufficiency.basis(state['evidence']),
+                     'continue':True,'complete':False,'coverage':review['coverage'],'answer':review['answer']})
+    async def fail(*args,**kwargs):
+        if False:yield {}
+        raise runtime.model_backend.ModelFailure('fixture','read-repair',0)
+    monkeypatch.setattr(runtime.model_backend,'stream_turn',fail)
+    reviewer=AsyncMock()
+    monkeypatch.setattr(runtime.model_backend,'complete_json',reviewer)
+    model=asyncio.run(port.model(state))
+    assert not model['pending'] and model['done_reason']=='coverage_model_unavailable'
+    result=asyncio.run(port.assess({**state,**model}))
+    reviewer.assert_not_awaited()
+    assert not result['assessment']['continue']
+    assert result['assessment']['stop_reason']=='model_unavailable'
+    assert 'Actual structure [M1]' in result['answer']
+    assert 'earlier checked evidence' in result['answer']
+    assert grounding.verify_section_receipt(result['answer'],result['evidence']['grounding_review'],[source])

@@ -26,6 +26,8 @@ class FakePorts:
             return {'waiting':{'operation_id':call['operation_id']}}
         self.dispatches.append(call['operation_id'])
         return {'message':{'role':'tool','content':call['call']}}
+    async def assess(self,state):
+        return {}  # this fixture tests approval/checkpoint behavior, not evidence synthesis
     async def finalize(self,state):
         self.finalized.append(state['answer'])
 

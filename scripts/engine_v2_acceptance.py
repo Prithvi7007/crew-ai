@@ -188,15 +188,16 @@ def main():
                 rows=json.loads(messages[-1]['content'])['sources']
                 check(bool(rows),'Synthesis did not receive current sources')
                 schema=kwargs['format_schema']
-                choices=schema['properties']['sections']['items']['properties']['sources']['items']['enum']
+                choices=schema['properties']['requirements']['items']['properties']['sources']['items']['enum']
                 check(choices==[source['id'] for source in rows],'Schema did not constrain source IDs to current receipts')
-                sections=[]
+                requirements=[]
                 for source in rows:
                     expected={'read_probe':token,'write_probe':write_token}.get(source['name'])
                     check(source['kind']=='mcp' and expected is not None and source['text']==expected,
                           'Synthesis did not receive the actual decoded connector evidence')
-                    sections.append({'text':'Fixture result: '+expected,'sources':[source['id']]})
-                yield terminal(json.dumps({'sections':sections}),[])
+                    requirements.append({'requirement':source['name'],'status':'supported',
+                                         'text':'Fixture result: '+expected,'sources':[source['id']],'gap':''})
+                yield terminal(json.dumps({'requirements':requirements}),[])
                 return
             if messages[-1]['role']=='tool':
                 content=messages[-1]['content']

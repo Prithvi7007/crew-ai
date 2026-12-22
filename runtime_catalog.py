@@ -24,8 +24,8 @@ class Capability:
     frozen_scope: str | None = None
 
 SEARCH_TOOL = {'type':'function','function':{'name':'search_web',
-    'description':'Search public web information when it helps answer the current question, especially current or externally verifiable facts. Use a minimal search query; never include credentials, private files, repository contents or sensitive memory. Results are search excerpts, not full pages.',
-    'parameters':{'type':'object','properties':{'query':{'type':'string'}},'required':['query'],'additionalProperties':False}}}
+    'description':'Search public web information when it helps answer the current question, especially current or externally verifiable facts. Use a minimal search query; never include credentials, private files, repository contents or sensitive memory. Results are search excerpts, not full pages. If useful, specify a search category (such as science or news); the backend discovers available engines and automatically falls back. Make additional distinct searches when evidence is insufficient.',
+    'parameters':{'type':'object','properties':{'query':{'type':'string'},'category':{'type':'string','description':'Optional relevant search category; available categories are discovered by the backend.'}},'required':['query'],'additionalProperties':False}}}
 
 BUILTINS = (
     Capability('run_python', 'python', 'python', 'isolated_python', python_tools.TOOL),
