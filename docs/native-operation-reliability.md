@@ -51,3 +51,27 @@ Independent acceptance test fixtures remain necessary.
 - Actual isolated Qwen4 + Developer BOX: checked digest, publish PR, CI proof,
   merge, healthy release, rollback, rejected mutation, provider error, stale
   grant diagnostics. No production deployment until the live gate passes.
+
+
+## v0.20.0 — scoped autonomous execution and job freshness
+
+The native execution path now monitors active jobs submitted by reviewed read
+operations as well as writes. Reviewed job-status calls refresh active
+snapshots; terminal, ordinary and failed reads continue to be deduplicated.
+Checkpoint replay still returns its original receipt, never a new invocation.
+Waiting is performed by the backend graph before another model turn, with
+the existing elapsed monitoring window and inference-slot release.
+
+Explicitly directed workflows are scoped to the reviewed connector and
+permitted action risk. Recovery selects one tool using current reviewed
+schemas, the current request, and actual scoped current receipts; it cannot
+approve a mutation or guess an identifier. A natural named job-status request
+with an explicit job ID can bind a unique reviewed read without a model
+interpretation. Read and write prerequisites remain provider-owned.
+
+Provider output is decoded for display and fenced literally, with the raw
+receipt retained. Older indented receipts render as literal code too.
+Active jobs without a terminal receipt are not marked complete. The isolated
+browser gate exercises natural multi-tool CI verification and named status
+in both actual Qwen4 modes after publication, alongside the original
+approval, rejection, check, publish, merge, release and rollback gates.

@@ -170,6 +170,87 @@ def arguments_explicit(request,args):
     except (ValueError,TypeError,RecursionError):return False
 
 
+def status_literal(request,plan,tools):
+    """Resolve a named read status with one user-supplied job ID.
+
+    This is not a connector-specific route: only the unique live reviewed
+    status schema qualifies. Never infer a job identity from history.
+    """
+    selected=single_requested_tool(request,plan,tools)
+    identity=plan.get('job_id')
+    if not selected or not identity or not IDENTITY.fullmatch(identity):return None
+    status=monitor_tool(tools,selected.tool.server_id)
+    if status is not selected:return None
+    return bind_call(selected,{'job_id':identity})
+
+
+def scoped_tools(plan,tools):
+    """Restrict a directed operation to its reviewed connector(s) and risk."""
+    servers=set(plan.get('servers',[]))|{r['server'] for r in plan.get('required',[])}
+    return tuple(g for g in tools if (not servers or g.tool.server_id in servers)
+                 and (plan.get('allows_action') or g.grant.risk=='read'))
+
+
+def planning_tools(plan,tools,evidence,*,allow_action=False):
+    """Repair a scoped current operation; never retry a failed/rejected tool.
+
+    Mutations must be explicitly requested and go through the same exact
+    approval gate. A repair cannot repeat an already acknowledged mutation.
+    """
+    if not plan.get('requires_live') or not (plan.get('servers') or plan.get('required')):return ()
+    failed={a.get('tool') for a in evidence.get('external_attempts',[])
+            if a.get('status') in ('blocked','error','unacknowledged')}
+    attempted={(r.get('server_id'),r.get('tool_name')) for r in evidence.get('tool_receipts',[])
+               if r.get('risk')=='approval_required'}
+    return tuple(g for g in scoped_tools(plan,tools) if g.tool.name not in failed and
+                 (g.grant.risk=='read' or (allow_action and plan.get('allows_action')
+                  and (g.tool.server_id,g.tool.name) not in attempted)))
+
+
+def read_planning_tools(plan,tools,evidence):
+    return planning_tools(plan,tools,evidence)
+
+
+def fresh_status_read(cached,args,granted,tools):
+    """New operation IDs may refresh only the unambiguous reviewed job reader.
+
+    A replay of the *same* durable operation is handled before this function.
+    Terminal/error receipts and ordinary reads retain deduplication.
+    """
+    if not granted or monitor_tool(tools,granted.tool.server_id) is not granted:return False
+    if set(args)!={'job_id'}:return False
+    old=job_snapshot(cached.get('result'))
+    return bool(old and old['id']==args['job_id'] and old['state'] in ACTIVE)
+
+
+def receipt_payload(result):
+    """Decode the common MCP JSON text envelope for display, not execution."""
+    if not isinstance(result,dict):return result
+    if result.get('structuredContent') is not None:return result['structuredContent']
+    blocks=result.get('content')
+    if isinstance(blocks,list) and len(blocks)==1 and isinstance(blocks[0],dict) and blocks[0].get('type')=='text':
+        raw=blocks[0].get('text')
+        if isinstance(raw,str):
+            try:return json.loads(raw)
+            except (ValueError,TypeError):return raw
+    return result
+
+
+def literal_output(value):
+    """Use a fence longer than any provider fence; never render provider HTML."""
+    if isinstance(value,str):
+        try:value=json.loads(value)
+        except (ValueError,TypeError):pass
+    if isinstance(value,str):raw=value;language='text'
+    else:
+        try:raw=json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False);language='json'
+        except (ValueError,TypeError):raw=str(value);language='text'
+    if len(raw)>3200:
+        raw=raw[:3200]+'\n[truncated; see tool receipt]';language='text'
+    marker='~'*max(3,1+max((len(x) for x in re.findall(r'~+',raw)),default=0))
+    return marker+language+'\n'+raw+'\n'+marker
+
+
 def provider_error(result):
     """Bounded display-only diagnostic; never use provider text to authorize."""
     if not isinstance(result,dict):return ''
@@ -252,8 +333,7 @@ def explicit_report(plan,evidence):
             if r.get('risk')=='approval_required':
                 title='Provider acknowledged the exact operation'
             else:title='Provider returned the exact requested result'
-            raw=json.dumps(result,ensure_ascii=False,allow_nan=False)
-            return title+' ['+r['label']+'].\n\nProvider receipt:\n    '+raw[:3200]+('\n    [truncated; see tool receipt]' if len(raw)>3200 else '')
+            return title+' ['+r['label']+'].\n\nProvider receipt:\n\n'+literal_output(receipt_payload(result))
     reason=failure_details(plan,evidence)
     return ('No verified execution receipt was returned for the exact operation.\n\n'+reason
             if reason else 'No verified execution receipt was returned for the exact operation. It will not be automatically retried.')
@@ -313,7 +393,10 @@ def jobs(evidence):
             # Provider snapshots are chronological within the recorded run.
             # A stale queued snapshot may not erase a terminal job receipt.
             if old.get('state') in TERMINAL and j['state'] in ACTIVE:continue
-            latest[key]={**j,'label':receipt['label'],'monitor':bool(old.get('monitor') or receipt.get('risk')=='approval_required')}
+            # Read-only operations can also start asynchronous jobs (e.g. CI
+            # verification). A status-only observation does not itself submit work.
+            submitted=not ('status' in str(receipt.get('tool_name','')).casefold() and receipt.get('risk')=='read')
+            latest[key]={**j,'label':receipt['label'],'monitor':bool(old.get('monitor') or submitted or receipt.get('risk')=='approval_required')}
     return latest
 
 
@@ -346,10 +429,7 @@ def report(evidence,plan=None):
         if job.get('workspace'):lines.append('Workspace: '+str(job['workspace']))
         out=job.get('output')
         if out:
-            if not isinstance(out,str):out=json.dumps(out,ensure_ascii=False,sort_keys=True)
-            # Indented literal output prevents provider text becoming executable
-            # Markdown or citations; source details retain the full receipt.
-            lines.append('Provider output:\n'+'\n'.join('    '+x for x in out[:3200].splitlines())+('\n    [truncated; see tool receipt]' if len(out)>3200 else ''))
+            lines.append('Provider output:\n\n'+literal_output(out))
         if job['state'] in ACTIVE:lines.append('No terminal outcome has been verified.')
     return '\n\n'.join(lines)
 
@@ -377,6 +457,13 @@ class InferenceLease:
 
     async def __aexit__(self,*args):
         self.park()
+
+def active_jobs(plan,evidence):
+    return [j for (sid,jid),j in jobs(evidence).items()
+            if j['state'] in ACTIVE and (not plan.get('servers') or sid in plan['servers'])
+            and (not plan.get('job_id') or jid==plan['job_id'])
+            and (not plan.get('workspace_id') or j.get('workspace')==plan['workspace_id'])]
+
 
 def exact_report(plan,evidence):
     if not plan or plan.get('broad_action') or not plan.get('required') or missing(plan,evidence):return ''
