@@ -30,6 +30,8 @@ class State(TypedDict, total=False):
     answer: str
     done_reason: str
     assessment: dict
+    operation_contract: dict
+    job_monitors: dict
 
 
 def build(ports, saver):
@@ -46,10 +48,15 @@ def build(ports, saver):
         result = await ports.dispatch(state, call)
         if result.get('waiting'):
             return {'waiting': result['waiting']}
-        return {'waiting': None, 'pending': remaining,
+        update={'waiting': None, 'pending': remaining,
                 'messages': state['messages']+[result['message']],
                 'evidence': result.get('evidence', state['evidence']),
                 'query': result.get('query', state.get('query',''))}
+        # An acknowledged asynchronous job may enqueue only a reviewed read
+        # status call. Every poll has its own durable operation/receipt.
+        if hasattr(ports,'followup'):
+            update.update(await ports.followup({**state,**update},call,result))
+        return update
 
     async def approval(state):
         # Resume values are deliberately ignored: only the persisted decision

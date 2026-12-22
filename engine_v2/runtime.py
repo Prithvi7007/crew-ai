@@ -29,7 +29,7 @@ import answer_grounding
 import tool_context
 import tool_routing
 import workspace_store
-from . import approval_store, grant_store, workflow, sufficiency, progress as execution_progress
+from . import approval_store, grant_store, workflow, sufficiency, operations, progress as execution_progress
 
 
 def enabled():
@@ -234,13 +234,21 @@ class Ports:
             'A GitHub configured_only repository scope is not live provider verification. '
             'Cite current returned source labels in square brackets for each externally sourced claim, e.g. [G1] or [W1]. '
             'For writes distinguish provider acknowledgement from independently verified effect. '
-            'Use tool_search to find additional reviewed tools when provided.'})
+            'Use tool_search to find additional reviewed tools when provided. '
+            'An explicit request to invoke a native operation must produce an actual current tool receipt or an honest blocker, never a simulated approval. '
+            'Continue requested multi-step development workflows until the requested steps have receipts; an approval request must come from the native tool call. '
+            'When a connector acknowledges a queued job, the backend may monitor it using a reviewed read status capability. '
+            'Never repeat the mutation or claim it succeeded while the job is pending.'})
         evidence.update(memory=meta,context=allocation,engine='v2',mcp=[],tool_receipts=[],external_attempts=[])
+        with closing(self.b['db']()) as c:
+            view=self.view(c)
+        contract=operations.contract(self.req.content,view.tools,view.diagnostics,getattr(self.manager,'connector_names',()))
+        evidence['operation_contract']=contract
         writer({'type':'context','allocation':allocation})
         writer({'type':'sources','evidence':evidence})
         return {'messages':messages,'evidence':evidence,'memory_revision':meta['revision'],
                 'started':time.time(),'metrics':{'eval_count':0,'eval_duration':0,'load_duration':0},
-                'generation':0,'query':self.req.content,'pending':[]}
+                'generation':0,'query':self.req.content,'pending':[],'operation_contract':contract,'job_monitors':{}}
 
     def coverage_tools(self,builtins,view):
         from .registry import RegistryView
@@ -254,6 +262,8 @@ class Ports:
         from .registry import RegistryView
         writer=get_stream_writer();writer({'type':'workflow','step':'Selecting tools and generating response'})
         validate_files(self.b,self.req,self.plan)
+        exact=operations.exact_report(state.get('operation_contract'),state['evidence'])
+        if exact:return {'answer':exact,'pending':[]}
         progress=retrieval_progress(state)
         counters={'execution_observations':progress['execution_observations']}
         if progress['stop']:
@@ -269,7 +279,11 @@ class Ports:
             builtins=self.current_builtins(c);view=self.view(c)
         assessment=state.get('assessment') or {}
         repairing=bool(assessment.get('continue'))
-        if repairing:builtins,view=self.coverage_tools(builtins,view)
+        if repairing and assessment.get('mode')!='action':builtins,view=self.coverage_tools(builtins,view)
+        elif repairing:
+            attempted={(r.get('server_id'),r.get('tool_name')) for r in state['evidence'].get('tool_receipts',[]) if r.get('risk')=='approval_required'}
+            blocked={r.get('tool') for r in state['evidence'].get('external_attempts',[]) if r.get('status') in ('blocked','error','unacknowledged')}
+            view=RegistryView(tuple(x for x in view.tools if x.grant.risk=='read' or ((x.tool.server_id,x.tool.name) not in attempted and x.tool.name not in blocked)),view.diagnostics)
         if progress['stop']:builtins=[];view=RegistryView((),())
         # A feedback prompt is ephemeral and always counted in context. Keep
         # the checkpoint's native tool history and progress cursors unchanged.
@@ -297,6 +311,7 @@ class Ports:
                   'grant_revision':item.grant.revision}
         if selection.search_available:offered['tool_search']={'meta':True}
         final=None
+        if getattr(self,'lease',None):await self.lease.acquire()
         try:
             async for item in model_backend.stream_turn(self.b['OLLAMA'],self.req,messages,tools=schemas or None,
                     on_progress=lambda info:writer({'type':'model_progress',**info})):
@@ -377,6 +392,10 @@ class Ports:
                 result=agent_ledger.claim(c,self.run_id,op,payload)
                 return self.record(state,name,result,message)
             cached=agent_ledger.prior_read(c,self.run_id,payload)
+            if cached and pending.get('monitor'):
+                old_job=operations.job_snapshot(cached.get('result'))
+                if old_job and old_job['id']==args.get('job_id') and old_job['state'] in operations.ACTIVE:
+                    cached=None  # new durable read of a changing provider job
             if cached:
                 match=next((x for x in self.view(c).tools if x.tool.alias==name),None)
                 if match and (match.tool.schema_digest,match.connection_revision,match.grant.revision)==(
@@ -441,6 +460,59 @@ class Ports:
             agent_ledger.complete(c,self.run_id,op,wrapped)
             if decision.status=='ready_for_atomic_claim':approval_store.complete(c,self.run_id,self.project,op,result)
         return self.record(state,name,wrapped,message)
+
+    async def followup(self,state,call,result):
+        evidence=state['evidence'];request=getattr(self.req,'content','')
+        monitors=dict(state.get('job_monitors') or {})
+        jobs=operations.jobs(evidence)
+        previous=call.get('monitor')
+        if previous:
+            key=previous['key'];info=dict(monitors.get(key,{}))
+            current=jobs.get((previous['server'],previous['job_id']))
+            # A failed/revoked status read is never blindly retried.
+            try:body=json.loads(result['message'].get('content',''))
+            except (ValueError,TypeError):body={}
+            try: observed=operations.job_snapshot(json.loads(body.get('result',{}).get('text','')))
+            except (ValueError,TypeError,AttributeError):observed=None
+            if not current or not observed or observed['id']!=previous['job_id'] or body.get('error') or body.get('failed') or body.get('acknowledged') is False:
+                info['stopped']='status read did not return current provider evidence'
+                monitors[key]=info
+        if state.get('pending') or not jobs:return {'job_monitors':monitors}
+        for (sid,jid),job in jobs.items():
+            if job['state'] not in operations.ACTIVE or not operations.wants_monitor(request,job):continue
+            key=hashlib.sha256(json.dumps([sid,jid]).encode()).hexdigest()
+            info=dict(monitors.get(key,{}))
+            if info.get('stopped'):continue
+            now=time.time()
+            if not info:info={'started':now,'polls':0}
+            # Bound elapsed resource usage, not the number of model rounds.
+            try:window=max(1,float(os.getenv('CREW_ASYNC_JOB_MONITOR_SECONDS','1200')))
+            except ValueError:window=1200
+            if now-info['started']>=window:
+                monitors[key]={**info,'stopped':'monitor window elapsed; provider job may still run'}
+                evidence={**evidence,'warnings':[*evidence.get('warnings',[]),'Job '+jid+' still active when monitoring window elapsed.']}
+                continue
+            with closing(self.b['db']()) as c:
+                granted=operations.monitor_tool(self.view(c).tools,sid)
+            if not granted:
+                monitors[key]={**info,'stopped':'no unambiguous reviewed status tool'}
+                evidence={**evidence,'warnings':[*evidence.get('warnings',[]),'No reviewed status tool for job '+jid+'.']}
+                continue
+            alias=granted.tool.alias
+            binding={'server_id':sid,'tool_name':granted.tool.name,'schema_digest':granted.tool.schema_digest,
+                'connector_revision':granted.connection_revision,'grant_revision':granted.grant.revision}
+            count=info['polls']+1
+            op='monitor-'+key+'-'+str(count)
+            native={'id':op,'function':{'name':alias,'arguments':{'job_id':jid}}}
+            monitors[key]={**info,'polls':count}
+            get_stream_writer()({'type':'workflow','step':'Monitoring acknowledged provider job '+jid})
+            if getattr(self,'lease',None):self.lease.park()
+            await asyncio.sleep(min(8,1+max(0,now-info['started'])/10))
+            return {'job_monitors':monitors,'evidence':evidence,
+                'offered':{**state.get('offered',{}),alias:binding},
+                'pending':[{'operation_id':op,'call':native,'monitor':{'key':key,'server':sid,'job_id':jid}}],
+                'messages':state['messages']+[{'role':'assistant','content':'','tool_calls':[native]}]}
+        return {'job_monitors':monitors,'evidence':evidence}
 
     async def builtin(self,state,name,args,op,message):
         from .catalog import schema_validator
@@ -600,10 +672,40 @@ class Ports:
         partial answer is terminal, regardless of model wording or confidence.
         """
         evidence=state['evidence']
+        prior=state.get('assessment') or {}
+        plan=state.get('operation_contract') or evidence.get('operation_contract')
+        if plan is None:
+            with closing(self.b['db']()) as c:view=self.view(c)
+            plan=operations.contract(getattr(self.req,'content',''),view.tools,view.diagnostics,getattr(self.manager,'connector_names',()))
+        missing=operations.missing(plan,evidence)
+        if missing:
+            basis='operation:'+sufficiency.basis(evidence)
+            stopped=bool(evidence.get('execution_limit') or evidence.get('coverage_repair_failure')) or not allow_continuation
+            blocked={a.get('tool') for a in evidence.get('external_attempts',[]) if a.get('status') in ('blocked','error','unacknowledged')}
+            with closing(self.b['db']()) as c:view=self.view(c)
+            available=any(item.tool.name in missing or ('requested native action' in missing and item.grant.risk=='approval_required' and (not plan.get('servers') or item.tool.server_id in plan['servers'])) for item in view.tools) if plan.get('required') else bool(view.tools)
+            # A blocked or rejected operation cannot become approved through a
+            # repair turn. Allow only a new selection for missing, unattempted work.
+            continuing=bool(available and not stopped and prior.get('basis')!=basis and not any(x in blocked for x in missing) and not (blocked and not plan.get('required')))
+            actual=operations.report(evidence,plan)
+            answer='No current verified receipt establishes the requested operation(s): '+', '.join(missing)+'.'
+            if actual:answer+='\n\nActual recorded jobs:\n'+actual
+            assessment={'basis':basis,'mode':'action' if plan.get('allows_action') else 'operation_read','missing_operations':missing,'continue':continuing,
+                'complete':False,'answer':answer,'stop_reason':None if continuing else 'operation_unverified'}
+            evidence={**evidence,'operation_contract':plan,'operation_verification':{'missing':missing,'complete':False}}
+            get_stream_writer()({'type':'sources','evidence':evidence})
+            return {'assessment':assessment,'evidence':evidence,'answer':answer,'query':' '.join(missing)}
+        actual=operations.exact_report(plan,evidence)
+        # For exact job-tool prompts, render provider receipts directly instead
+        # of spending a second inference on a status the backend already knows.
+        if actual:
+            assessment={'basis':sufficiency.basis(evidence),'continue':False,'complete':True,'mode':'operation_receipt','answer':actual,'stop_reason':'exact_receipt'}
+            return {'assessment':assessment,'answer':actual,'evidence':{**evidence,'operation_verification':{'complete':True,'missing':[]}}}
         if not answer_grounding.external_sources(evidence):
             # Ordinary chat, memory-only and unavailable-tool honesty retain
             # their existing finalization paths without an extra model call.
             return {}
+        if getattr(self,'lease',None):await self.lease.acquire()
         writer=get_stream_writer()
         validate_files(self.b,self.req,self.plan)
         memory=evidence.get('memory',{})
@@ -699,11 +801,12 @@ class Ports:
         read_available=False
         if resolved is not None and not assessment['complete'] and not execution_stopped:
             with closing(self.b['db']()) as c:
-                builtins,view=self.coverage_tools(self.current_builtins(c),self.view(c))
+                builtins,view=self.current_builtins(c),self.view(c)
+                if not plan.get('allows_action'):builtins,view=self.coverage_tools(builtins,view)
                 read_available=bool(builtins or view.tools)
         continuing=resolved is not None and sufficiency.should_continue(assessment,prior=prior,execution_stopped=execution_stopped,
                                                read_available=read_available)
-        assessment.update({'continue':continuing,'answer':answer,
+        assessment.update({'continue':continuing,'answer':answer,'mode':'action' if plan.get('allows_action') else 'research',
             'stop_reason':None if continuing else 'complete' if assessment['complete'] else
                           repair_failure if repair_failure else 'execution_stopped' if execution_stopped else
                           'review_unavailable' if resolved is None else
@@ -720,6 +823,7 @@ class Ports:
         return result
 
     async def finalize(self,state):
+        if getattr(self,'lease',None):await self.lease.acquire()
         writer=get_stream_writer();answer=state['answer']
         if not answer.strip():raise ValueError('No visible model answer')
         evidence=state['evidence'];cid=self.plan['conversation_id']
@@ -742,7 +846,7 @@ class Ports:
             if not state.get('assessment'):
                 state={**state,**await self.assess(state,allow_continuation=False)}
                 evidence=state['evidence'];answer=state['answer']
-        elif has_recall and not evidence.get('external_attempts'):
+        elif has_recall and not evidence.get('external_attempts') and not evidence.get('operation_verification',{}).get('missing'):
             writer({'type':'workflow','step':'Checking answer completeness against recalled conversations'})
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
             reason=None;accepted=False;attempted_feedback=set();attempt=0
@@ -780,7 +884,13 @@ class Ports:
                 evidence['grounding_review']={'status':'recall_review_unavailable',
                     'reason':reason,'attempts':attempt}
                 answer='I found recalled context, but could not reliably reconcile it with this request. I cannot verify the recalled details for this answer. Please retry.'
-        answer=ground_answer(answer,evidence)
+        if (state.get('assessment') or {}).get('mode')=='operation_receipt':
+            evidence['verification']={'status':'operation_receipt','source_labels':[j['label'] for j in operations.jobs(evidence).values()]}
+        else:
+            answer=ground_answer(answer,evidence)
+            missing=evidence.get('operation_verification',{}).get('missing')
+            if missing and 'No current verified receipt' not in answer:
+                answer+='\n\nNo current verified receipt establishes: '+', '.join(missing)+'.'
         writer({'type':'sources','evidence':evidence})
         t=state['metrics'];duration=t['eval_duration']
         metrics={'wall_s':round(time.time()-state['started'],3),'tokens':t['eval_count'],
@@ -830,13 +940,13 @@ async def events(gateway,req,plan,run_id,saver):
     gateway['chat_requests'][identifier]=entry
     try:
         yield {'type':'queued','request_id':identifier}
-        async with gateway['lock']:
-            entry.update(owns_slot=True,state='starting')
+        async with operations.InferenceLease(gateway['lock'],entry) as lease:
             validate_files(gateway,req,plan)
             with closing(gateway['db']()) as c:
                 server_ids={g.review.server_id for g in grant_store.list_grants(c,plan['project_id']) if g.review.active}
             async with (open_catalogs(server_ids) if req.tool_mode=='auto' and server_ids else nullcontext(SimpleNamespace(snapshots=[],diagnostics=[]))) as manager:
                 ports=Ports(gateway,req,plan,run_id,manager)
+                ports.lease=lease
                 graph=workflow.build(ports,saver)
                 # Graph protection scales with the actual requested context; retained
                 # tool-call metadata consumes more bytes than graph supersteps.

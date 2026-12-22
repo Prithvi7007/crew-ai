@@ -1,0 +1,7 @@
+# Native operation lifecycle and live receipt verification
+
+An explicit request to invoke a reviewed tool is not satisfied by model-generated approval prose. The graph requires a current provider receipt; otherwise it can attempt a bounded evidence-guided continuation or report the missing operation. The existing durable, exact-argument approval and live grant checks still authorize every mutation. Research/read repair never grants write tools; action repair excludes previously attempted mutation tools.
+
+When a reviewed tool acknowledges an asynchronous job, the graph can poll a uniquely identified reviewed read-only status tool on the same connector. Every changing status read has a new durable operation ID; ordinary duplicate reads and terminal reads remain cached. A failed, revoked, malformed or mismatched monitor read stops rather than replaying an unknown mutation. Status polling parks the shared inference slot, and the monitor window is elapsed-time based (CREW_ASYNC_JOB_MONITOR_SECONDS, default 1200 seconds). A timed-out monitor is not a cancelled or failed provider job.
+
+For exact job-tool requests, the backend renders the current verified receipt directly. It never infers a successful terminal state from queued acknowledgements. Real Qwen4 thinking on/off, native approvals, OAuth, and an isolated Developer BOX release/rollback remain mandatory live acceptance before production deployment.

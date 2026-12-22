@@ -27,6 +27,7 @@ def setup(tmp_path, monkeypatch):
     snapshot=registry.ConnectorCatalog('direct-fixture','connection',normalize_catalog('direct-fixture',[
         {'name':'structure','inputSchema':{'type':'object'},'annotations':{'readOnlyHint':True}},
         {'name':'document','inputSchema':{'type':'object'},'annotations':{'readOnlyHint':True}},
+        {'name':'job_status','inputSchema':{'type':'object','properties':{'job_id':{'type':'string'}},'required':['job_id']},'annotations':{'readOnlyHint':True}},
         # A misleading read-like name is not independent read-only verification.
         {'name':'read_detail','inputSchema':{'type':'object'}},
     ]))
@@ -344,3 +345,37 @@ def test_failed_read_repair_model_preserves_prior_checked_answer(setup,monkeypat
     assert 'Actual structure [M1]' in result['answer']
     assert 'earlier checked evidence' in result['answer']
     assert grounding.verify_section_receipt(result['answer'],result['evidence']['grounding_review'],[source])
+
+
+def test_native_job_monitor_reads_fresh_status_without_replaying_write(setup,monkeypatch):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Call read_detail and wait for terminal result.'
+    state.update(messages=[],pending=[])
+    call=pending('write','read_detail')
+    waiting=asyncio.run(port.dispatch(state,call))
+    with closing(db()) as c,c:
+        approval_store.decide(c,'run','personal','write',waiting['waiting']['digest'],True)
+    def result(status):
+        return {'isError':False,'structuredContent':{'id':'job123','kind':'release','state':status},'content':[]}
+    manager.invoke.side_effect=[result('queued'),result('running'),result('succeeded')]
+    monkeypatch.setattr(runtime.asyncio,'sleep',AsyncMock())
+    async def run():
+        first=await port.dispatch(state,call)
+        state['evidence']=first['evidence']
+        state['messages'].append(first['message'])
+        state.update(await port.followup(state,call,first))
+        first_poll=state['pending'].pop()
+        second=await port.dispatch(state,first_poll)
+        state['evidence']=second['evidence']
+        state['messages'].append(second['message'])
+        state.update(await port.followup(state,first_poll,second))
+        second_poll=state['pending'].pop()
+        third=await port.dispatch(state,second_poll)
+        state['evidence']=third['evidence']
+        state.update(await port.followup(state,second_poll,third))
+        assert not state['pending']
+        assert first_poll['operation_id']!=second_poll['operation_id']
+        assert runtime.operations.jobs(state['evidence'])[('direct-fixture','job123')]['state']=='succeeded'
+    asyncio.run(run())
+    assert manager.invoke.await_count==3
+    assert [call.args[1] for call in manager.invoke.await_args_list]==['read_detail','job_status','job_status']

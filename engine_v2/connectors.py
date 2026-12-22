@@ -326,6 +326,19 @@ class ConnectorManager:
             return []
         return [deepcopy(item.snapshot) for item in self._live.values() if item.active]
 
+    @property
+    def connector_names(self):
+        # Host label only, not the full endpoint, credentials, or path. This
+        # supports explicit user references to a connected service's name.
+        from urllib.parse import urlsplit
+        names={}
+        for sid,item in self._live.items():
+            if not item.active:continue
+            endpoint=item.binding.endpoint
+            label=endpoint.split(':',1)[1] if endpoint.startswith('package:') else (urlsplit(endpoint).hostname or '').split('.')[0]
+            if label and label not in ('www','mcp','api'):names.setdefault(label,[]).append(sid)
+        return names
+
     def _verified(self, server_id, tool_name):
         item = self._live.get(server_id)
         if self._closed or item is None or not item.active or tool_name not in item.wire:
