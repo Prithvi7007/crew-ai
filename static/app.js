@@ -50,7 +50,7 @@ function removeSidebarEntry(id) { sidebarEntry(id)?.remove(); }
 
 // Deliberately limited Markdown subset. Model output is never interpreted as HTML.
 function appendInline(parent, source) {
-  const pattern = /(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|_[^_\n]+_|\[[^\]\n]+\]\([^)\n]+\))/g;
+  const pattern = /(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|(?<![\p{L}\p{N}_])__[^_\n]+__(?![\p{L}\p{N}_])|\*[^*\n]+\*|(?<![\p{L}\p{N}_])_[^_\n]+_(?![\p{L}\p{N}_])|\[[^\]\n]+\]\([^)\n]+\))/gu;
   let offset = 0;
   for (const match of source.matchAll(pattern)) {
     const token = match[0];
@@ -117,13 +117,25 @@ function renderMarkdown(body, source, complete = true) {
     parent.append(el);
     return el;
   };
-  const startsBlock = i => !lines[i].trim() || mdFence.test(lines[i]) ||
+  const indented = line => /^(?: {4}|\t)/.test(line || '');
+  const startsBlock = i => !lines[i].trim() || indented(lines[i]) || mdFence.test(lines[i]) ||
     mdHeading.test(lines[i]) || mdList.test(lines[i]) || mdRule.test(lines[i]) ||
     mdQuote.test(lines[i]) || markdownTable(lines, i);
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
+    if (indented(line)) {
+      const chunks = [];
+      while (i < lines.length && indented(lines[i])) {
+        chunks.push(lines[i++].replace(/^(?: {4}|\t)/, ''));
+      }
+      // Backward compatibility for existing indented provider receipts.
+      // Render with textContent so JSON identifiers or markup remain literal.
+      const pre = add('pre');
+      add('code', undefined, pre).textContent = chunks.join('\n');
+      continue;
+    }
     const fence = mdFence.exec(line);
     if (fence) {
       const marker = fence[1];

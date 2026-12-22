@@ -141,8 +141,8 @@ def browser_executable(playwright):
     raise RuntimeError('Installed Chromium unavailable')
 
 
-BASE='ce2d5128f151b294f51a07438ed8893417776837'
-VERSION='native-op-0190'
+BASE='225ea5b0bd117d50edaf7117c581299f68504dee'
+VERSION='native-op-0200'
 CHECK='PYTHONDONTWRITEBYTECODE=1 python -m unittest -v'
 
 def review(profile,row,action='review'):
@@ -304,8 +304,8 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             page.locator('#engine-v2-dialog').get_by_role('button',name='Close',exact=True).click()
 
             app=base64.b64decode(stage.github('/contents/app.py?ref='+BASE)['content']).decode()
-            check(app.count('"fourth"')==1,'Unexpected pinned fixture app')
-            args={'workspace_id':w,'command':'set -eu; printf %s '+shlex.quote(app.replace('"fourth"','"'+VERSION+'"'))+' > app.py'}
+            check(app.count('"native-op-0190"')==1,'Unexpected pinned fixture app')
+            args={'workspace_id':w,'command':'set -eu; printf %s '+shlex.quote(app.replace('"native-op-0190"','"'+VERSION+'"'))+' > app.py'}
             rid=exact('execute_command',args);run,_=approve(rid,'execute_command',args,False)
             check('rejected' in run['response'].lower() and not receipts(run,'execute_command'),'Rejection did not block exact native call')
             result['rejected']=rid
@@ -332,6 +332,41 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             check(proof['head_sha']==pub['head_sha'] and proof['base_sha']==BASE and proof['tree_sha']==pub['tree_sha'],'Exact CI proof absent')
             result['ci_run']=rid
             print('PASS actual fixture CI evidence',flush=True)
+            # Reproduce the reported failure with an already published workspace
+            # and a long conversation. A prior CI receipt is not fresh verification.
+            for thinking in (True,False):
+                prompt=('Use Developer BOX to inspect the current workspace '+w+
+                        ' and verify its GitHub PR CI status by starting a fresh CI verification. '
+                        'Return its current terminal result. Do not modify files, merge or deploy anything.')
+                rid=submit(prompt,thinking)
+                run=wait(rid)
+                check(run.get('metrics',{}).get('tokens',0)>0,'Expected actual Qwen4 orchestration')
+                check(not rows(rid),'Autonomous read unexpectedly requested mutation approval')
+                check(any(unpack(r['result']).get('id')==w for r in receipts(run,'workspace_status')),'Missing autonomous workspace read')
+                rr=receipts(run,'verify_pull_request_ci')
+                check(len(rr)==1,'Missing fresh or duplicate reviewed CI job')
+                identity=unpack(rr[0]['result'])['id']
+                check(any(unpack(r['result']).get('id')==identity and unpack(r['result']).get('state')=='succeeded' for r in receipts(run,'job_status')),'Autonomous read job polling failed')
+                actual=stage.wait(identity)
+                check(json.loads(actual['output'])['head_sha']==pub['head_sha'],'Autonomous CI proof not pinned')
+                check(not run['evidence'].get('execution_limit'),'Autonomous run incorrectly stalled')
+                result['autonomous_thinking_'+str(thinking).lower()]={'run':rid,'job':identity}
+                print('PASS actual Qwen4 autonomous status + CI + terminal polling thinking='+str(thinking),flush=True)
+                status_rid=submit('Call the native Developer BOX job_status tool for job ID '+identity+
+                                  '. Return the current provider receipt and terminal state. Do not initiate another CI job.',thinking)
+                status_run=wait(status_rid)
+                check(any(unpack(r['result']).get('id')==identity and unpack(r['result']).get('state')=='succeeded' for r in receipts(status_run,'job_status')),'Natural named status request failed')
+                check(not receipts(status_run,'verify_pull_request_ci') and not rows(status_rid),'Status request initiated new work')
+                expect(page.locator('.turn.assistant .body code').last).to_contain_text('head_sha',timeout=30000)
+                result['natural_status_'+str(thinking).lower()]=status_rid
+                print('PASS literal JSON receipt and natural job ID status thinking='+str(thinking),flush=True)
+            # Provider lifecycle safeguards remain intact. A published source is
+            # immutable; a new trusted check is not a way to bypass that state.
+            rid=exact('workspace_check',{'workspace_id':w,'command':CHECK})
+            run,_=approve(rid,'workspace_check',{'workspace_id':w,'command':CHECK})
+            check('lifecycle state' in run['response'].lower() and not receipts(run,'workspace_check'),'Published lifecycle restriction not surfaced')
+            print('PASS published lifecycle error, no false receipt',flush=True)
+
             _,job=mutation('merge_pull_request',{'workspace_id':w},'merge')
             sha=json.loads(job['output'])['merged_sha']
             check(stage.github('/commits/main')['sha']==sha and stage.github('/pulls/'+str(pub['pr']))['merged'] is True,'Fixture exact merge missing')
@@ -353,7 +388,7 @@ def main():
     os.umask(0o077)
     check(CA.parent.name.startswith('crew-native-validation-'),'Reserved isolated run path required')
     check(not TRACE.exists() and not REPORT.exists() and not (CA.parent/'profile').exists(),'Do not replay fixture')
-    check((CA/'VERSION').read_text().strip()=='0.19.0','Wrong Crew AI candidate')
+    check((CA/'VERSION').read_text().strip()=='0.20.0','Wrong Crew AI candidate')
     with httpx.Client(timeout=10,trust_env=False) as client:
         models=client.get(live.PROVIDER+'/v1/models').json()['data']
         check(len(models)==1 and Path(models[0]['id'].replace('\\','/')).name==live.MODEL_FILENAME,'Unexpected actual Qwen4 provider')
@@ -370,7 +405,7 @@ def main():
         print('PASS pinned private fixture and retained isolated target',flush=True)
         with sync_playwright() as playwright:
             b=playwright.chromium.launch(headless=True,executable_path=browser_executable(playwright));b.close()
-        profile=Profile(CA.parent/'profile','native-0190')
+        profile=Profile(CA.parent/'profile','native-0200')
         try:
             profile.start(EMBED_URL);profile.settings(memory='off')
             sid,check_row=grants(profile,stage)
@@ -380,6 +415,6 @@ def main():
         flags=[json.loads(line) for line in TRACE.read_text().splitlines()]
         check(any(x['think'] is True and x['tools'] is True for x in flags) and any(x['think'] is False and x['tools'] is True for x in flags),'Actual Qwen4 thinking-on/off tool requests not both observed')
         with REPORT.open('x') as out:json.dump({'crew_revision':CREWREV,'developer_box_revision':BOXREV,'fixture_repo':REPO,'actual_provider':MODEL,**result},out,indent=2)
-        print('CREW_AI_V0190_NATIVE_OPERATOR_LIVE_E2E_PASSED',flush=True)
+        print('CREW_AI_V0200_AUTONOMOUS_OPERATOR_LIVE_E2E_PASSED',flush=True)
     finally:stage.close()
 if __name__=='__main__':main()

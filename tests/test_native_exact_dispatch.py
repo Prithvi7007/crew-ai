@@ -120,4 +120,58 @@ class StructuredPlanningTests(unittest.TestCase):
         self.assertIsNone(operations.single_requested_tool('Invoke publish_changes. Do not call publish_changes.',plan,[g]))
         self.assertIsNone(operations.single_requested_tool(request,{**plan,'broad_action':True},[g]))
 
+class AutonomousReadJobTests(unittest.TestCase):
+    def status(self,server='box'):
+        g=tool('job_status',server,'read')
+        g.tool.input_schema={'type':'object','properties':{'job_id':{'type':'string'}},
+                             'required':['job_id'],'additionalProperties':False}
+        return g
+
+    def test_read_submitted_job_is_monitored_without_wait_keywords(self):
+        receipt={'kind':'mcp','tool_name':'verify_pull_request_ci','server_id':'box',
+                 'risk':'read','status':'returned','label':'M1',
+                 'result':{'structuredContent':{'id':'j123','kind':'ci_verify','state':'queued'}}}
+        job=operations.jobs({'tool_receipts':[receipt]})[('box','j123')]
+        self.assertTrue(operations.wants_monitor('Verify CI.',job))
+        self.assertFalse(operations.wants_monitor('Verify CI. Do not wait.',job))
+        status_only={**receipt,'tool_name':'job_status'}
+        self.assertFalse(operations.wants_monitor('Show current status.',operations.jobs({'tool_receipts':[status_only]})[('box','j123')]))
+
+    def test_only_unique_reviewed_status_can_refresh_active_read(self):
+        status=self.status()
+        cached={'result':{'structuredContent':{'id':'j123','kind':'ci_verify','state':'running'}}}
+        self.assertTrue(operations.fresh_status_read(cached,{'job_id':'j123'},status,[status]))
+        self.assertFalse(operations.fresh_status_read(cached,{'job_id':'other'},status,[status]))
+        self.assertFalse(operations.fresh_status_read(cached,{'job_id':'j123'},status,[status,self.status()]))
+        cached['result']['structuredContent']['state']='succeeded'
+        self.assertFalse(operations.fresh_status_read(cached,{'job_id':'j123'},status,[status]))
+
+    @unittest.skipUnless(SDK,'Run on complete V2 SDK')
+    def test_natural_named_status_uses_literal_job_identity(self):
+        status=self.status()
+        request='Call the native Developer BOX job_status tool for job ID j123. Return the current receipt.'
+        plan=operations.contract(request,[status])
+        self.assertEqual(operations.status_literal(request,plan,[status])['call']['function']['arguments'],{'job_id':'j123'})
+        self.assertIsNone(operations.status_literal('Explain job_status for job ID j123',plan,[status]))
+        self.assertIsNone(operations.status_literal(request,plan,[status,self.status()]))
+
+    def test_directed_read_repair_scope_and_risk(self):
+        a=self.status();b=self.status('other');w=tool()
+        plan={'requires_live':True,'allows_action':False,'servers':['box'],'required':[]}
+        self.assertEqual(operations.read_planning_tools(plan,[a,b,w],{}),(a,))
+        self.assertFalse(operations.read_planning_tools(plan,[a],{'external_attempts':[{'tool':'job_status','status':'error'}]}))
+
+    def test_receipt_rendering_preserves_json_and_fence_boundaries(self):
+        raw={'content':[{'type':'text','text':json.dumps({'head_sha':'abc','base_sha':'def'})}]}
+        literal=operations.literal_output(operations.receipt_payload(raw))
+        self.assertIn('"head_sha": "abc"',literal)
+        self.assertNotIn('\\\"',literal)
+        self.assertTrue(literal.startswith('~~~json\n'))
+        self.assertTrue(operations.literal_output('hello\n~~~~~\n<script>text</script>').startswith('~~~~~~text'))
+        # Legacy exact receipt payloads retain source labels and raw JSON keys.
+        job={'id':'j123','kind':'ci_verify','state':'succeeded','output':json.dumps({'head_sha':'abc'})}
+        evidence={'tool_receipts':[{'kind':'mcp','tool_name':'job_status','server_id':'box',
+                 'risk':'read','status':'returned','label':'M1','result':{'structuredContent':job}}]}
+        self.assertIn('"head_sha": "abc"',operations.report(evidence))
+
 if __name__=='__main__':unittest.main()

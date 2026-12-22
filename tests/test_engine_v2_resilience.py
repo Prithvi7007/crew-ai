@@ -454,3 +454,83 @@ def test_single_intent_missing_native_call_uses_validated_structured_planner(set
     assert result['metrics']['eval_count']==3
     planner.assert_awaited_once()
     manager.invoke.assert_not_awaited()
+
+
+def test_read_submitted_job_monitors_without_model_polling(setup,monkeypatch):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Use the connector to verify current evidence. Do not modify anything.'
+    state.update(messages=[],pending=[])
+    job={'id':'job123','kind':'verification','state':'queued'}
+    manager.invoke.side_effect=[{'structuredContent':job},
+        {'structuredContent':{**job,'state':'running'}},
+        {'structuredContent':{**job,'state':'running'}},
+        {'structuredContent':{**job,'state':'succeeded'}}]
+    monkeypatch.setattr(runtime.asyncio,'sleep',AsyncMock())
+    async def run():
+        call=pending('read-submit','structure')
+        for status in ('queued','running','running','succeeded'):
+            result=await port.dispatch(state,call)
+            assert not result.get('waiting')
+            state['messages'].append(result['message'])
+            state['evidence']=result['evidence']
+            state.update(await port.followup(state,call,result))
+            assert runtime.operations.jobs(state['evidence'])[('direct-fixture','job123')]['state']==status
+            if status!='succeeded':
+                call=state['pending'].pop()
+                assert call['monitor']['job_id']=='job123'
+        assert not state['pending']
+        assert not runtime.operations.active_jobs({},state['evidence'])
+        assert set(r['status'] for r in state['evidence']['tool_receipts'])=={'returned'}
+    asyncio.run(run())
+    assert [c.args[1] for c in manager.invoke.await_args_list]==['structure','job_status','job_status','job_status']
+
+
+def test_model_status_poll_fresh_but_replayed_operation_stays_durable(setup):
+    db,manager,port,state,pending,events=setup
+    job={'id':'job123','kind':'verification','state':'running'}
+    manager.invoke.side_effect=[{'structuredContent':job},{'structuredContent':{**job,'state':'succeeded'}}]
+    async def run():
+        first=pending('poll-1','job_status')
+        first['call']['function']['arguments']={'job_id':'job123'}
+        result=await port.dispatch(state,first)
+        state['evidence']=result['evidence']
+        replay=await port.dispatch(state,first)
+        assert manager.invoke.await_count==1
+        assert runtime.operations.jobs(replay['evidence'])[('direct-fixture','job123')]['state']=='running'
+        second=pending('poll-2','job_status')
+        second['call']['function']['arguments']={'job_id':'job123'}
+        result=await port.dispatch(state,second)
+        state['evidence']=result['evidence']
+        assert runtime.operations.jobs(state['evidence'])[('direct-fixture','job123')]['state']=='succeeded'
+        third=pending('poll-3','job_status')
+        third['call']['function']['arguments']={'job_id':'job123'}
+        result=await port.dispatch(state,third)
+        assert result['evidence']['tool_receipts'][-1]['status']=='reused'
+    asyncio.run(run())
+    assert manager.invoke.await_count==2
+
+
+@pytest.mark.parametrize('thinking',[True,False])
+def test_scoped_structured_repair_dispatches_next_read_without_replacing_contract(setup,monkeypatch,thinking):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Use the fixture to inspect structure and read its document. Do not modify anything.'
+    port.req.think=thinking
+    port.req.output_tokens=256
+    port.b['OLLAMA']='fixture'
+    port.capacity=20000
+    port.current_builtins=lambda c:[]
+    with closing(db()) as c:
+        view=port.view(c)
+        alias=next(g.tool.alias for g in view.tools if g.tool.name=='document')
+    plan={'requires_live':True,'allows_action':False,'servers':['direct-fixture'],'required':[]}
+    state.update(operation_contract=plan,assessment={'continue':True,'mode':'research',
+                 'coverage':[{'requirement':'Read document','status':'missing'}]},
+                 generation=1,messages=[{'role':'user','content':port.req.content}],
+                 metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    planner=AsyncMock(return_value=({'decision':'invoke','alias':alias,'arguments':{}},{'eval_count':3}))
+    monkeypatch.setattr(runtime.model_backend,'complete_json',planner)
+    result=asyncio.run(port.plan_operation_repair(state,view,events.append,{}))
+    assert result['pending'][0]['call']['function']=={'name':alias,'arguments':{}}
+    assert 'explicit_operation' not in result and 'operation_contract' not in result
+    assert 'read_detail' not in planner.await_args.args[2][-1]['content']
+    manager.invoke.assert_not_awaited()
