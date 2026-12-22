@@ -256,8 +256,10 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                     check(any(unpack(r['result']).get('id')==jid and unpack(r['result']).get('state')=='succeeded' for r in receipts(run,'job_status')),'No verified terminal job receipt: '+name)
                     check(jid in run['response'] and '**succeeded**' in run['response'],'Missing terminal result in response')
                     result[name]={'run':rid,'job':jid,'approval':row['digest']}
+                    print('PASS exact browser operation '+name+' job '+jid,flush=True)
                     return initial,actual
                 result[name]={'run':rid,'approval':row['digest']}
+                print('PASS exact browser operation '+name,flush=True)
                 return initial
 
             project=mutation('repository_open',{'repository':REPO,'runtime':'python'})['id']
@@ -265,6 +267,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             ws=stage.call('workspace_status',workspace_id=w)
             check(ws['state']=='active' and ws['repo']['base_sha']==BASE,'Fixture workspace not pinned')
             result['workspace']=w
+            print('PASS imported fixture workspace '+w,flush=True)
 
             # Actual Qwen4 non-exact reads: both modes must use the real provider.
             for thinking in (True,False):
@@ -274,6 +277,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 check(any(unpack(r['result']).get('id')==w for r in receipts(run,'workspace_status')),'No actual workspace_status receipt for the fixture')
                 check(not rows(rid),'Read unexpectedly requested approval')
                 result['qwen_thinking_'+str(thinking).lower()]=rid
+                print('PASS actual Qwen4 workspace_status thinking='+str(thinking),flush=True)
 
             # Unreviewed native validation should not call or request approval.
             rid=exact('workspace_check',{'workspace_id':w,'command':CHECK})
@@ -281,6 +285,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             check('review' in run['response'].lower() and not rows(rid) and not receipts(run,'workspace_check'),'Unavailable validation not blocked')
             review(profile,check_row)
             result['unreviewed_blocked']=rid
+            print('PASS unreviewed operation blocked',flush=True)
 
             # An approved provider error must appear as an error, never success.
             publish_args={'workspace_id':w,'message':'Native operation reliability acceptance'}
@@ -290,6 +295,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             check(row['execution_status']=='provider_error' and 'trusted project checks' in row['provider_error'],'Provider error missing from approval state')
             check(not receipts(run,'publish_changes'),'Failed provider mutation was reported as acknowledged')
             result['provider_error']=rid
+            print('PASS provider prerequisite error receipt',flush=True)
             # Verify the rendered approval card as text, not a synthetic approval.
             page.locator('#engine-v2-dialog').get_by_role('button',name='Refresh',exact=True).click()
             error_card=page.locator('#engine-v2-dialog .engine-v2-card').filter(has_text=row['digest'])
@@ -303,6 +309,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             rid=exact('execute_command',args);run,_=approve(rid,'execute_command',args,False)
             check('rejected' in run['response'].lower() and not receipts(run,'execute_command'),'Rejection did not block exact native call')
             result['rejected']=rid
+            print('PASS exact browser rejection',flush=True)
             mutation('execute_command',args,'command')
             _,job=mutation('workspace_check',{'workspace_id':w,'command':CHECK},'check')
             checked=json.loads(job['output'])
@@ -324,6 +331,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             proof=json.loads(stage.wait(jid)['output'])
             check(proof['head_sha']==pub['head_sha'] and proof['base_sha']==BASE and proof['tree_sha']==pub['tree_sha'],'Exact CI proof absent')
             result['ci_run']=rid
+            print('PASS actual fixture CI evidence',flush=True)
             _,job=mutation('merge_pull_request',{'workspace_id':w},'merge')
             sha=json.loads(job['output'])['merged_sha']
             check(stage.github('/commits/main')['sha']==sha and stage.github('/pulls/'+str(pub['pr']))['merged'] is True,'Fixture exact merge missing')
@@ -354,17 +362,19 @@ def main():
     stage=Stage()
     try:
         check(stage.github('')['private'] is True and stage.github('/commits/main')['sha']==BASE,'Fixture repository changed')
-        targets=stage_rows('SELECT production_port FROM dynamic_targets WHERE repo=?',(REPO,))
+        targets=stage_rows('SELECT production_port FROM dynamic_targets WHERE repo=?',(REPO.lower(),))
         check(len(targets)==1 and 19340<=targets[0]['production_port']<=19359,'Fixture-owned target is not isolated')
         port=targets[0]['production_port']
         previous=httpx.get(f'http://127.0.0.1:{port}/health',timeout=5,trust_env=False).json()['version']
         check(previous=='first','Prior fixture release unexpected')
+        print('PASS pinned private fixture and retained isolated target',flush=True)
         with sync_playwright() as playwright:
             b=playwright.chromium.launch(headless=True,executable_path=browser_executable(playwright));b.close()
         profile=Profile(CA.parent/'profile','native-0190')
         try:
             profile.start(EMBED_URL);profile.settings(memory='off')
             sid,check_row=grants(profile,stage)
+            print('PASS actual isolated CREW AI profile and reviewed native catalog',flush=True)
             result=run_browser(profile,stage,port,previous,sid,check_row)
         finally:profile.stop()
         flags=[json.loads(line) for line in TRACE.read_text().splitlines()]
