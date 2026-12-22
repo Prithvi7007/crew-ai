@@ -253,7 +253,7 @@
       }
       const advanced=node('details',undefined,'engine-v2-disclosure');
       advanced.append(node('summary','Exact schema and revisions'),facts([
-        ['Schema SHA-256',row.schema_digest],['Connector revision',row.connector_revision],['Grant revision',row.grant_revision],['Risk',row.risk]
+        ['Exact tool alias',row.tool_alias],['Schema SHA-256',row.schema_digest],['Connector revision',row.connector_revision],['Grant revision',row.grant_revision],['Risk',row.risk]
       ]));
       if(row.input_schema && typeof row.input_schema==='object')advanced.append(jsonBlock(format(row.input_schema),'Exact tool input schema'));
       item.append(advanced);
@@ -335,7 +335,13 @@ ${names.join('\n')}`))return;
       return;
     }
     for (const row of [...approvals].sort((a,b)=>Number(isAwaiting(b))-Number(isAwaiting(a)))) {
-      const item = card(row.tool_name || 'Unknown tool', row.server_id || 'Unknown connector', row.state);
+      const item = card(row.tool_name || 'Unknown tool', row.server_id || 'Unknown connector', row.state === 'completed' && known(row.execution_status) ? row.execution_status : row.state);
+      if (row.state === 'completed') {
+        if (row.execution_status === 'provider_error') item.append(node('p', row.provider_error || 'Provider returned an error.', 'engine-v2-error'));
+        else if (row.execution_status === 'provider_acknowledged' || !known(row.execution_status) || ['job_queued','job_pending','job_running','job_starting','job_in_progress','job_initializing'].includes(row.execution_status))
+          item.append(node('p', 'Approval and dispatch completed. Terminal job outcome must be verified separately in tool activity.', 'engine-v2-subtitle'));
+        else item.append(node('p', 'Approval completed; the displayed state is the provider receipt.', 'engine-v2-subtitle'));
+      }
       item.append(node('p','Exact operation arguments','engine-v2-risk'),jsonBlock(exactArguments(row),'Exact operation arguments'));
       item.append(facts([['Operation SHA-256',row.digest]]));
       const record=node('details',undefined,'engine-v2-disclosure');

@@ -4,6 +4,7 @@ The contract never dispatches a write. It only prevents a model from turning
 an explicitly requested tool action into unsupported prose. Monitoring may
 use a currently reviewed, uniquely identified read-only status capability.
 """
+import hashlib
 import json
 import re
 
@@ -43,6 +44,219 @@ def contract(request,tools,diagnostics=(),connector_names=()):
     return {'requires_live':directed,'allows_action':bool(action),'required':required,
         'servers':servers,'broad_action':broad_action,'job_id':job_id.group(1) if job_id else None,'workspace_id':workspace.group(1) if workspace else None}
 
+
+
+# A deliberately narrow, documented exact-call form. The current user message
+# (never recalled text, connector descriptions, tool output, or model prose)
+# must consist of a single imperative and an explicit JSON object. No guessing
+# arguments, concatenated calls, executable strings, or implicit defaults.
+_EXACT = re.compile(
+    r"^\s*(?:invoke|call|run|execute)\s+(?:the\s+)?(?:native\s+)?(?:MCP\s+)?"
+    r"(?:tool\s+)?(?P<name>`[A-Za-z0-9_.:-]+`|[A-Za-z0-9_.:-]+)\s*(?:tool\b)?\s*(?:now\s+)?"
+    r"(?:with\s+)?(?:exactly\s+)?(?:these\s+)?arguments\s*:\s*(?P<body>[\s\S]*)$",
+    re.I,
+)
+
+
+def is_explicit(request):
+    return isinstance(request,str) and _EXACT.fullmatch(request) is not None
+
+def _unique_object(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError("Duplicate JSON argument key")
+        result[key]=value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("Non-finite JSON number")
+
+
+def resolve_explicit(request, tools, diagnostics=()):
+    """Resolve one opt-in exact call, without model selection or side effects.
+
+    Returns None for normal conversation/planning, otherwise a terminal
+    diagnostic or a fully bound native call for the existing dispatcher.
+    """
+    match=_EXACT.fullmatch(request)
+    if not match:return None
+    name=match['name'].strip('`');body=match['body'].strip()
+    def block(reason):return {'status':'blocked','name':name,'reason':reason}
+    if body.startswith('```'):
+        fenced=re.fullmatch(r"```(?:json)?[ \t]*\n([\s\S]*?)\n```\s*",body,re.I)
+        if not fenced:return block("Use one JSON object in the exact invocation.")
+        body=fenced[1]
+    try:
+        args=json.loads(body,object_pairs_hook=_unique_object,parse_constant=_reject_constant)
+        if type(args) is not dict:raise ValueError("Expected object")
+        # Reject overflow to infinity and invalid Unicode before checkpointing.
+        json.dumps(args,allow_nan=False,ensure_ascii=False).encode()
+    except (ValueError,TypeError,OverflowError,RecursionError,UnicodeError):
+        return block("Supply one valid JSON object of exact arguments; duplicate keys, non-finite values and extra text are not allowed.")
+    candidates=[g for g in tools if name in (g.tool.name,g.tool.alias)]
+    diagnostics=[d for d in diagnostics if name==d.name]
+    identities={(g.tool.server_id,g.tool.name) for g in candidates}|{(d.server_id,d.name) for d in diagnostics}
+    if len(identities)>1 or len(candidates)>1:
+        return block("Multiple connectors expose this tool name. Use its exact connector-qualified tool alias.")
+    if not candidates:
+        if diagnostics:
+            return block("The tool is not currently reviewed or available: "+str(diagnostics[0].reason)+
+                         ". Open Tools, sync the connector, and review the current tool schema and permissions.")
+        return block("The tool is not available in this project's current reviewed catalog. Check Tools and generation mode.")
+    return bind_call(candidates[0],args)
+
+
+def bind_call(g,args):
+    """Validate and bind arguments to one reviewed tool, without dispatch."""
+    row=g.tool
+    def block(reason):return {'status':'blocked','name':row.name,'reason':reason}
+    try:
+        from .catalog import schema_validator
+        if type(args) is not dict:raise ValueError("Object required")
+        json.dumps(args,allow_nan=False,ensure_ascii=False).encode()
+        if not schema_validator(row.input_schema).is_valid(args):
+            return block("The supplied JSON arguments do not match the reviewed input schema. Open Tools to inspect the exact required arguments.")
+    except (ImportError,ValueError,TypeError,RecursionError,UnicodeError,OverflowError):
+        return block("The reviewed input schema or supplied arguments could not be validated. Inspect the current tool schema.")
+    binding={'server_id':row.server_id,'tool_name':row.name,'schema_digest':row.schema_digest,
+             'connector_revision':g.connection_revision,'grant_revision':g.grant.revision}
+    plan={'requires_live':True,'allows_action':g.grant.risk=='approval_required',
+          'required':[{'server':row.server_id,'name':row.name,'alias':row.alias,'risk':g.grant.risk}],
+          'servers':[row.server_id],'broad_action':False,
+          'workspace_id':args.get('workspace_id') if isinstance(args.get('workspace_id'),str) else None,
+          'job_id':args.get('job_id') if isinstance(args.get('job_id'),str) else None}
+    return {'status':'ready','name':row.name,'binding':binding,'plan':plan,
+            'call':{'id':'exact-1','function':{'name':row.alias,'arguments':args}}}
+
+
+def single_requested_tool(request,plan,tools):
+    """A fallback only for an imperative naming exactly one current native tool.
+    Questions, examples, multi-tool contracts and negative requests remain in
+    normal model planning. This function resolves identity, never arguments.
+    """
+    if not re.match(r'^\s*(?:invoke|call|run|execute)\b',request,re.I) or plan.get('broad_action'):
+        return None
+    required=plan.get('required',[])
+    if len(required)!=1 or required[0].get('risk')=='unavailable':return None
+    n=required[0]
+    # The initial imperative must explicitly name the target before a sentence
+    # break; later quoted instructions or examples cannot select another tool.
+    first=re.split(r'[.!?;\n]',request,maxsplit=1)[0]
+    if not any(_named(first,name) for name in (n.get('name'),n.get('alias'))):return None
+    if any(NEGATION.search(c) and any(_named(c,name) for name in (n.get('name'),n.get('alias')))
+           for c in re.split(r'[.!?;\n]',request)):
+        return None
+    candidates=[g for g in tools if (g.tool.server_id,g.tool.name,g.tool.alias)==(n['server'],n['name'],n['alias'])]
+    return candidates[0] if len(candidates)==1 else None
+
+
+
+def arguments_explicit(request,args):
+    """Conservative provenance check for *model-extracted* argument values.
+    Do not fill an omitted optional argument with a model guessed default.
+    More complex transformations require the user to supply exact JSON.
+    """
+    def present(value):
+        if isinstance(value,str):
+            return value in request if value else ('""' in request or "''" in request)
+        if type(value) is dict:return all(present(v) for v in value.values())
+        if type(value) is list:return all(present(v) for v in value)
+        if value is None or type(value) in (bool,int,float):
+            literal=json.dumps(value,allow_nan=False)
+            return bool(re.search(r'(?<![\w.])'+re.escape(literal)+r'(?![\w.])',request,re.I))
+        return False
+    try:return type(args) is dict and present(args)
+    except (ValueError,TypeError,RecursionError):return False
+
+
+def provider_error(result):
+    """Bounded display-only diagnostic; never use provider text to authorize."""
+    if not isinstance(result,dict):return ''
+    values=[]
+    if isinstance(result.get('error'),str):values.append(result['error'])
+    for block in result.get('content',[]) if isinstance(result.get('content'),list) else []:
+        if isinstance(block,dict) and block.get('type')=='text' and isinstance(block.get('text'),str):
+            values.append(block['text'])
+    if not values and isinstance(result.get('diagnostic'),str):values.append(result['diagnostic'])
+    raw='\n'.join(values)
+    # Common credential shapes; retain the provider's non-secret error text.
+    raw=re.sub(r"(?i)(bearer\s+|basic\s+|(?:token|password|api[_-]?key|secret)[\s\"']*[:=]\s*[\"']?)[^\s\"',;]+",r"\1[redacted]",raw)
+    raw=re.sub(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+","[redacted]",raw)
+    raw=re.sub(r"(?<=://)[^/\s@]+:[^/\s@]+@","[redacted]@",raw)
+    return ''.join(ch for ch in raw if ch in '\n\t' or ch.isprintable())[:1200]
+
+
+
+def call_fingerprint(server,name,args):
+    """Stable identity for a reviewed call; never stores argument text in diagnostics."""
+    return hashlib.sha256(json.dumps([server,name,args],sort_keys=True,separators=(',',':'),
+                                    ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+
+
+def repeat_blocked(evidence,server,fingerprint):
+    """Avoid blindly replaying a failed mutation within one run.
+
+    A rejected exact action stays rejected. A known provider failure may be
+    reconsidered only after new same-connector acknowledged work or a terminal
+    success for a different job; it still needs a fresh exact approval.
+    """
+    if any(a.get('fingerprint')==fingerprint and a.get('status')=='blocked'
+           and 'User rejected this operation' in str(a.get('reason',''))
+           for a in evidence.get('external_attempts',[])):
+        return True
+    failed=False
+    failed_jobs=set()
+    for r in evidence.get('tool_receipts',[]):
+        if r.get('server_id')!=server:continue
+        job=job_snapshot(r.get('result'))
+        if r.get('fingerprint')==fingerprint:
+            if r.get('status')=='error':failed=True
+            if job:failed_jobs.add(job['id'])
+        if job and job['id'] in failed_jobs and job['state'] in ('failed','error','cancelled','canceled','timed_out','interrupted'):
+            failed=True
+        elif failed and _actual(r) and r.get('fingerprint')!=fingerprint:
+            if job and job['id'] not in failed_jobs and job['state'] in ('succeeded','success'):
+                failed=False
+            elif not job and r.get('risk')=='approval_required':
+                failed=False
+    return failed
+
+
+def failure_details(plan,evidence):
+    """Render actual failure/availability, not an unsupported success claim."""
+    required={r['name'] for r in plan.get('required',[])}
+    lines=[]
+    for attempt in evidence.get('external_attempts',[]):
+        if required and attempt.get('tool') not in required:continue
+        if attempt.get('status') in ('blocked','error','unacknowledged','no_result'):
+            reason=provider_error({'error':attempt.get('reason','')})
+            if reason:
+                lines.append(str(attempt.get('tool','Tool'))+':\n'+'\n'.join('    '+x for x in reason.splitlines()))
+    return '\n\n'.join(dict.fromkeys(lines))
+
+
+def explicit_report(plan,evidence):
+    """One exact call concludes from current receipts, including failures.
+    No second model turn can reinterpret the call or replay a mutation.
+    """
+    actual=report(evidence,plan) if not missing(plan,evidence) else ''
+    if actual:
+        diagnostic=failure_details({},evidence)
+        return actual+('\n\nProvider or access diagnostics:\n'+diagnostic if diagnostic else '')
+    required=plan.get('required',[])
+    for r in evidence.get('tool_receipts',[]):
+        if not missing(plan,evidence) and _actual(r) and any(n['name']==r.get('tool_name') and n['server']==r.get('server_id') for n in required):
+            # Non-job acknowledgements are not proof of an external effect.
+            result=r.get('result',{})
+            if r.get('risk')=='approval_required':
+                title='Provider acknowledged the exact operation'
+            else:title='Provider returned the exact requested result'
+            raw=json.dumps(result,ensure_ascii=False,allow_nan=False)
+            return title+' ['+r['label']+'].\n\nProvider receipt:\n    '+raw[:3200]+('\n    [truncated; see tool receipt]' if len(raw)>3200 else '')
+    reason=failure_details(plan,evidence)
+    return ('No verified execution receipt was returned for the exact operation.\n\n'+reason
+            if reason else 'No verified execution receipt was returned for the exact operation. It will not be automatically retried.')
 
 def job_snapshot(result):
     if not isinstance(result,dict) or result.get('isError') or result.get('error'):return None

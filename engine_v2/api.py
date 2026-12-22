@@ -7,7 +7,7 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool
 from typing import Literal
 import workspace_store
-from . import approval_store, grant_store, runtime
+from . import approval_store, grant_store, runtime, operations
 
 
 class Review(BaseModel):
@@ -42,7 +42,16 @@ class Decision(BaseModel):
 
 
 def approval_public(row):
-    return {**row,'arguments_json':json.dumps(row['arguments'],sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)}
+    public={**row,'arguments_json':json.dumps(row['arguments'],sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)}
+    if row['state']=='completed':
+        result=row.get('result')
+        if isinstance(result,dict) and (result.get('isError') or result.get('error')):
+            public['execution_status']='provider_error'
+            public['provider_error']=operations.provider_error(result) or 'Provider returned an error.'
+        else:
+            job=operations.job_snapshot(result)
+            public['execution_status']='job_'+job['state'] if job else 'provider_acknowledged'
+    return public
 
 
 def install(app,gateway):
@@ -78,7 +87,7 @@ def install(app,gateway):
                     state='unreviewed' if g is None else 'revoked' if not g.review.active else (
                         'reviewed' if (g.review.schema_digest,g.connector_revision,g.review.risk)==(tool.schema_digest,rev,tool.risk)
                         else 'review_required')
-                    tools.append({'server_id':tool.server_id,'tool_name':tool.name,'description':tool.description,
+                    tools.append({'server_id':tool.server_id,'tool_name':tool.name,'tool_alias':tool.alias,'description':tool.description,
                        'input_schema':tool.input_schema,'risk':tool.risk,'schema_digest':tool.schema_digest,
                        'connector_revision':rev,'grant_revision':g.review.revision if g else None,'status':state})
                 for g in grants.values():

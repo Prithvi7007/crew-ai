@@ -31,6 +31,7 @@ class State(TypedDict, total=False):
     done_reason: str
     assessment: dict
     operation_contract: dict
+    explicit_operation: dict
     job_monitors: dict
 
 
