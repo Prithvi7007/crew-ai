@@ -379,3 +379,78 @@ def test_native_job_monitor_reads_fresh_status_without_replaying_write(setup,mon
     asyncio.run(run())
     assert manager.invoke.await_count==3
     assert [call.args[1] for call in manager.invoke.await_args_list]==['read_detail','job_status','job_status']
+
+
+@pytest.mark.parametrize('decision,outcome',[(False,'rejected'),(True,'error'),(True,'job')])
+def test_exact_user_native_operation_uses_actual_checkpoint_and_approval(setup,monkeypatch,decision,outcome):
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command
+    db,manager,port,state,pending,events=setup
+    port.req.content='Invoke the native read_detail tool now with exactly these arguments: {}'
+    def forbid_model(*args,**kwargs):
+        raise AssertionError('Exact invocation must not use model tool selection')
+    monkeypatch.setattr(runtime.model_backend,'stream_turn',forbid_model)
+    monkeypatch.setattr(runtime.asyncio,'sleep',AsyncMock())
+    if outcome=='job':
+        job={'id':'job123','kind':'fixture','state':'queued'}
+        manager.invoke.side_effect=[{'structuredContent':job},{'structuredContent':{**job,'state':'succeeded'}}]
+    else:
+        manager.invoke.return_value={'isError':True,'content':[{'type':'text','text':'Run the trusted project checks before publishing'}]}
+    finalized=[]
+    async def prepare():
+        return {**state,'messages':[{'role':'user','content':port.req.content}],'generation':0,'job_monitors':{}}
+    async def finalize(current):
+        finalized.append(current['answer'])
+    port.prepare=prepare;port.finalize=finalize
+    async def run():
+        saver=InMemorySaver();graph=workflow.build(port,saver);conf={'configurable':{'thread_id':'native'}}
+        await graph.ainvoke({},conf,durability='sync')
+        snap=await graph.aget_state(conf)
+        assert snap.next==('approval',)
+        manager.invoke.assert_not_awaited()
+        with closing(db()) as c,c:
+            row=approval_store.get(c,'run','personal','exact-1')
+            assert row['arguments']=={} and row['tool_name']=='read_detail' and row['state']=='pending'
+            approval_store.decide(c,'run','personal','exact-1',row['digest'],decision)
+        result=await workflow.build(port,saver).ainvoke(Command(resume=True),conf,durability='sync')
+        assert len(finalized)==1
+        if outcome=='rejected':
+            manager.invoke.assert_not_awaited()
+            assert 'User rejected' in result['answer']
+        elif outcome=='error':
+            assert manager.invoke.await_count==1
+            assert 'trusted project checks' in result['answer']
+            assert result['evidence']['operation_verification']['complete'] is False
+            from engine_v2.api import approval_public
+            with closing(db()) as c:
+                public=approval_public(approval_store.get(c,'run','personal','exact-1'))
+            assert public['state']=='completed' and public['execution_status']=='provider_error'
+            assert 'trusted project checks' in public['provider_error']
+        else:
+            assert manager.invoke.await_count==2
+            assert 'job123' in result['answer'] and '**succeeded**' in result['answer']
+            assert result['evidence']['operation_verification']['complete'] is True
+            assert [call.args[1] for call in manager.invoke.await_args_list]==['read_detail','job_status']
+    asyncio.run(run())
+
+
+def test_single_intent_missing_native_call_uses_validated_structured_planner(setup,monkeypatch):
+    from engine_v2 import operations
+    db,manager,port,state,pending,events=setup
+    port.req.content='Invoke the native MCP tool read_detail now.'
+    port.req.output_tokens=256
+    port.b["OLLAMA"]="fixture"
+    port.capacity=20000
+    port.current_builtins=lambda c:[]
+    with closing(db()) as c:
+        plan=operations.contract(port.req.content,port.view(c).tools)
+    state.update(generation=1,operation_contract=plan,assessment={'continue':True,'mode':'action','basis':'new'},
+                 messages=[{'role':'user','content':port.req.content}],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    planner=AsyncMock(return_value=({'decision':'invoke','arguments':{},'clarification':''},{'eval_count':3}))
+    monkeypatch.setattr(runtime.model_backend,'complete_json',planner)
+    result=asyncio.run(port.model(state))
+    assert result['explicit_operation']['status']=='ready'
+    assert result['pending'][0]['call']['function']['arguments']=={}
+    assert result['metrics']['eval_count']==3
+    planner.assert_awaited_once()
+    manager.invoke.assert_not_awaited()
