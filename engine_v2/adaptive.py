@@ -8,6 +8,7 @@ import json
 from . import operations
 
 SUCCESS={'succeeded','success','completed'}
+READ_BINDING=('schema_digest','connector_revision','grant_revision')
 
 
 def intent_schema():
@@ -218,7 +219,8 @@ def bind(step, granted, args):
     if resolved['status']!='ready':raise ValueError('Unvalidated planned arguments')
     row=granted.tool
     return {**step,'alias':row.alias,'server':row.server_id,'name':row.name,'risk':granted.grant.risk,
-        'schema_digest':row.schema_digest,'arguments':args,
+        'schema_digest':row.schema_digest,'connector_revision':granted.connection_revision,
+        'grant_revision':granted.grant.revision,'arguments':args,
         'fingerprint':operations.call_fingerprint(row.server_id,row.name,args)}
 
 
@@ -273,6 +275,10 @@ def statuses(plan,evidence):
         actual=[r for r in matches if operations._actual(r)]
         if actual:
             row=actual[-1]; job=operations.job_snapshot(row['result'])
+            expected=row.get('monitor_job_id') or (s.get('arguments') or {}).get('job_id')
+            if (row.get('monitor_job_id') and not job) or (job and expected and job['id']!=expected):
+                out[s['id']]={'state':'failed'}
+                continue
             if job:
                 latest=jobs.get((s['server'],job['id']),job)
                 status=('complete' if latest['state'] in SUCCESS else 'waiting' if latest['state'] in operations.ACTIVE else 'failed')
@@ -290,25 +296,45 @@ def _receipt_positions(evidence):
             if operations._actual(r)}
 
 
-def _read_receipt(step,plan,evidence):
-    """Find an actual, terminal same-call read from a completed planned step.
+def _live_read_binding(step,tools):
+    """A shared result must still belong to a reviewed read capability."""
+    if tools is None:return True
+    return any(g.tool.server_id==step.get('server') and g.tool.name==step.get('name')
+        and g.grant.risk=='read' and (g.tool.schema_digest,g.connection_revision,g.grant.revision)
+        ==tuple(step.get(k) for k in READ_BINDING) for g in tools)
 
-    Sharing evidence is not a second execution. It cannot use a model claim,
-    a previous run, a failed read, a changed resource, or a mutation receipt.
+
+def _read_receipt(step,plan,evidence):
+    """Find a current-run acknowledged read with its exact reviewed binding.
+
+    Direct dispatch and automatic monitoring produce the same durable
+    receipts. A separate planner goal is not required to own that operation.
+    Never turn a reused, failed, active or wrong-resource result into proof.
     """
     if step.get('risk')!='read' or not step.get('fingerprint'):return None
     states=statuses(plan,evidence)
+    jobs=operations.jobs(evidence)
     sources={s.get('operation_id'):s for s in plan['steps'] if s['id']!=step['id']
              and s.get('operation_id') and s.get('risk')=='read'
-             and s.get('schema_digest')==step.get('schema_digest')
              and states[s['id']]['state']=='complete'}
     for row in reversed(evidence.get('tool_receipts',[])):
-        source=sources.get(row.get('operation_id'))
-        if (source and operations._actual(row) and row.get('risk')=='read'
-                and row.get('server_id')==step.get('server')
-                and row.get('tool_name')==step.get('name')
-                and row.get('fingerprint')==step['fingerprint']):
-            return row,source,states[source['id']].get('label')
+        if (row.get('server_id')!=step.get('server') or row.get('tool_name')!=step.get('name')
+                or row.get('fingerprint')!=step['fingerprint'] or row.get('risk')!='read'
+                or row.get('status')=='reused'):continue
+        # The ledger's dispatch binding is authoritative, not a provider
+        # result or the model's proposed alias. Do not reuse receipts from a
+        # different schema, connector or permission revision.
+        if not all(step.get(k) and row.get(k)==step[k] for k in READ_BINDING):continue
+        if not operations._actual(row) or not row.get('operation_id'):return None
+        job=operations.job_snapshot(row.get('result'))
+        expected=row.get('monitor_job_id') or (step.get('arguments') or {}).get('job_id')
+        if (row.get('monitor_job_id') and not job) or (job and expected and job['id']!=expected):return None
+        label=row['label']
+        if job:
+            latest=jobs.get((step['server'],job['id']),{})
+            if latest.get('state') not in SUCCESS:return None
+            label=latest['label']
+        return row,sources.get(row['operation_id']),label
     return None
 
 
@@ -325,24 +351,32 @@ def _stale_read(step,plan,evidence,label):
     return any(positions.get(states[d].get('label'),-1)>position for d in step.get('depends_on',[]) if d in states)
 
 
-def share_verified_reads(plan,evidence):
-    """Coalesce duplicate read goals without inventing a new receipt.
+def share_verified_reads(plan,evidence,tools=None):
+    """Reconcile equivalent read goals with the original verified receipt.
 
     Preserve each goal ID and its dependencies; the authoritative operation
-    ID remains the actual read. Iterate only while a previously pending goal
-    is satisfied, so duplicate model wording can never create an extra loop.
+    ID remains the actual read, including a backend monitor operation. An
+    acknowledged cache hit can also be linked back to its original read, but
+    cannot be treated as a second actual receipt or cover a real failed call.
     """
     changed=0
     while True:
         states=statuses(plan,evidence)
         for step in plan.get('steps',[]):
-            if states[step['id']]['state']!='pending' or step.get('operation_id'):continue
+            if states[step['id']]['state'] not in ('pending','failed'):continue
+            if not _live_read_binding(step,tools):continue
+            reused=None
+            if step.get('operation_id'):
+                attempts=[r for r in evidence.get('tool_receipts',[]) if r.get('operation_id')==step['operation_id']]
+                if len(attempts)!=1 or attempts[0].get('status')!='reused':continue
+                reused=attempts[0].get('source_operation_id')
+                if not reused:continue
             if not all(states[d]['state']=='complete' for d in step['depends_on']):continue
             match=_read_receipt(step,plan,evidence)
-            if match and not _stale_read(step,plan,evidence,match[2]):
+            if match and (not reused or match[0]['operation_id']==reused) and not _stale_read(step,plan,evidence,match[2]):
                 row,source,_=match
                 step['operation_id']=row['operation_id']
-                step['shared_receipt_from']=source.get('shared_receipt_from',source['id'])
+                step['shared_receipt_from']=source.get('shared_receipt_from',source['id']) if source else row['operation_id']
                 changed+=1
                 break
         else:return changed

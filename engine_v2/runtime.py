@@ -491,7 +491,7 @@ class Ports:
                 evidence={**evidence,'adaptive_plan_diagnostic':reason}
                 return finish(plan or {'steps':[],'attempts':[],'repairs':[]},'Could not validate a complete operation plan from the current request and reviewed catalog: '+reason)
         # Reuse count-free observation policy for the planner loop as well.
-        shared=adaptive.share_verified_reads(plan,evidence)
+        shared=adaptive.share_verified_reads(plan,evidence,view.tools)
         if not initial:
             progress=retrieval_progress(state)
             result['execution_observations']=progress['execution_observations']
@@ -552,7 +552,7 @@ class Ports:
                     live=chosen
                 except (model_backend.ModelFailure,ValueError,TypeError,KeyError,AttributeError):
                     return finish(plan,'The next operation could not be resolved against its live reviewed schema.')
-            if adaptive.share_verified_reads(plan,evidence):
+            if adaptive.share_verified_reads(plan,evidence,view.tools):
                 continue
             if not adaptive.eligible_attempt(step,plan,evidence):
                 # No fresh native side effect from a repeated model suggestion.
@@ -787,6 +787,7 @@ class Ports:
             if decision.status!='read_allowed':
                 raise agent_ledger.UnknownToolOutcome('Connector did not acknowledge the call. Inspect the run; it will not be replayed.') from None
             diagnostic={'kind':'mcp_read_failure','server_id':sid,'tool_name':tool_name,'risk':match.grant.risk,
+                'fingerprint':fingerprint,**{k:binding[k] for k in adaptive.READ_BINDING},
                 'result':{'failed':True,'acknowledged':False,
                           'diagnostic':'Connector read was not acknowledged; no provider result is available. Use previously returned evidence; do not assume this read succeeded.'}}
             with closing(self.b['db']()) as c,c:
@@ -795,7 +796,14 @@ class Ports:
         except Exception:
             raise agent_ledger.UnknownToolOutcome('Connector did not acknowledge the call. Inspect the run; it will not be replayed.') from None
         wrapped={'kind':'mcp','result':result,'server_id':sid,'tool_name':tool_name,
-                 'risk':match.grant.risk,'fingerprint':fingerprint}
+                 'risk':match.grant.risk,'fingerprint':fingerprint,
+                 **{k:binding[k] for k in adaptive.READ_BINDING}}
+        # Monitor metadata describes the admitted backend call, never a
+        # provider-supplied claim. The same durable receipt carries both the
+        # exact reviewed binding and the requested job identity.
+        monitor=pending.get('monitor')
+        if monitor and monitor.get('server')==sid and monitor.get('job_id')==args.get('job_id'):
+            wrapped['monitor_job_id']=monitor['job_id']
         with closing(self.b['db']()) as c,c:
             agent_ledger.complete(c,self.run_id,op,wrapped)
             if decision.status=='ready_for_atomic_claim':approval_store.complete(c,self.run_id,self.project,op,result)
@@ -891,16 +899,24 @@ class Ports:
         # read with the same args during one run. Its original durable receipt
         # is authoritative; a caller with revoked scope cannot reach here.
         evidence=json.loads(json.dumps(state['evidence']))
+        original=receipt['source_operation_id']
         prior=next((item for item in evidence['tool_receipts']
-                    if item.get('kind')==receipt['kind'] and item.get('server_id')==receipt['server_id']
+                    if item.get('operation_id')==original and item.get('kind')==receipt['kind']
+                    and item.get('server_id')==receipt['server_id']
                     and item.get('tool_name')==receipt['tool_name'] and item.get('result')==receipt['result']),None)
         if prior is None:
-            return self.record(state,name,receipt,message)
+            # Restore the original durable receipt if a checkpoint has not
+            # yet recorded it. A cache hit is not a new provider invocation.
+            restored=self.record(state,name,{**receipt,'operation_id':original},message)
+            evidence=restored['evidence']
+            prior=next(r for r in reversed(evidence['tool_receipts']) if r.get('operation_id')==original)
         label=prior.get('label')
         source=next((s for s in evidence['sources'] if s.get('label')==label),None)
         success=source is not None
         entry={'tool':name,'kind':'mcp_reused','tool_name':receipt['tool_name'],
                'server_id':receipt['server_id'],'risk':'read','status':'reused',
+               'operation_id':receipt['operation_id'],'source_operation_id':original,
+               'fingerprint':receipt.get('fingerprint'),
                'result':{'status':'duplicate_read_reused' if success else 'duplicate_read_failed',
                          'note':'Identical reviewed read was already attempted during this run. No new external call was made.'}}
         if success:
@@ -918,7 +934,8 @@ class Ports:
             # or citable source. Keep it visible in tool activity and context.
             reason=result['diagnostic']
             evidence['tool_receipts'].append({'tool':name,'kind':kind,'tool_name':receipt['tool_name'],
-                'server_id':receipt['server_id'],'risk':receipt['risk'],'status':'unacknowledged','result':result})
+                'server_id':receipt['server_id'],'risk':receipt['risk'],'status':'unacknowledged','result':result,
+                **{k:receipt[k] for k in ('operation_id','fingerprint',*adaptive.READ_BINDING) if k in receipt}})
             evidence.setdefault('external_attempts',[]).append({'tool':receipt['tool_name'],
                 'status':'unacknowledged','reason':reason})
             evidence['warnings'].append(reason)
@@ -948,6 +965,8 @@ class Ports:
             if receipt.get('risk'):entry['risk']=receipt['risk']
             if receipt.get('fingerprint'):entry['fingerprint']=receipt['fingerprint']
             if receipt.get('operation_id'):entry['operation_id']=receipt['operation_id']
+            for k in (*adaptive.READ_BINDING,'monitor_job_id'):
+                if k in receipt:entry[k]=receipt[k]
         evidence['tool_receipts'].append(entry)
         if kind=='search':
             prompt_result={'sources':result,'warnings':receipt['warnings']}

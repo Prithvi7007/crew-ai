@@ -25,12 +25,12 @@ def payload_digest(payload):
 def prior_read(c,run_id,payload):
     # Lookup for a *new* model operation with identical arguments and grant
     # binding. The caller must independently authorize access as a read.
-    row=c.execute("SELECT result_json FROM tool_operations WHERE run_id=? AND payload_sha256=? "
+    row=c.execute("SELECT operation,result_json FROM tool_operations WHERE run_id=? AND payload_sha256=? "
                   "AND state IN ('completed','read_failed') ORDER BY created DESC LIMIT 1",
                   (run_id,payload_digest(payload))).fetchone()
     if not row or not row['result_json']:return None
     receipt=json.loads(row['result_json'])
-    return receipt if receipt.get('kind') in ('mcp','mcp_read_failure') and receipt.get('risk')=='read' else None
+    return {**receipt,'source_operation_id':row['operation']} if receipt.get('kind') in ('mcp','mcp_read_failure') and receipt.get('risk')=='read' else None
 
 
 def prior_search(c,run_id,payload):

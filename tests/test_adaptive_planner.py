@@ -147,12 +147,14 @@ class AdaptivePlanTests(unittest.TestCase):
 class AdaptiveReadSharingTests(unittest.TestCase):
     def step(self,identity,fp='fp',risk='read',deps=(),op=None):
         return {'id':identity,'goal':identity,'name':'inspect','server':'generic','risk':risk,
-                'schema_digest':'schema','fingerprint':fp,'arguments':{},'depends_on':list(deps),
+                'schema_digest':'schema','connector_revision':'connection','grant_revision':'grant',
+                'fingerprint':fp,'arguments':{},'depends_on':list(deps),
                 **({'operation_id':op} if op else {})}
 
     def receipt(self,op='op-first',fp='fp',risk='read',label='M1',data=None):
         return {'kind':'mcp','server_id':'generic','tool_name':'inspect','operation_id':op,
                 'fingerprint':fp,'label':label,'risk':risk,
+                'schema_digest':'schema','connector_revision':'connection','grant_revision':'grant',
                 'status':'returned' if risk=='read' else 'provider_acknowledged',
                 'result':{'structuredContent':data or {'value':'actual'}}}
 
@@ -195,6 +197,81 @@ class AdaptiveReadSharingTests(unittest.TestCase):
         plan={'state':'active','steps':[first,repeat]}
         adaptive.share_verified_reads(plan,{'tool_receipts':[self.receipt(risk='approval_required')]})
         self.assertIsNone(repeat.get('operation_id'))
+
+    def monitored_plan(self):
+        """The final observation is independently requested in the plan."""
+        start={**self.step('submit',fp='submit',op='op-submit'),'goal':'Submit'}
+        poll={**self.step('observe',fp=operations.call_fingerprint('generic','observe',{'job_id':'j'}),deps=['submit']),
+              'name':'observe','arguments':{'job_id':'j'},'alias':'observe','goal':'Return terminal result'}
+        started=self.receipt('op-submit','submit',label='M1',data={'id':'j','kind':'verify','state':'queued'})
+        monitored={**self.receipt('monitor-final',poll['fingerprint'],label='M2',
+                   data={'id':'j','kind':'verify','state':'succeeded'}),'tool_name':'observe','monitor_job_id':'j'}
+        plan={'state':'active','steps':[start,poll],'coverage_required':True,
+              'objective_coverage':{'submit':{'goal':'Submit'},'observe':{'goal':'Return terminal result'}}}
+        return plan,started,monitored
+
+    def test_unplanned_monitor_receipt_covers_exact_terminal_goal(self):
+        plan,started,monitored=self.monitored_plan()
+        evidence={'tool_receipts':[started,monitored]}
+        self.assertEqual(adaptive.statuses(plan,evidence)['submit']['label'],'M2')
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence),1)
+        result=adaptive.summary(plan,evidence)
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['coverage_missing'],[])
+        self.assertEqual(result['steps'][1]['label'],'M2')
+        self.assertEqual(plan['steps'][1]['operation_id'],'monitor-final')
+        self.assertEqual(result['steps'][1]['shared_receipt_from'],'monitor-final')
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence),0)
+        self.assertEqual(len(evidence['tool_receipts']),2)
+
+    def test_unplanned_monitor_receipt_rejects_wrong_binding_and_invalid_job(self):
+        for updates in ({'server_id':'other'},{'tool_name':'other'},{'fingerprint':'other'},
+                        {'schema_digest':'changed'},{'connector_revision':'changed'},{'grant_revision':'changed'},
+                        {'status':'reused'},{'status':'error'},{'risk':'approval_required'},
+                        {'operation_id':None},{'label':None},
+                        {'result':{'structuredContent':{'id':'other','kind':'verify','state':'succeeded'}}},
+                        {'result':{'structuredContent':{'value':'not a job'}}},
+                        {'result':{'structuredContent':{'id':'j','kind':'verify','state':'running'}}},
+                        {'result':{'structuredContent':{'id':'j','kind':'verify','state':'failed'}}}):
+            with self.subTest(updates=updates):
+                plan,started,monitored=self.monitored_plan()
+                evidence={'tool_receipts':[started,{**monitored,**updates}]}
+                self.assertEqual(adaptive.share_verified_reads(plan,evidence),0)
+                self.assertFalse(adaptive.summary(plan,evidence)['complete'])
+
+    def test_monitor_reuse_honors_live_scope_and_later_prerequisite(self):
+        plan,started,monitored=self.monitored_plan()
+        evidence={'tool_receipts':[started,monitored]}
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence,tools=[]),0)
+        changed=SimpleNamespace(tool=SimpleNamespace(server_id='generic',name='observe',schema_digest='schema'),
+            connection_revision='connection',grant=SimpleNamespace(risk='read',revision='rotated'))
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence,tools=[changed]),0)
+        dependency=self.step('later',fp='later',op='op-later')
+        plan['steps'].insert(1,dependency);plan['steps'][-1]['depends_on'].append('later')
+        evidence['tool_receipts'].append(self.receipt('op-later','later',label='M3'))
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence),0)
+        self.assertTrue(adaptive.fresh_read_required(plan['steps'][-1],plan,evidence))
+
+    def test_existing_cache_hit_reconciles_only_its_actual_origin(self):
+        plan,started,monitored=self.monitored_plan()
+        target=plan['steps'][1];target['operation_id']='planned-poll'
+        reused={**monitored,'kind':'mcp_reused','operation_id':'planned-poll','status':'reused',
+                'source_operation_id':'monitor-final'}
+        evidence={'tool_receipts':[started,monitored,reused]}
+        self.assertEqual(adaptive.statuses(plan,evidence)['observe']['state'],'failed')
+        reused['source_operation_id']='wrong-origin'
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence),0)
+        reused['source_operation_id']='monitor-final'
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence),1)
+        self.assertTrue(adaptive.summary(plan,evidence)['complete'])
+        self.assertEqual(len(evidence['tool_receipts']),3)
+
+    def test_latest_failed_read_cannot_be_replaced_by_older_success(self):
+        plan,started,monitored=self.monitored_plan()
+        failure={**monitored,'operation_id':'failed-refresh','status':'unacknowledged','label':None}
+        evidence={'tool_receipts':[started,monitored,failure]}
+        self.assertEqual(adaptive.share_verified_reads(plan,evidence),0)
+        self.assertFalse(adaptive.summary(plan,evidence)['complete'])
 
 
 class AdaptiveRetryTests(unittest.TestCase):

@@ -114,11 +114,19 @@ and not replaced with model guesses. Validation failures retain bounded
 diagnostic evidence; only a distinct repair diagnostic justifies reconsidering
 the same unexecuted proposal.
 
-Equivalent completed read goals can share a single actual current receipt
-when their provider, tool, schema and argument fingerprint match. This does not
-create another dispatch or receipt and never shares mutation evidence. A
-subsequent acknowledged mutation or later verified dependency requires a fresh
-read rather than reusing an older result.
+Equivalent read goals can share a single actual current receipt when their
+provider, tool, argument fingerprint, reviewed schema, connection and grant
+revision match. Both explicitly planned reads and automatic job-monitor reads
+carry this same binding from the authorized durable dispatch; a monitor
+operation need not be a separate planner node. A goal for a terminal job
+result can reference the monitor's original operation and terminal receipt
+without another dispatch. A cache hit is linked to its exact original durable
+operation, not an unrelated result with equal text, and is not new evidence.
+This never shares mutation evidence, an active or failed job, the wrong job,
+an unacknowledged read, or a revoked binding. A subsequent acknowledged
+mutation or later verified dependency requires a fresh read rather than
+reusing an older result. Independently audited objectives remain required
+regardless of whether the model plans the polling step separately.
 
 ### Unified route (v0.22.0)
 

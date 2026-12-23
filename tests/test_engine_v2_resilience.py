@@ -162,6 +162,36 @@ def test_identical_failed_reviewed_read_is_not_replayed(setup):
     assert not repeated['evidence']['sources']
     assert json.loads(repeated['message']['content'])['status']=='duplicate_read_failed'
 
+def test_identical_result_for_distinct_read_arguments_keeps_exact_receipt_origin(setup):
+    db,manager,port,state,pending,events=setup
+    manager.invoke.return_value={'structuredContent':{'value':'same'},'content':[]}
+    async def run():
+        for op,resource in (('first','a'),('second','b'),('third','b')):
+            call=pending(op,'resource_status')
+            call['call']['function']['arguments']={'resource_id':resource}
+            result=await port.dispatch(state,call)
+            state['evidence']=result['evidence']
+        reused=state['evidence']['tool_receipts'][-1]
+        assert reused['status']=='reused' and reused['source_operation_id']=='second'
+        assert reused['result']['label']=='M2'
+    asyncio.run(run())
+    assert manager.invoke.await_count==2
+
+def test_cache_hit_restores_original_receipt_identity_when_checkpoint_lacks_evidence(setup):
+    db,manager,port,state,pending,events=setup
+    manager.invoke.return_value={'structuredContent':{'value':'actual'},'content':[]}
+    async def run():
+        await port.dispatch(state,pending('first','structure'))  # durable ledger, no checkpoint evidence
+        result=await port.dispatch(state,pending('second','structure'))
+        receipts=result['evidence']['tool_receipts']
+        assert [r['operation_id'] for r in receipts]==['first','second']
+        assert [r['status'] for r in receipts]==['returned','reused']
+        assert receipts[-1]['source_operation_id']=='first'
+        assert receipts[0]['schema_digest'] and receipts[0]['connector_revision'] and receipts[0]['grant_revision']
+        assert len(result['evidence']['sources'])==1
+    asyncio.run(run())
+    assert manager.invoke.await_count==1
+
 
 def test_tool_loop_continues_beyond_prior_ceiling_and_stops_on_repeated_state():
     state={'generation':0,'messages':[],'evidence':{'sources':[],'tool_receipts':[],'python':[]}}
@@ -550,6 +580,66 @@ def test_read_submitted_job_monitors_without_model_polling(setup,monkeypatch):
         assert set(r['status'] for r in state['evidence']['tool_receipts'])=={'returned'}
     asyncio.run(run())
     assert [c.args[1] for c in manager.invoke.await_args_list]==['structure','job_status','job_status','job_status']
+
+@pytest.mark.parametrize('thinking',[True,False])
+@pytest.mark.parametrize('separate_terminal_goal',[True,False])
+def test_adaptive_plan_reconciles_monitored_terminal_receipt_for_all_goal_shapes(setup,monkeypatch,thinking,separate_terminal_goal):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Inspect the structure, verify its current document, and return the terminal verification result.'
+    port.req.think=thinking;port.req.output_tokens=1024;port.req.context=8192
+    port.capacity=24000;port.b['OLLAMA']='fixture'
+    first=pending('proposal','structure')
+    aliases={name:pending('unused',name)['call']['function']['name'] for name in ('structure','document','job_status')}
+    state.update(adaptive_enabled=True,generation=1,query=port.req.content,operation_contract={},
+        messages=[{'role':'user','content':port.req.content},{'role':'assistant','content':'','tool_calls':[first['call']]}],
+        pending=[first],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    goals=['Inspect structure','Verify document']
+    objectives=[{'source':'Inspect the structure','goal_id':'g1'},
+        {'source':'verify its current document','goal_id':'g2'}]
+    steps={'g1':{'alias':aliases['structure'],'arguments':{},'depends_on':[]},
+           'g2':{'alias':aliases['document'],'arguments':{},'depends_on':['g1']}}
+    if separate_terminal_goal:
+        goals.append('Return terminal result')
+        objectives.append({'source':'return the terminal verification result','goal_id':'g3'})
+        steps['g3']={'alias':aliases['job_status'],'arguments':None,'depends_on':['g2']}
+    else:
+        objectives[1]['source']='verify its current document, and return the terminal verification result'
+    responses=[({'goals':goals},{}),({'objectives':objectives},{}),({'steps':steps},{})]
+    if separate_terminal_goal:
+        responses.append(({'decision':'invoke','alias':aliases['job_status'],'arguments':{'job_id':'job123'},
+                           'reason':'Observe the current verification job'},{}))
+    llm=AsyncMock(side_effect=responses)
+    monkeypatch.setattr(runtime.model_backend,'complete_json',llm)
+    monkeypatch.setattr(runtime.asyncio,'sleep',AsyncMock())
+    job={'id':'job123','kind':'verification','state':'queued'}
+    manager.invoke.side_effect=[{'structuredContent':{'value':'structure'}},
+        {'structuredContent':job},{'structuredContent':{**job,'state':'running'}},
+        {'structuredContent':{**job,'state':'succeeded'}}]
+    async def run():
+        state.update(await port.plan_adaptive(state))
+        for name in ('structure','document','job_status','job_status'):
+            call=state['pending'].pop()
+            assert call['call']['function']['name']==aliases[name]
+            result=await port.dispatch(state,call)
+            state['messages'].append(result['message']);state['evidence']=result['evidence']
+            state.update(await port.followup(state,call,result))
+            if not state.get('pending'):
+                state.update(await port.plan_adaptive(state))
+        assert not state['pending']
+        assert state['adaptive_plan']['state']=='complete'
+        plan=state['evidence']['adaptive_plan']
+        assert plan['complete'] and not plan['coverage_missing']
+        assert len(plan['steps'])==len(goals)
+        terminal=state['evidence']['tool_receipts'][-1]
+        assert terminal['monitor_job_id']=='job123' and terminal['status']=='returned'
+        if separate_terminal_goal:
+            assert plan['steps'][-1]['label']==terminal['label']==plan['steps'][-2]['label']
+            assert state['adaptive_plan']['steps'][-1]['operation_id']==terminal['operation_id']
+        assert len(state['evidence']['tool_receipts'])==4
+        assert llm.await_count==len(responses)
+        assert all(c.kwargs['think'] is thinking for c in llm.await_args_list)
+    asyncio.run(run())
+    assert [c.args[1] for c in manager.invoke.await_args_list]==['structure','document','job_status','job_status']
 
 
 def test_model_status_poll_fresh_but_replayed_operation_stays_durable(setup):
