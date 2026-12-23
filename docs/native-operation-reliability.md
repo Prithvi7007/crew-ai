@@ -145,6 +145,34 @@ can bypass the plan. All modes share the same dispatch, approval, receipt and
 terminal verification policies.
 
 
+### Single intent and execution authority (v0.22.0)
+
+The natural-language operation contract has been removed. Earlier version
+sections describe historical implementations, not an additional current
+classifier. A catalog name or connector reference is a discovery hint only.
+The planner independently audits current-user objectives and answer
+requirements (including an empty operation list for discussion-only
+requests). Audited connector scope, read-only intent and monitoring choices
+constrain the proposed plan; they are not permissions. An expressly named
+approval-required tool can implement a read-only effect only for its own
+audited objective; the reviewed exact approval is still necessary.
+
+Each executable objective binds its own quoted source span, exact tool
+identity when named, and schema-labeled or JSON arguments. This handles
+repeated tools with different arguments. Natural MCP dispatch must be bound
+to the current accepted adaptive plan, a validated explicit JSON invocation,
+or an acknowledged job's reviewed monitor. Independent receipt verification
+uses operation ID, call fingerprint and terminal provider identity, not a
+second regex-derived action obligation. Source synthesis never decides to
+perform mutations; continuation for missing evidence is read-only.
+
+For example, searching for a stable software release cannot create a
+deployment obligation just because the request contains "release". An
+explicit request to release an application is still an audited executable
+goal requiring the appropriate reviewed tool and approval. An old checkpoint's
+operation_contract field is preserved for deserialization only and has no
+runtime authority.
+
 ### Durable frontend recovery
 
 Foreground request polling preserves the server-issued run identity and

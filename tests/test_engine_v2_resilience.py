@@ -473,8 +473,8 @@ def test_single_intent_missing_native_call_uses_unified_adaptive_planner(setup,m
     port.req.think=thinking;port.req.output_tokens=256
     port.b['OLLAMA']='fixture';port.capacity=20000
     with closing(db()) as c:
-        contract=operations.contract(port.req.content,port.view(c).tools)
-    state.update(adaptive_enabled=True,generation=0,operation_contract=contract,query=port.req.content,
+        contract=operations.catalog_mentions(port.req.content,port.view(c).tools)
+    state.update(adaptive_enabled=True,generation=0,discovery_hints=contract,query=port.req.content,
                  messages=[{'role':'user','content':port.req.content}],metrics={'eval_count':0,'eval_duration':0,'load_duration':0},pending=[])
     assert port.initial_adaptive_plan(state)
     assert port.needs_adaptive_plan(state)
@@ -517,10 +517,10 @@ def test_advertised_service_routes_both_modes_before_native_model(setup,monkeypa
     port.capacity=24000;port.b['OLLAMA']='fixture'
     with closing(db()) as c:
         view=port.view(c)
-        contract=operations.contract(port.req.content,view.tools,view.diagnostics,manager.connector_names)
-    assert contract['requires_live'] and contract['servers']==['direct-fixture']
-    assert not contract['required'] and not contract['allows_action']
-    state.update(adaptive_enabled=True,generation=0,operation_contract=contract,query=port.req.content,
+        contract=operations.catalog_mentions(port.req.content,view.tools,view.diagnostics,manager.connector_names)
+    assert contract['servers']==['direct-fixture']
+    assert not contract['tools'] and 'allows_action' not in contract
+    state.update(adaptive_enabled=True,generation=0,discovery_hints=contract,query=port.req.content,
         messages=[{'role':'user','content':port.req.content}],pending=[],job_monitors={},
         metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
     first=pending('first','structure')['call']['function']['name']
@@ -528,7 +528,8 @@ def test_advertised_service_routes_both_modes_before_native_model(setup,monkeypa
     llm=AsyncMock(side_effect=[
         ({'goals':['Retrieve related material']},{}),
         ({'objectives':[{'source':'inspect the current resource','goal_id':''},
-                        {'source':'retrieve its related material','goal_id':'g1'}]},{}),
+                        {'source':'retrieve its related material','goal_id':'g1'}],
+          'scope':{'servers':['direct-fixture'],'read_only':True,'wait_for_jobs':True}},{}),
         ({'steps':{'g2':{'alias':first,'arguments':{},'depends_on':[]},
                    'g1':{'alias':second,'arguments':{},'depends_on':['g2']}}},{})])
     monkeypatch.setattr(runtime.model_backend,'complete_json',llm)
@@ -590,7 +591,7 @@ def test_adaptive_plan_reconciles_monitored_terminal_receipt_for_all_goal_shapes
     port.capacity=24000;port.b['OLLAMA']='fixture'
     first=pending('proposal','structure')
     aliases={name:pending('unused',name)['call']['function']['name'] for name in ('structure','document','job_status')}
-    state.update(adaptive_enabled=True,generation=1,query=port.req.content,operation_contract={},
+    state.update(adaptive_enabled=True,generation=1,query=port.req.content,discovery_hints={},
         messages=[{'role':'user','content':port.req.content},{'role':'assistant','content':'','tool_calls':[first['call']]}],
         pending=[first],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
     goals=['Inspect structure','Verify document']
@@ -675,8 +676,8 @@ def test_scoped_adaptive_repair_dispatches_next_read_without_replacing_contract(
     with closing(db()) as c:
         view=port.view(c)
         alias=next(g.tool.alias for g in view.tools if g.tool.name=='document')
-    contract={'requires_live':True,'allows_action':False,'servers':['direct-fixture'],'required':[]}
-    state.update(adaptive_enabled=True,operation_contract=contract,assessment={'continue':True,'mode':'research',
+    contract={'servers':['direct-fixture'],'tools':[]}
+    state.update(adaptive_enabled=True,discovery_hints=contract,assessment={'continue':True,'mode':'research',
                  'coverage':[{'requirement':'Read document','status':'missing'}]},query=port.req.content,
                  generation=1,messages=[{'role':'user','content':port.req.content}],pending=[],
                  metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
@@ -701,7 +702,7 @@ def test_adaptive_plan_recovers_unrecognized_connector_workflow_before_native_di
     port.req.think=thinking;port.req.output_tokens=1024;port.req.context=8192
     port.capacity=24000;port.b['OLLAMA']='fixture'
     state.update(adaptive_enabled=True,generation=1,query=port.req.content,
-                 operation_contract={'requires_live':False,'required':[]},
+                 discovery_hints={},
                  metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
     proposed=pending('initial','document')
     state['messages']=[{'role':'user','content':port.req.content},
@@ -751,7 +752,7 @@ def test_omitted_independent_objective_cannot_execute_partial_plan(setup,monkeyp
     port.req.think=False;port.req.output_tokens=1024;port.capacity=24000
     port.b['OLLAMA']='fixture'
     proposed=pending('initial','document')
-    state.update(adaptive_enabled=True,generation=1,query=port.req.content,operation_contract={},
+    state.update(adaptive_enabled=True,generation=1,query=port.req.content,discovery_hints={},
         messages=[{'role':'user','content':port.req.content},{'role':'assistant','content':'','tool_calls':[proposed['call']]}],
         pending=[proposed],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
     omitted={'steps':{'g2':{'alias':proposed['call']['function']['name'],'arguments':{},'depends_on':[]}}}
@@ -784,7 +785,7 @@ def test_duplicate_read_goals_do_not_starve_independent_approval(setup,monkeypat
     first=pending('original','structure')
     detail=pending('other','read_detail')['call']['function']['name']
     alias=first['call']['function']['name']
-    state.update(adaptive_enabled=True,generation=1,query=port.req.content,operation_contract={},
+    state.update(adaptive_enabled=True,generation=1,query=port.req.content,discovery_hints={},
         messages=[{'role':'user','content':port.req.content},{'role':'assistant','content':'','tool_calls':[first['call']]}],
         pending=[first],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
     goals={'goals':['Inspect structure','Read same structure','Request detail']}
@@ -831,14 +832,14 @@ def test_adaptive_read_receipts_are_not_the_answer(setup,monkeypatch,thinking,bl
     from engine_v2 import adaptive
     import answer_grounding as grounding
     db,manager,port,state,pending,events=setup
-    port.req.content='Use the reviewed tool to fetch the document, explain its findings and cite sources.'
+    port.req.content='Use the reviewed tool to fetch the document about the latest stable release, explain its findings and cite sources.'
     port.req.think=thinking;port.req.output_tokens=1024;port.req.context=16384
     port.capacity=48000;port.b['OLLAMA']='fixture';port.current_builtins=lambda c:[]
     with closing(db()) as c:
         memory={'mode':workspace_store.project(c,'personal')['settings']['memory_mode'],'used':[],'episodes':[]}
     state['evidence']['memory']=memory
     alias=pending('proposed','document')['call']['function']['name']
-    state.update(adaptive_enabled=True,generation=1,operation_contract={},query=port.req.content,
+    state.update(adaptive_enabled=True,generation=1,discovery_hints={},query=port.req.content,
         messages=[{'role':'user','content':port.req.content}],pending=[],
         metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
     reviewer=AsyncMock(side_effect=[
@@ -860,9 +861,11 @@ def test_adaptive_read_receipts_are_not_the_answer(setup,monkeypatch,thinking,bl
         state.update(await port.plan_adaptive(state))
         assert state['adaptive_plan']['state']=='complete'
         if blocked:state['adaptive_plan'].update(state='blocked',reason='An unresolved requirement')
+        state['operation_contract']={'requires_live':True,'allows_action':True,'broad_action':True}
         result=await port.assess(state)
         evidence=result['evidence']
         assert evidence['operation_verification']['complete'] is not blocked
+        assert 'requested native action' not in evidence['operation_verification']['missing']
         assert evidence['grounding_review']['status']=='source_anchors_checked'
         assert result['assessment']['mode']=='research'
         assert 'Actual document findings [M1]' in result['answer']
@@ -884,7 +887,7 @@ def test_completed_adaptive_research_gap_only_exposes_reads(setup,monkeypatch,th
     port.capacity=48000;port.b['OLLAMA']='fixture'
     alias=pending('proposed','document')['call']['function']['name']
     write_alias=pending('prohibited','read_detail')['call']['function']['name']
-    state.update(adaptive_enabled=True,generation=1,operation_contract={'allows_action':True},
+    state.update(adaptive_enabled=True,generation=1,discovery_hints={},
         query='findings',messages=[{'role':'user','content':port.req.content}],pending=[],
         assessment={'continue':True,'mode':'research','coverage':[{'requirement':'Findings','status':'missing'}]},
         metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
@@ -907,7 +910,7 @@ def test_model_only_planning_failure_recovers_without_replaying_validated_stages
     port.req.content='Inspect the structure, then retrieve the document. Do not modify anything.'
     port.req.think=thinking;port.req.output_tokens=1024;port.req.context=8192
     port.capacity=21504;port.b['OLLAMA']='fixture'
-    state.update(adaptive_enabled=True,generation=0,operation_contract={},query=port.req.content,
+    state.update(adaptive_enabled=True,generation=0,discovery_hints={},query=port.req.content,
         messages=[{'role':'user','content':port.req.content}],pending=[],job_monitors={},
         metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
     first=pending('first','structure')['call']['function']['name']
@@ -941,3 +944,27 @@ def test_model_only_planning_failure_recovers_without_replaying_validated_stages
     assert llm.await_count==4
     assert all(call.kwargs['think'] is thinking for call in llm.await_args_list)
     assert [call.args[1] for call in manager.invoke.await_args_list]==['structure','document']
+
+@pytest.mark.parametrize('thinking',[True,False])
+def test_tool_discussion_does_not_dispatch_speculative_native_call(setup,monkeypatch,thinking):
+    db,manager,port,state,pending,events=setup
+    port.req.content='What does read_detail do? Do not call read_detail.'
+    port.req.think=thinking;port.req.output_tokens=256;port.req.context=8192
+    port.capacity=24000;port.b['OLLAMA']='fixture'
+    proposed=pending('speculative','read_detail')
+    with closing(db()) as c:
+        hints=runtime.operations.catalog_mentions(port.req.content,port.view(c).tools)
+    state.update(adaptive_enabled=True,generation=1,discovery_hints=hints,query=port.req.content,
+        messages=[{'role':'user','content':port.req.content},{'role':'assistant','content':'','tool_calls':[proposed['call']]}],
+        pending=[proposed],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    llm=AsyncMock(side_effect=[({'goals':[]},{}),({'objectives':[],'answer_requirements':[{
+        'source':'What does read_detail do?','goal_id':''}],'scope':{
+        'servers':[],'read_only':True,'wait_for_jobs':True}}, {})])
+    monkeypatch.setattr(runtime.model_backend,'complete_json',llm)
+    assert port.needs_adaptive_plan(state)
+    state.update(asyncio.run(port.plan_adaptive(state)))
+    assert state['planning_not_needed'] and not state['pending']
+    assert not port.needs_adaptive_plan(state)
+    assert not state.get('adaptive_plan')
+    assert llm.await_count==2
+    manager.invoke.assert_not_awaited()

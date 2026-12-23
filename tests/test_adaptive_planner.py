@@ -8,19 +8,20 @@ class AdaptiveReceiptTests(unittest.TestCase):
         sid='fixture'
         fingerprint=operations.call_fingerprint(sid,'inspect',{'resource_id':'wanted'})
         other=operations.call_fingerprint(sid,'inspect',{'resource_id':'other'})
-        need={'server':sid,'name':'inspect','risk':'read','fingerprint':fingerprint,'terminal':True}
-        plan={'requires_live':True,'required':[need]}
+        need={'id':'g1','goal':'inspect','server':sid,'name':'inspect','risk':'read','fingerprint':fingerprint,'operation_id':'op','depends_on':[]}
+        plan={'steps':[need],'state':'active'}
         def receipt(fp, data, name='inspect'):
             return {'kind':'mcp','status':'returned','server_id':sid,'tool_name':name,
-                    'risk':'read','label':'M1','fingerprint':fp,'result':{'structuredContent':data}}
+                    'risk':'read','operation_id':'op' if name=='inspect' else 'monitor',
+                    'label':'M1','fingerprint':fp,'result':{'structuredContent':data}}
         wrong=receipt(other,{'id':'other'})
-        self.assertEqual(operations.missing(plan,{'tool_receipts':[wrong]}),['inspect'])
+        self.assertFalse(adaptive.summary(plan,{'tool_receipts':[wrong]})['complete'])
         queued=receipt(fingerprint,{'id':'j1','kind':'scan','state':'queued'})
-        self.assertEqual(operations.missing(plan,{'tool_receipts':[queued]}),['inspect'])
+        self.assertFalse(adaptive.summary(plan,{'tool_receipts':[queued]})['complete'])
         failed=receipt('poll',{'id':'j1','kind':'scan','state':'failed'},'job_status')
-        self.assertEqual(operations.missing(plan,{'tool_receipts':[queued,failed]}),['inspect'])
+        self.assertFalse(adaptive.summary(plan,{'tool_receipts':[queued,failed]})['complete'])
         succeeded=receipt('poll',{'id':'j1','kind':'scan','state':'succeeded'},'job_status')
-        self.assertEqual(operations.missing(plan,{'tool_receipts':[queued,succeeded]}),[])
+        self.assertTrue(adaptive.summary(plan,{'tool_receipts':[queued,succeeded]})['complete'])
 
 
 
@@ -105,7 +106,7 @@ class AdaptivePlanTests(unittest.TestCase):
         for invalid in ('{"resource_id":null}', '{"resource_id":"w","resource_id":"x"}','{"resource_id":NaN}'):
             with self.assertRaises(ValueError):
                 adaptive.literal_arguments('Invoke verify with exactly '+invalid,catalog,named)
-        self.assertEqual(adaptive.literal_arguments('Use inspect. Do not invoke verify with exactly {"resource_id":"w"}.',catalog,named),{})
+        self.assertEqual(adaptive.literal_arguments('Use inspect.',catalog,named),{})
 
     def test_schema_labeled_literals_are_not_tool_specific(self):
         catalog={'inspect':self.tool('inspect')}
@@ -121,7 +122,6 @@ class AdaptivePlanTests(unittest.TestCase):
             self.assertEqual(mapping['steps']['g1']['arguments'],{'resource_id':expected})
         for request in ('Call inspect for resource_id.',
                         'Call inspect for resource_id r123 and resource_id r456.',
-                        'Do not call inspect for resource_id r123.',
                         'Call inspect for resource_id r123 additional unquoted text.'):
             self.assertEqual(adaptive.current_arguments(request,catalog,named),{})
         self.assertIsNone(adaptive.single_mapping({'g1':'Read','g2':'Other'},named,catalog,{'inspect':{'resource_id':'r123'}}))
@@ -354,10 +354,10 @@ class AnswerIntentTests(unittest.TestCase):
                     {'objectives':external,'answer_requirements':answers})
 
     def test_synthesis_policy_is_connector_independent_and_preserves_receipts(self):
-        self.assertTrue(adaptive.requires_synthesis({'steps':[{'risk':'read'}]}, {}, {}))
-        self.assertFalse(adaptive.requires_synthesis({'steps':[{'risk':'approval_required'}]}, {}, {}))
+        self.assertTrue(adaptive.requires_synthesis({'steps':[{'risk':'read'}]}, {}))
+        self.assertFalse(adaptive.requires_synthesis({'steps':[{'risk':'approval_required'}]}, {}))
         self.assertTrue(adaptive.requires_synthesis({'steps':[{'risk':'approval_required'}],
-            'answer_requirements':['explain the findings']}, {}, {'allows_action':True}))
+            'answer_requirements':['explain the findings']}, {}))
 
     def test_receipt_only_mutation_includes_actual_non_job_acknowledgment(self):
         step={'id':'g1','goal':'Create record','name':'create','server':'generic',
@@ -372,4 +372,66 @@ class AnswerIntentTests(unittest.TestCase):
         self.assertIn('actual-write-token',report)
         self.assertIn('Provider acknowledged create [M1]',report)
         self.assertNotIn('unrelated-token',report)
-        self.assertFalse(adaptive.requires_synthesis(plan,evidence,{}))
+        self.assertFalse(adaptive.requires_synthesis(plan,evidence))
+
+class UnifiedIntentTests(unittest.TestCase):
+    def test_noop_audit_has_no_operation_or_literal_binding(self):
+        prompt='Do not call publish_changes for workspace_id w123. Explain what the tool does.'
+        goals,ledger,answer=adaptive.reconcile_intent(prompt,{'g1':'Explain what the tool does'},{
+            'objectives':[],'answer_requirements':[{'source':'Explain what the tool does','goal_id':'g1'}]})
+        self.assertEqual((goals,ledger),({},{}))
+        self.assertEqual(adaptive.named_objectives(ledger,[]),{})
+        self.assertEqual(answer,['Explain what the tool does'])
+        self.assertEqual(adaptive.intents({'goals':[]}),{})
+
+    def test_release_noun_does_not_create_a_write_obligation(self):
+        prompt='Use Exa MCP to find the latest stable Python release and explain changes.'
+        hints=operations.catalog_mentions(prompt,[],connector_names={'Exa':['exa']})
+        self.assertEqual(hints['servers'],['exa'])
+        self.assertNotIn('allows_action',hints)
+        self.assertNotIn('required',hints)
+        plan={'state':'complete','steps':[{'id':'g1','goal':'Find stable Python release',
+            'name':'search','server':'exa','risk':'read','fingerprint':'fp','operation_id':'op','depends_on':[]}],
+            'answer_requirements':['explain changes']}
+        evidence={'tool_receipts':[{'kind':'mcp','status':'returned','server_id':'exa','tool_name':'search',
+            'fingerprint':'fp','operation_id':'op','label':'M1','result':{'structuredContent':{'version':'3.x'}}}]}
+        self.assertTrue(adaptive.summary(plan,evidence)['complete'])
+        self.assertTrue(adaptive.requires_synthesis(plan,evidence))
+
+    def test_audited_scope_restricts_without_keyword_permission(self):
+        policy=adaptive.audited_scope({'scope':{'servers':['a'],'read_only':True,'wait_for_jobs':False}},['a','b'])
+        self.assertEqual(policy,{'servers':['a'],'read_only':True,'wait_for_jobs':False})
+        with self.assertRaises(ValueError):
+            adaptive.audited_scope({'scope':{'servers':['b'],'read_only':False,'wait_for_jobs':True}},['a','b'],policy)
+        self.assertEqual(adaptive.audited_scope({},['a','b'],policy),policy)
+
+    @unittest.skipIf(schema_validator is None,"Requires the reviewed schema SDK")
+    def test_repeated_named_tool_uses_each_audited_clause_exactly(self):
+        first=AdaptivePlanTests().tool('inspect_resource')
+        catalog={'inspect_resource':first}
+        coverage={'g1':{'goal':'first','source':'Call inspect_resource for resource_id r123'},
+                  'g2':{'goal':'second','source':'Call inspect_resource for resource_id r456'}}
+        named=adaptive.named_objectives(coverage,[first])
+        literal=adaptive.objective_arguments(coverage,catalog,named)
+        self.assertEqual(literal,{'g1':{'inspect_resource':{'resource_id':'r123'}},
+                                  'g2':{'inspect_resource':{'resource_id':'r456'}}})
+        rows={'steps':[{'id':i,'goal':row['goal'],'alias':'inspect_resource','arguments':{'resource_id':'bad'},'depends_on':[]}
+                       for i,row in coverage.items()]}
+        plan=adaptive.validate(rows,catalog,goals={'g1':'first','g2':'second'},literal=literal,named_by_goal=named)
+        self.assertEqual([s['arguments']['resource_id'] for s in plan['steps']],['r123','r456'])
+        self.assertNotEqual(plan['steps'][0]['fingerprint'],plan['steps'][1]['fingerprint'])
+
+    @unittest.skipIf(schema_validator is None,"Requires reviewed schema SDK")
+    def test_read_only_effect_can_request_exact_approval_tool_without_broadening_scope(self):
+        g=AdaptivePlanTests().tool('execute_command','approval_required')
+        scope={'read_only':True,'servers':['generic']}
+        names={'g1':[{'server':'generic','name':'execute_command','risk':'approval_required'}]}
+        self.assertEqual(adaptive.scoped_tools(scope,[g]),())
+        self.assertEqual(adaptive.scoped_tools(scope,[g],named_by_goal=names),(g,))
+        row={'id':'g1','goal':'Read current directory','alias':'execute_command',
+             'arguments':{'resource_id':'r123'},'depends_on':[]}
+        catalog={'execute_command':g}
+        accepted=adaptive.validate({'steps':[row]},catalog,named_by_goal=names,scope=scope)
+        self.assertEqual(accepted['steps'][0]['risk'],'approval_required')
+        with self.assertRaises(ValueError):
+            adaptive.validate({'steps':[{**row,'id':'g2'}]},catalog,named_by_goal=names,scope=scope)

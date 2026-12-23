@@ -30,7 +30,10 @@ class State(TypedDict, total=False):
     answer: str
     done_reason: str
     assessment: dict
+    # Old checkpoints may contain operation_contract; it has no decision authority.
     operation_contract: dict
+    discovery_hints: dict
+    planning_not_needed: bool
     explicit_operation: dict
     job_monitors: dict
     adaptive_enabled: bool
@@ -94,8 +97,8 @@ def build(ports, saver):
         return 'model'
 
     graph.add_conditional_edges('model',after_model,['plan','tools','assess'])
-    graph.add_conditional_edges('plan',lambda s:'tools' if s.get('pending') else 'assess',
-                                ['tools','assess'])
+    graph.add_conditional_edges('plan',lambda s:'tools' if s.get('pending') else 'model' if s.get('planning_not_needed') else 'assess',
+                                ['tools','model','assess'])
     def after_assess(s):
         if not (s.get('assessment') or {}).get('continue'):return 'finalize'
         if hasattr(ports,'needs_adaptive_plan') and ports.needs_adaptive_plan(s):return 'plan'

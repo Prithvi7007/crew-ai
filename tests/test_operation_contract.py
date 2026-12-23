@@ -1,7 +1,7 @@
 import json
 import unittest
 from types import SimpleNamespace
-from engine_v2 import operations
+from engine_v2 import operations, adaptive
 
 
 def reviewed(name,risk='read',server='s',schema=None):
@@ -18,21 +18,34 @@ def receipt(name,job,*,risk='read',server='s',label='M1'):
 
 class OperationContractTests(unittest.TestCase):
     def test_explicit_native_operation_requires_current_receipt(self):
-        view=[reviewed('job_status'),reviewed('release_execute','approval_required')]
-        contract=operations.contract('Call job_status for job abc. Do not invoke release_execute.',view)
-        self.assertEqual([x['name'] for x in contract['required']],['job_status'])
-        self.assertTrue(operations.missing(contract,{}))
-        result=receipt('job_status',{'id':'abc','kind':'release','state':'running'})
-        self.assertFalse(operations.missing(contract,{'tool_receipts':[result]}))
+        operation={'server':'s','name':'job_status','operation_id':'op','fingerprint':'fp',
+                   'arguments':{'job_id':'abc'},'expects_job_snapshot':True}
+        self.assertFalse(operations.exact_outcome(operation,{})[0])
+        result={**receipt('job_status',{'id':'abc','kind':'release','state':'running'}),
+                'operation_id':'op','fingerprint':'fp'}
+        self.assertFalse(operations.exact_outcome(operation,{'tool_receipts':[result]})[0])
+        terminal={**receipt('job_status',{'id':'abc','kind':'release','state':'succeeded'}),
+                  'operation_id':'monitor','fingerprint':'poll'}
+        self.assertTrue(operations.exact_outcome(operation,{'tool_receipts':[result,terminal]})[0])
+        self.assertFalse(operations.exact_outcome(operation,{'tool_receipts':[terminal]})[0])
 
     def test_explanation_does_not_request_mutation(self):
+        prompt='Explain how release_execute works without calling it.'
         view=[reviewed('release_execute','approval_required')]
-        self.assertFalse(operations.contract('Explain how release_execute works without calling it.',view)['requires_live'])
+        self.assertTrue(operations.discovery_needed(operations.catalog_mentions(prompt,view)))
+        goals,coverage,_=adaptive.reconcile_intent(prompt,{'g1':'Explain'},{
+            'objectives':[],'answer_requirements':[{'source':prompt,'goal_id':'g1'}]})
+        self.assertEqual(goals,{})
+        self.assertEqual(adaptive.named_objectives(coverage,view),{})
 
     def test_explicit_write_not_satisfied_by_read(self):
-        contract=operations.contract('Invoke the native MCP tool release_execute now.',[reviewed('release_execute','approval_required')])
-        self.assertTrue(operations.missing(contract,{'tool_receipts':[receipt('job_status',{'id':'abc','kind':'release','state':'running'})]}))
-        self.assertTrue(contract['allows_action'])
+        step={'id':'g1','goal':'Release','server':'s','name':'release_execute','risk':'approval_required',
+              'operation_id':'op','fingerprint':'fp','depends_on':[]}
+        plan={'state':'active','steps':[step]}
+        unrelated={**receipt('job_status',{'id':'abc','kind':'release','state':'succeeded'}),
+                   'operation_id':'op','fingerprint':'fp'}
+        self.assertFalse(adaptive.summary(plan,{'tool_receipts':[unrelated]})['complete'])
+        self.assertFalse(operations.exact_outcome(step,{'tool_receipts':[unrelated]})[0])
 
     def test_actual_terminal_status_supersedes_queued_receipt(self):
         evidence={'tool_receipts':[receipt('release_execute',{'id':'abc','kind':'release','state':'queued'},risk='approval_required'),
@@ -56,27 +69,32 @@ class OperationContractTests(unittest.TestCase):
         self.assertEqual(operations.job_snapshot(receipt('release_execute',active)['result'])['state'],'running')
         self.assertIsNone(operations.job_snapshot({'content':[{'type':'text','text':'running'}]}))
         self.assertIsNone(operations.job_snapshot({'isError':True,'structuredContent':active}))
-        self.assertTrue(operations.wants_monitor('Invoke release',{'monitor':True},False))
-        self.assertFalse(operations.wants_monitor('Invoke release and do not wait',{'monitor':True},False))
+        self.assertTrue(operations.wants_monitor({'monitor':True}))
+        self.assertFalse(operations.wants_monitor({'monitor':True},wait_for_jobs=False))
 
-    def test_read_contract_does_not_enable_action(self):
-        plan=operations.contract('Call job_status for release job, do not deploy.',[reviewed('job_status')])
-        self.assertTrue(plan['requires_live'])
-        self.assertFalse(plan['allows_action'])
-        self.assertTrue(operations.contract('Use Developer BOX to create a workspace.',[],connector_names=['developer-box'])['allows_action'])
+    def test_catalog_reference_does_not_infer_action(self):
+        view=[reviewed('job_status')]
+        hints=operations.catalog_mentions('Call job_status for release job, do not deploy.',view)
+        self.assertTrue(operations.discovery_needed(hints))
+        self.assertNotIn('allows_action',hints)
+        self.assertNotIn('required',hints)
         self.assertIsNone(operations.job_snapshot({'structuredContent':{'id':'abc','kind':'release','state':[]}}))
 
     def test_named_connector_receipt_scope_and_malformed_status(self):
-        plan=operations.contract('Use Developer BOX to create a workspace.',[],connector_names={'developer-box':['box']})
-        unrelated=receipt('project_create',{'id':'abc','kind':'create','state':'succeeded'},risk='approval_required',server='other')
-        self.assertTrue(operations.missing(plan,{'tool_receipts':[unrelated]}))
-        mixed=operations.contract('Use Developer BOX to create a workspace and call job_status.',[reviewed('job_status',server='box')],connector_names={'developer-box':['box']})
-        self.assertTrue(mixed['allows_action']);self.assertTrue(mixed['broad_action'])
-        plan=operations.contract('Call job_status for job_id abc.',[reviewed('job_status')])
-        invalid=receipt('job_status',{'ok':True})
-        self.assertTrue(operations.missing(plan,{'tool_receipts':[invalid]}))
-        good=receipt('job_status',{'id':'abc','kind':'release','state':'succeeded'})
-        self.assertIn('abc',operations.exact_report(plan,{'tool_receipts':[good,unrelated]}))
+        step={'id':'g1','goal':'Job result','server':'s','name':'job_status','risk':'read',
+              'operation_id':'op','fingerprint':'fp','depends_on':[],
+              'arguments':{'job_id':'abc'},'expects_job_snapshot':True}
+        plan={'state':'active','steps':[step]}
+        def bound(r):return {**r,'operation_id':'op','fingerprint':'fp'}
+        unrelated=bound(receipt('job_status',{'id':'abc','kind':'release','state':'succeeded'},server='other'))
+        invalid=bound(receipt('job_status',{'ok':True}))
+        wrong=bound(receipt('job_status',{'id':'other','kind':'release','state':'succeeded'}))
+        for r in [unrelated,invalid,wrong]:
+            self.assertFalse(adaptive.summary(plan,{'tool_receipts':[r]})['complete'])
+            self.assertFalse(operations.exact_outcome(step,{'tool_receipts':[r]})[0])
+        good=bound(receipt('job_status',{'id':'abc','kind':'release','state':'succeeded'}))
+        self.assertTrue(adaptive.summary(plan,{'tool_receipts':[good,unrelated]})['complete'])
+        self.assertIn('abc',operations.explicit_report(step,{'tool_receipts':[good,unrelated]}))
 
     def test_monitoring_releases_inference_slot(self):
         import asyncio

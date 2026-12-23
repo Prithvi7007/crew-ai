@@ -12,7 +12,7 @@ READ_BINDING=('schema_digest','connector_revision','grant_revision')
 
 
 def intent_schema():
-    return {'type':'object','properties':{'goals':{'type':'array','minItems':1,'items':{'type':'string'}}},
+    return {'type':'object','properties':{'goals':{'type':'array','items':{'type':'string'}}},
             'required':['goals'],'additionalProperties':False}
 
 
@@ -25,20 +25,22 @@ def intents(payload):
         if key in seen:continue
         seen.add(key)
         goals['g'+str(len(goals)+1)]=item.strip()
-    if not goals:raise ValueError('No external goals identified')
     return goals
 
 
 
-def coverage_schema(goals):
+def coverage_schema(goals,servers=()):
     """Independent semantic enumeration anchored to the current user text."""
     row={'type':'object','properties':{'source':{'type':'string','minLength':1},
         'goal_id':{'enum':['',*goals]}},
         'required':['source','goal_id'],'additionalProperties':False}
     return {'type':'object','properties':{
-        'objectives':{'type':'array','minItems':1,'items':row},
-        'answer_requirements':{'type':'array','items':row}},
-        'required':['objectives','answer_requirements'],'additionalProperties':False}
+        'objectives':{'type':'array','items':row},
+        'answer_requirements':{'type':'array','items':row},
+        'scope':{'type':'object','properties':{'servers':{'type':'array','items':{'enum':list(servers)} if servers else {'type':'string'}},
+            'read_only':{'type':'boolean'},'wait_for_jobs':{'type':'boolean'}},
+            'required':['servers','read_only','wait_for_jobs'],'additionalProperties':False}},
+        'required':['objectives','answer_requirements','scope'],'additionalProperties':False}
 
 
 def reconcile_intent(request,goals,payload):
@@ -46,7 +48,7 @@ def reconcile_intent(request,goals,payload):
 
     Both ledgers are anchored to the current request. An extracted objective
     may be reclassified as synthesis, but never silently disappear. Named
-    operations are independently enforced by validate(), even after audit.
+    operations are bound only within the audited executable objectives.
     """
     if not isinstance(payload,dict):raise ValueError('Invalid intent audit')
     rows=payload.get('answer_requirements',[])
@@ -73,7 +75,7 @@ def reconcile_intent(request,goals,payload):
     return external,ledger,answer
 
 
-def requires_synthesis(plan,evidence,contract):
+def requires_synthesis(plan,evidence):
     """Default natural content reads to synthesis, not receipt-only output.
 
     Exact invocation is handled independently by the runtime. A job or
@@ -81,7 +83,7 @@ def requires_synthesis(plan,evidence,contract):
     deliverables may additionally require source-grounded synthesis.
     """
     return bool(plan.get('answer_requirements')) or not (
-        contract.get('allows_action') or any(s.get('risk')=='approval_required' for s in plan.get('steps',[]))
+        any(s.get('risk')=='approval_required' for s in plan.get('steps',[]))
         or operations.jobs(evidence))
 
 
@@ -93,7 +95,7 @@ def reconcile_coverage(request,goals,payload):
     An ambiguous/unmatched extraction is retried rather than dispatched.
     """
     rows=payload.get('objectives') if isinstance(payload,dict) else None
-    if not isinstance(rows,list) or not rows:raise ValueError('No independently audited external objectives')
+    if not isinstance(rows,list):raise ValueError('Invalid independently audited external objectives')
     found={};order=[];used=set();spans=set();next_id=len(goals)+1
     for row in rows:
         if type(row) is not dict or set(row)!={'source','goal_id'}:raise ValueError('Invalid objective coverage member')
@@ -126,6 +128,61 @@ def coverage_missing(plan,states):
     return [row['goal'] for identity,row in ledger.items()
             if identity not in steps or steps[identity]['goal']!=row['goal']
             or states.get(identity,{}).get('state')!='complete']
+
+
+def audited_scope(payload,servers,prior=None,*,research=False):
+    """Validate planner-owned selection constraints; never expand live grants."""
+    scope=payload.get('scope') or {}
+    selected=scope.get('servers',[])
+    if not isinstance(selected,list) or any(not isinstance(s,str) or s not in servers for s in selected):
+        raise ValueError('Scope must select actual reviewed connector IDs')
+    read_only=scope.get('read_only',False)
+    wait=scope.get('wait_for_jobs',True)
+    if type(read_only) is not bool or type(wait) is not bool:raise ValueError('Invalid planner scope')
+    prior=prior or {}
+    previous=prior.get('servers',[])
+    if previous:
+        if selected and not set(selected)<=set(previous):raise ValueError('Do not broaden the accepted connector scope')
+        selected=selected or previous
+    return {'servers':list(dict.fromkeys(selected)),'read_only':bool(read_only or research or prior.get('read_only')),
+            'wait_for_jobs':bool(wait and prior.get('wait_for_jobs',True))}
+
+
+def scoped_tools(scope,tools,*,named_by_goal=None):
+    # A specifically requested exact tool may need approval even when the
+    # requested effect is read-only (e.g. a read command through a command
+    # broker). This is not authorization; the exact approval gate still runs.
+    explicit={(n['server'],n['name']) for names in (named_by_goal or {}).values()
+              for n in names if n['risk']=='approval_required'}
+    return tuple(g for g in tools if (not scope.get('servers') or g.tool.server_id in scope['servers'])
+                 and (not scope.get('read_only') or g.grant.risk=='read' or
+                      (g.tool.server_id,g.tool.name) in explicit))
+
+
+def named_objectives(coverage,tools,diagnostics=(),scope=None):
+    """Bind explicit names within executable spans, not every name in chat."""
+    out={}
+    for identity,row in coverage.items():
+        hints=operations.catalog_mentions(row['source'],tools,diagnostics)
+        import re
+        source=row['source']
+        def identity_reference(n):
+            # Common words in descriptions are not literal tool IDs. Qualified
+            # names, punctuation-bearing identifiers, quoted names or explicit
+            # "tool NAME" syntax are unambiguous catalog references.
+            return any(name and operations._named(source,name) and (re.search(r'[_:.\-]',name) or
+                re.search(r'(?i)(?:`'+re.escape(name)+r'`|\btool\s+'+re.escape(name)+
+                          r'\b|\b'+re.escape(name)+r'\s+tool\b)',source))
+                for name in (n.get('name'),n.get('alias')))
+        matches=[n for n in hints['tools'] if identity_reference(n)]
+        allowed=(scope or {}).get('servers',[])
+        if allowed:
+            in_scope=[n for n in matches if n['server'] in allowed]
+            if in_scope:matches=in_scope
+        qualified=[n for n in matches if n.get('alias') and operations._named(row['source'],n['alias'])]
+        if qualified:matches=qualified
+        if matches:out[identity]=matches
+    return out
 
 
 def plan_schema(aliases,goals):
@@ -173,10 +230,6 @@ def literal_arguments(request,selected,named):
         for name in set((g.tool.name,alias)):
             pattern=r'(?<![\w])'+re.escape(name)+r'(?![\w])`?(?:\s+tool)?\s+with\s+exactly\s+(?:(?:these\s+)?arguments\s*:\s*)?(?=\{)'
             for m in re.finditer(pattern,request,re.I):
-                # A quoted exact payload in an explicitly negated sentence is
-                # not a positive instruction, even if this tool is named elsewhere.
-                prefix=re.split(r'[.!?;\n]|\b(?:then|but)\b',request[:m.start()],flags=re.I)[-1]
-                if operations.NEGATION.search(prefix):continue
                 try:
                     value,_=decoder.raw_decode(request[m.end():])
                     if type(value) is not dict:raise ValueError('Expected JSON object')
@@ -223,8 +276,6 @@ def current_arguments(request,selected,named):
             expression=r'(?<![\w"])'+label+r'''(?![\w"])\s*(?:[:=]\s*|\s+)(?:"([^"\n]+)"|'([^'\n]+)'|([A-Za-z0-9_:@/-]+(?:\.[A-Za-z0-9_:@/-]+)*))'''
             observed=set()
             for match in re.finditer(expression,request,re.I):
-                left=re.split(r'[.!?;\n]|\b(?:then|but)\b',request[:match.start()],flags=re.I)[-1]
-                if operations.NEGATION.search(left):continue
                 value=next(x for x in match.groups() if x is not None)
                 # Unquoted values need a literal-like shape or an explicit
                 # assignment separator; ordinary prose remains model input.
@@ -241,6 +292,12 @@ def current_arguments(request,selected,named):
             # arguments remain model-resolved against the reviewed schema.
             out[alias]=values
     return out
+
+
+def objective_arguments(coverage,catalog,named_by_goal):
+    """An audited clause owns its own literal values, including repeated tools."""
+    return {identity:current_arguments(coverage[identity]['source'],catalog,names)
+            for identity,names in named_by_goal.items()}
 
 
 def single_mapping(goals,named,catalog,literal):
@@ -266,11 +323,11 @@ def bind(step, granted, args):
     row=granted.tool
     return {**step,'alias':row.alias,'server':row.server_id,'name':row.name,'risk':granted.grant.risk,
         'schema_digest':row.schema_digest,'connector_revision':granted.connection_revision,
-        'grant_revision':granted.grant.revision,'arguments':args,
+        'grant_revision':granted.grant.revision,'arguments':args,'expects_job_snapshot':resolved['expects_job_snapshot'],
         'fingerprint':operations.call_fingerprint(row.server_id,row.name,args)}
 
 
-def validate(proposal, catalog, named=(), goals=None, literal=None):
+def validate(proposal, catalog, named=(), goals=None, literal=None, *, named_by_goal=None, scope=None):
     """Validate DAG; unresolved arguments/tools remain explicit pending goals."""
     if type(proposal) is not dict or type(proposal.get('steps')) is not list or not proposal['steps']:
         raise ValueError('Empty operation plan')
@@ -292,12 +349,21 @@ def validate(proposal, catalog, named=(), goals=None, literal=None):
         if chosen:
             step.update(server=chosen.tool.server_id,name=chosen.tool.name,risk=chosen.grant.risk,
                         schema_digest=chosen.tool.schema_digest)
-            args=literal.get(row['alias'],row['arguments'])
+            args=literal.get(row['id'],{}).get(row['alias'],row['arguments']) if named_by_goal is not None else literal.get(row['alias'],row['arguments'])
             if args is not None:
                 try:step=bind(step,chosen,args)
                 except ValueError:step['arguments']=None
         else:step['arguments']=None
         if goals and step['id'] in goals:step['goal']=goals[step['id']]
+        if named_by_goal and row['id'] in named_by_goal:
+            names=named_by_goal[row['id']]
+            identities={(n['server'],n['name']) for n in names}
+            if len(identities)!=1:raise ValueError('Explicit tool identity is ambiguous; clarify the connector')
+            step['named_identity']=list(next(iter(identities)))
+            if chosen and (chosen.tool.server_id,chosen.tool.name) not in identities:
+                raise ValueError('An explicitly requested operation cannot be substituted')
+        if (scope or {}).get('read_only') and step.get('risk')=='approval_required' and step.get('named_identity')!=[step.get('server'),step.get('name')]:
+            raise ValueError('Read-only scope permits an approval-required tool only for its expressly named objective')
         result.append(step)
     if goals and not set(goals)<=ids:raise ValueError('Plan omitted an independently extracted goal')
     seen=set()
@@ -322,10 +388,13 @@ def statuses(plan,evidence):
         if actual:
             row=actual[-1]; job=operations.job_snapshot(row['result'])
             expected=row.get('monitor_job_id') or (s.get('arguments') or {}).get('job_id')
-            if (row.get('monitor_job_id') and not job) or (job and expected and job['id']!=expected):
+            if ((row.get('monitor_job_id') or s.get('expects_job_snapshot')) and not job) or (job and expected and job['id']!=expected):
                 out[s['id']]={'state':'failed'}
                 continue
             if job:
+                workspace=(s.get('arguments') or {}).get('workspace_id')
+                if workspace and job.get('workspace')!=workspace:
+                    out[s['id']]={'state':'failed'};continue
                 latest=jobs.get((s['server'],job['id']),job)
                 status=('complete' if latest['state'] in SUCCESS else 'waiting' if latest['state'] in operations.ACTIVE else 'failed')
                 out[s['id']]={'state':status,'label':latest.get('label',row['label']),'job_id':job['id']}
@@ -374,7 +443,7 @@ def _read_receipt(step,plan,evidence):
         if not operations._actual(row) or not row.get('operation_id'):return None
         job=operations.job_snapshot(row.get('result'))
         expected=row.get('monitor_job_id') or (step.get('arguments') or {}).get('job_id')
-        if (row.get('monitor_job_id') and not job) or (job and expected and job['id']!=expected):return None
+        if ((row.get('monitor_job_id') or step.get('expects_job_snapshot')) and not job) or (job and expected and job['id']!=expected):return None
         label=row['label']
         if job:
             latest=jobs.get((step['server'],job['id']),{})

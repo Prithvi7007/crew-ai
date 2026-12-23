@@ -39,16 +39,6 @@ def should_continue(current,*,prior,execution_stopped,read_available):
 
 def feedback(assessment):
     """Prompt-only advisory data. No direct execution, URL or tool arguments."""
-    if assessment.get('mode')=='action':
-        gaps=assessment.get('missing_operations') or [row['requirement'] for row in assessment.get('coverage',[]) if row['status']!='supported']
-        return {'role':'system','content':
-            'The original user explicitly requested an external operation or multi-step tool workflow. '
-            'Current receipts do not establish completion. Continue only steps requested by the user using the native reviewed tools; '
-            'the application will enforce exact approvals for each mutation. Never simulate an approval, invent a result, '
-            'retry an unknown/rejected mutation or repeat a completed action. If a tool is unavailable, report the actual blocker. '
-            'Advisory incomplete requirements: '+json.dumps(gaps,ensure_ascii=False)}
-    if assessment.get('mode')=='operation_read':
-        return {'role':'system','content':'Current provider receipts do not establish the requested read. Use only the reviewed read tools for the original request; never invoke a mutation. Missing: '+json.dumps(assessment.get('missing_operations',[]))}
     gaps=[{'requirement':row['requirement'],'gap':row['gap']}
           for row in assessment.get('coverage',[]) if row['status']!='supported']
     return {'role':'system','content':

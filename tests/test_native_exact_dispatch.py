@@ -77,15 +77,15 @@ class ExactInvocationInvalidTests(unittest.TestCase):
         reason=operations.provider_error(result)
         self.assertIn('trusted project checks',reason)
         self.assertNotIn('TEST_SECRET',reason)
-        plan={**operations.contract('Call publish_changes',[tool()]),'workspace_id':'w'}
+        plan={'server':'box','name':'publish_changes','fingerprint':'fp','operation_id':'exact-1','arguments':{'workspace_id':'w'}}
         evidence={'external_attempts':[{'tool':'publish_changes','status':'error','reason':reason}]}
         self.assertIn('trusted project checks',operations.explicit_report(plan,evidence))
-        self.assertTrue(operations.missing(plan,evidence))
+        self.assertFalse(operations.exact_outcome(plan,evidence)[0])
 
     def test_terminal_job_is_rendered_not_just_approval(self):
-        plan={**operations.contract('Call publish_changes',[tool()]),'workspace_id':'w'}
+        plan={'server':'box','name':'publish_changes','fingerprint':'fp','operation_id':'exact-1','arguments':{'workspace_id':'w'}}
         def rec(name,job,risk,label):
-            return {'kind':'mcp','tool_name':name,'server_id':'box','risk':risk,'status':'provider_acknowledged' if risk=='approval_required' else 'returned','label':label,'result':{'structuredContent':job}}
+            return {'kind':'mcp','tool_name':name,'server_id':'box','risk':risk,'status':'provider_acknowledged' if risk=='approval_required' else 'returned','label':label,'operation_id':'exact-1' if name=='publish_changes' else 'monitor','fingerprint':'fp' if name=='publish_changes' else 'poll','result':{'structuredContent':job}}
         job={'id':'j','workspace':'w','kind':'publish','state':'queued'}
         receipts=[rec('publish_changes',job,'approval_required','M1'),rec('job_status',{**job,'state':'failed','output':'trusted check missing'},'read','M2')]
         answer=operations.explicit_report(plan,{'tool_receipts':receipts})
@@ -111,26 +111,27 @@ class StructuredPlanningTests(unittest.TestCase):
     def test_single_intent_and_literal_argument_provenance(self):
         g=tool()
         request='Invoke the native MCP tool publish_changes for workspace_id w123 with message Add dashboard.'
-        plan=operations.contract(request,[g])
-        self.assertEqual(len(plan['required']),1)
+        hints=operations.catalog_mentions(request,[g])
+        self.assertEqual(len(hints['tools']),1)
         self.assertTrue(operations.arguments_explicit(request,{'workspace_id':'w123','message':'Add dashboard'}))
         self.assertFalse(operations.arguments_explicit(request,{'workspace_id':'w999','message':'Add dashboard'}))
         self.assertFalse(operations.arguments_explicit(request,{'workspace_id':'w123','container_port':8080}))
-        self.assertFalse(operations.contract('How do I invoke publish_changes?',[g])['requires_live'])
-        self.assertFalse(operations.contract('Do not call publish_changes.',[g])['requires_live'])
+        self.assertTrue(operations.discovery_needed(operations.catalog_mentions('How do I invoke publish_changes?',[g])))
+        self.assertTrue(operations.discovery_needed(operations.catalog_mentions('Do not call publish_changes.',[g])))
 
     def test_service_labels_are_normalized_for_directed_reads(self):
         names = {"Atlas Search": ["atlas"], "Atlas_Search": ["other"], "custom-host": ["atlas"]}
         for alias in ("Atlas Search", "atlas-search", "ATLAS_SEARCH"):
             with self.subTest(alias=alias):
-                plan = operations.contract(f"Search {alias} for the current record. Do not modify files, merge or deploy.",
+                plan = operations.catalog_mentions(f"Search {alias} for the current record. Do not modify files, merge or deploy.",
                                            [], connector_names=names)
-                self.assertTrue(plan["requires_live"])
+                self.assertTrue(operations.discovery_needed(plan))
                 self.assertEqual(plan["servers"], ["atlas", "other"])
-                self.assertFalse(plan["allows_action"])
-        for request in ("What is Atlas Search?", "Do not use Atlas Search.", "Use Atlas Searches."):
-            self.assertFalse(operations.contract(request, [], connector_names=names)["requires_live"])
-        self.assertEqual(operations.contract("Inspect the current resource using custom-host.", [],
+                self.assertNotIn("allows_action",plan)
+        for request in ("What is Atlas Search?", "Do not use Atlas Search."):
+            self.assertTrue(operations.discovery_needed(operations.catalog_mentions(request, [], connector_names=names)))
+        self.assertFalse(operations.discovery_needed(operations.catalog_mentions("Use Atlas Searches.", [], connector_names=names)))
+        self.assertEqual(operations.catalog_mentions("Inspect the current resource using custom-host.", [],
                                             connector_names=names)["servers"], ["atlas"])
 
 
@@ -146,10 +147,10 @@ class AutonomousReadJobTests(unittest.TestCase):
                  'risk':'read','status':'returned','label':'M1',
                  'result':{'structuredContent':{'id':'j123','kind':'ci_verify','state':'queued'}}}
         job=operations.jobs({'tool_receipts':[receipt]})[('box','j123')]
-        self.assertTrue(operations.wants_monitor('Verify CI.',job))
-        self.assertFalse(operations.wants_monitor('Verify CI. Do not wait.',job))
+        self.assertTrue(operations.wants_monitor(job))
+        self.assertFalse(operations.wants_monitor(job,wait_for_jobs=False))
         status_only={**receipt,'tool_name':'job_status'}
-        self.assertFalse(operations.wants_monitor('Show current status.',operations.jobs({'tool_receipts':[status_only]})[('box','j123')]))
+        self.assertFalse(operations.wants_monitor(operations.jobs({'tool_receipts':[status_only]})[('box','j123')]))
 
     def test_only_unique_reviewed_status_can_refresh_active_read(self):
         status=self.status()
@@ -164,18 +165,19 @@ class AutonomousReadJobTests(unittest.TestCase):
     def test_natural_named_status_uses_literal_job_identity(self):
         status=self.status()
         request='Call the native Developer BOX job_status tool for job ID j123. Return the current receipt.'
-        plan=operations.contract(request,[status])
+        plan=operations.catalog_mentions(request,[status])
         from engine_v2 import adaptive
         catalog={status.tool.alias:status}
-        args=adaptive.current_arguments(request,catalog,plan['required'])
+        args=adaptive.current_arguments(request,catalog,plan['tools'])
         self.assertEqual(args,{status.tool.alias:{'job_id':'j123'}})
-        self.assertEqual(adaptive.single_mapping({'g1':'Read job status'},plan['required'],catalog,args)['steps']['g1']['arguments'],{'job_id':'j123'})
-        self.assertFalse(adaptive.current_arguments('Call job_status without specifying job ID.',catalog,plan['required']))
+        self.assertEqual(adaptive.single_mapping({'g1':'Read job status'},plan['tools'],catalog,args)['steps']['g1']['arguments'],{'job_id':'j123'})
+        self.assertFalse(adaptive.current_arguments('Call job_status without specifying job ID.',catalog,plan['tools']))
 
     def test_directed_read_repair_scope_and_risk(self):
         a=self.status();b=self.status('other');w=tool()
-        plan={'requires_live':True,'allows_action':False,'servers':['box'],'required':[]}
-        self.assertEqual(operations.scoped_tools(plan,[a,b,w]),(a,))
+        from engine_v2 import adaptive
+        plan={'read_only':True,'servers':['box']}
+        self.assertEqual(adaptive.scoped_tools(plan,[a,b,w]),(a,))
 
     def test_receipt_rendering_preserves_json_and_fence_boundaries(self):
         raw={'content':[{'type':'text','text':json.dumps({'head_sha':'abc','base_sha':'def'})}]}
