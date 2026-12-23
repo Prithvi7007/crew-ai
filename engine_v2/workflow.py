@@ -33,6 +33,8 @@ class State(TypedDict, total=False):
     operation_contract: dict
     explicit_operation: dict
     job_monitors: dict
+    adaptive_enabled: bool
+    adaptive_plan: dict
 
 
 def build(ports, saver):
@@ -41,6 +43,9 @@ def build(ports, saver):
 
     async def model(state):
         return await ports.model(state)
+
+    async def plan(state):
+        return await ports.plan_adaptive(state)
 
     async def tools(state):
         # One operation per committed checkpoint. Stable IDs survive restart
@@ -73,17 +78,27 @@ def build(ports, saver):
         return {}
 
     graph = StateGraph(State)
-    for name, node in [('prepare',prepare),('model',model),('tools',tools),
+    for name, node in [('prepare',prepare),('model',model),('plan',plan),('tools',tools),
                        ('approval',approval),('assess',assess),('finalize',finalize)]:
         graph.add_node(name,node)
     graph.add_edge(START,'prepare')
     graph.add_edge('prepare','model')
-    graph.add_conditional_edges('model',lambda s:'tools' if s.get('pending') else 'assess',
+    def after_model(s):
+        if hasattr(ports,'needs_adaptive_plan') and ports.needs_adaptive_plan(s):return 'plan'
+        return 'tools' if s.get('pending') else 'assess'
+
+    def after_tools(s):
+        if s.get('waiting'):return 'approval'
+        if s.get('pending'):return 'tools'
+        if (s.get('adaptive_plan') or {}).get('state')=='active':return 'plan'
+        return 'model'
+
+    graph.add_conditional_edges('model',after_model,['plan','tools','assess'])
+    graph.add_conditional_edges('plan',lambda s:'tools' if s.get('pending') else 'assess',
                                 ['tools','assess'])
     graph.add_conditional_edges('assess',lambda s:'model' if (s.get('assessment') or {}).get('continue') else 'finalize',
                                 ['model','finalize'])
-    graph.add_conditional_edges('tools',lambda s:'approval' if s.get('waiting') else 'tools' if s.get('pending') else 'model',
-                                ['approval','tools','model'])
+    graph.add_conditional_edges('tools',after_tools,['approval','tools','model','plan'])
     graph.add_edge('approval','tools')
     graph.add_edge('finalize',END)
     return graph.compile(checkpointer=saver,name='crew-engine-v2')

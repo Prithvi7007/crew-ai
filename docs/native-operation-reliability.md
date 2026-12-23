@@ -75,3 +75,34 @@ Active jobs without a terminal receipt are not marked complete. The isolated
 browser gate exercises natural multi-tool CI verification and named status
 in both actual Qwen4 modes after publication, alongside the original
 approval, rejection, check, publish, merge, release and rollback gates.
+
+## v0.21.0 — adaptive execution plan
+
+The normal model turn serves as an intent router. Plain chat and explicit
+exact native operations retain their fast paths. A proposed reviewed MCP
+call now enters a dedicated checkpointed planner before dispatch, even when
+the connector's display/host name does not match the user's wording. An
+independent structured intent pass identifies separate current objectives;
+a second pass maps every identified goal to dynamically discovered reviewed
+schemas, explicit dependencies, or unresolved requirements. The planner
+cannot omit an extracted goal. Additional prerequisites can be discovered
+while executing.
+
+The graph schedules eligible goals and persists their exact operation IDs,
+tool/argument fingerprints and dependencies. Dispatch still performs live
+schema, grant and approval checks and uses the existing durable ledger.
+Provider job acknowledgement is not completion: successful terminal snapshots
+must match the provider and job identity. Missing, unacknowledged, rejected
+or failed steps cannot become successful through generated prose. Explicit
+named operations cannot be replaced by a different tool. A replan may add
+prerequisites or resolve arguments, not silently erase an unmet goal. Any
+extension derived from additional missing requirements preserves prior goals.
+Structured planning honors the chosen model thinking setting; simple chat
+does not pay this inference cost.
+
+Completion proves current receipts for the model-extracted goal plan; it is
+not a proof of arbitrary semantic claims or a guarantee that every possible
+natural-language objective was understood. The independent live acceptance
+assertions still check the actual requested operations externally. Context
+capacity, provider monitoring windows and count-free progress policy remain
+in force; no connector-specific workflow or fixed iteration count is added.
