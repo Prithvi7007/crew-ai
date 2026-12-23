@@ -17,13 +17,21 @@ from .catalog import schema_validator
 
 class McpSession:
     def __init__(self, session: ClientSession, *, sensitive_values: tuple[str, ...] = (),
-                 invoke_timeout_seconds: float | None = None):
+                 invoke_timeout_seconds: float | None = None, server_info=None):
         self._session = session
         self._outputs: dict = {}
         self._invoke_timeout = timedelta(seconds=invoke_timeout_seconds) if invoke_timeout_seconds is not None else None
         secrets = sorted({value for value in sensitive_values if isinstance(value, str) and value},
                          key=len, reverse=True)
         self._secret_pattern = re.compile("|".join(re.escape(value) for value in secrets)) if secrets else None
+        # The initialization handshake already supplied these labels. They
+        # identify a service for discovery only, never a grant or wire target.
+        self.server_names = tuple(dict.fromkeys(
+            value.strip() for value in (getattr(server_info, "name", None),
+                                        getattr(server_info, "title", None))
+            if isinstance(value, str) and value.strip() and len(value) <= 256
+            and value.isprintable() and not (self._secret_pattern and self._secret_pattern.search(value))
+        ))
 
     async def discover(self) -> list[dict]:
         self._outputs = {}

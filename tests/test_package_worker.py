@@ -196,8 +196,9 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(p, "_open_connection", side_effect=open_connection), \
              patch.object(p, "_manifest", return_value=MANIFEST):
-            async with p.open_sdk_session(ENDPOINT, TOKEN) as raw:
-                session = McpSession(raw, sensitive_values=(TOKEN,))
+            async with p.open_sdk_session(ENDPOINT, TOKEN) as (raw, server_info):
+                session = McpSession(raw, sensitive_values=(TOKEN,), server_info=server_info)
+                self.assertEqual(session.server_names, ("test-package",))
                 self.assertEqual([t["name"] for t in await session.discover()], ["lookup"])
                 receipt = await session.invoke("lookup", {})
                 self.assertFalse(receipt["isError"])

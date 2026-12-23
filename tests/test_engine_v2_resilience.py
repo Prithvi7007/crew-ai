@@ -470,6 +470,56 @@ def test_single_intent_missing_native_call_uses_unified_adaptive_planner(setup,m
 
 
 
+@pytest.mark.parametrize('thinking',[True,False])
+def test_advertised_service_routes_both_modes_before_native_model(setup,monkeypatch,thinking):
+    """A service-directed multi-goal prompt with no literal tool name."""
+    from engine_v2 import operations
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    db,manager,port,state,pending,events=setup
+    binding=connectors._Binding('direct-fixture','https://custom-stage.invalid/mcp','epoch','')
+    live=SimpleNamespace(binding=binding,session=SimpleNamespace(server_names=('Atlas Service',)),active=True)
+    manager.connector_names=connectors.ConnectorManager({'direct-fixture':live},[]).connector_names
+    port.req.content=('Use Atlas Service to inspect the current resource and retrieve its related material. '
+                      'Return the current results. Do not modify files, merge or deploy anything.')
+    port.req.think=thinking;port.req.output_tokens=1024;port.req.context=8192
+    port.capacity=24000;port.b['OLLAMA']='fixture'
+    with closing(db()) as c:
+        view=port.view(c)
+        contract=operations.contract(port.req.content,view.tools,view.diagnostics,manager.connector_names)
+    assert contract['requires_live'] and contract['servers']==['direct-fixture']
+    assert not contract['required'] and not contract['allows_action']
+    state.update(adaptive_enabled=True,generation=0,operation_contract=contract,query=port.req.content,
+        messages=[{'role':'user','content':port.req.content}],pending=[],job_monitors={},
+        metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    first=pending('first','structure')['call']['function']['name']
+    second=pending('second','document')['call']['function']['name']
+    llm=AsyncMock(side_effect=[
+        ({'goals':['Inspect current resource','Retrieve related material']},{}),
+        ({'steps':{'g1':{'alias':first,'arguments':{},'depends_on':[]},
+                   'g2':{'alias':second,'arguments':{},'depends_on':['g1']}}},{})])
+    monkeypatch.setattr(runtime.model_backend,'complete_json',llm)
+    manager.invoke.side_effect=[
+        {'structuredContent':{'structure':'actual'},'content':[],'isError':False},
+        {'structuredContent':{'document':'actual'},'content':[],'isError':False}]
+    async def prepare():return state
+    async def assess(current):return {}
+    async def finalize(current):return None
+    port.prepare=prepare;port.assess=assess;port.finalize=finalize
+    port.model=AsyncMock(side_effect=AssertionError('Speculative native model must not route this request'))
+    graph=workflow.build(port,InMemorySaver())
+    result=asyncio.run(graph.ainvoke({}, {'configurable':{'thread_id':'advertised-service'}},durability='sync'))
+    port.model.assert_not_awaited()
+    assert result['adaptive_plan']['state']=='complete'
+    assert result['evidence']['adaptive_plan']['complete']
+    assert [r['tool_name'] for r in result['evidence']['tool_receipts']]==['structure','document']
+    assert [call.args[1] for call in manager.invoke.await_args_list]==['structure','document']
+    assert all(call.kwargs['think'] is thinking for call in llm.await_args_list)
+    offered=json.loads(llm.await_args_list[1].args[2][-1]['content'])['reviewed_tools']
+    assert all('Atlas Service' in tool['service_names'] for tool in offered)
+    assert 'read_detail' not in {tool['name'] for tool in offered}
+
+
 def test_read_submitted_job_monitors_without_model_polling(setup,monkeypatch):
     db,manager,port,state,pending,events=setup
     port.req.content='Use the connector to verify current evidence. Do not modify anything.'

@@ -211,9 +211,11 @@ async def _open_session(binding):
     tool_timeout = _tool_timeout_seconds()
     if binding.endpoint.startswith("package:"):
         from .package_worker import open_sdk_session
-        async with open_sdk_session(binding.endpoint,binding.token) as session:
+        async with open_sdk_session(binding.endpoint,binding.token) as (session, server_info):
+            if "development bridge" in server_info.name.lower():
+                raise ConnectorUnavailable("Development Bridge is not a product connector")
             yield McpSession(_BoundedSession(session),sensitive_values=(binding.token,),
-                             invoke_timeout_seconds=tool_timeout)
+                             invoke_timeout_seconds=tool_timeout, server_info=server_info)
         return
     url, hostname = await mcp_direct.target(binding.endpoint)
     transport = _PinnedTransport(url, hostname, binding.token)
@@ -231,7 +233,7 @@ async def _open_session(binding):
                 if "development bridge" in initialized.serverInfo.name.lower():
                     raise ConnectorUnavailable("Development Bridge is not a product connector")
                 yield McpSession(_BoundedSession(session), sensitive_values=(binding.token,),
-                                 invoke_timeout_seconds=tool_timeout)
+                                 invoke_timeout_seconds=tool_timeout, server_info=initialized.serverInfo)
 
 
 def _secret_bearing(value, token):
@@ -328,15 +330,36 @@ class ConnectorManager:
 
     @property
     def connector_names(self):
-        # Host label only, not the full endpoint, credentials, or path. This
-        # supports explicit user references to a connected service's name.
+        # Prefer the service's initialized MCP identity; retain configured
+        # host/package labels as aliases. Neither is authorization. Keep a
+        # multimap so equal advertised names cannot overwrite a connection.
         from urllib.parse import urlsplit
-        names={}
-        for sid,item in self._live.items():
-            if not item.active:continue
-            endpoint=item.binding.endpoint
-            label=endpoint.split(':',1)[1] if endpoint.startswith('package:') else (urlsplit(endpoint).hostname or '').split('.')[0]
-            if label and label not in ('www','mcp','api'):names.setdefault(label,[]).append(sid)
+        import re
+        names = {}
+        if self._closed:
+            return names
+        tokens = tuple(item.binding.token for item in self._live.values() if item.binding.token)
+        for sid, item in self._live.items():
+            if not item.active:
+                continue
+            endpoint = item.binding.endpoint
+            if endpoint.startswith("package:"):
+                # Drop the immutable version and integrity pin from the label.
+                label = endpoint.split(":", 1)[1].split("#", 1)[0].rsplit("@", 1)[0]
+            else:
+                host_labels = (urlsplit(endpoint).hostname or "").split(".")
+                label = next((part for part in host_labels[:-1] if part not in ("www", "mcp", "api")), "")
+            for alias in (*getattr(item.session, "server_names", ()), label):
+                # Only short display labels, never URLs, paths, controls or
+                # known credentials. Server metadata is untrusted text.
+                if (not isinstance(alias, str) or not alias.strip() or len(alias) > 256
+                        or not alias.isprintable() or any(token in alias for token in tokens)
+                        or not re.fullmatch(r"(?:[\w][\w ._()+-]*|@[\w.-]+/[\w.-]+)", alias)
+                        or alias.casefold() in ("www", "mcp", "api")):
+                    continue
+                ids = names.setdefault(alias.strip(), [])
+                if sid not in ids:
+                    ids.append(sid)
         return names
 
     def _verified(self, server_id, tool_name):

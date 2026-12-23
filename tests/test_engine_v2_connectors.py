@@ -90,6 +90,18 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(c.ConnectorUnavailable):
             await manager.invoke(SID, "lookup", {})
 
+    async def test_service_identity_aliases_deduplicate_and_preserve_collisions(self):
+        self.sessions[SID].server_names = ("Atlas Search", "Atlas Search", TOKEN, "https://bad.example/path")
+        self.bindings[OTHER] = binding(OTHER, token="other-secret")
+        self.sessions[OTHER] = FakeSession([tool()])
+        self.sessions[OTHER].server_names = ("Atlas Search", "other-secret")
+        async with c.open_catalogs() as manager:
+            self.assertEqual(manager.connector_names, {
+                "Atlas Search": [SID, OTHER], "example": [SID, OTHER]})
+            self.assertEqual(self.sessions[SID].calls, [])
+            self.assertEqual(self.sessions[OTHER].calls, [])
+        self.assertEqual(manager.connector_names, {})
+
     async def test_unknown_tool_and_rotated_credentials_fail_closed(self):
         async with c.open_catalogs() as manager:
             with self.assertRaises(c.ConnectorUnavailable):
@@ -372,7 +384,7 @@ class OfficialSdkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(msg["params"]["capabilities"], {})
                 result = {"protocolVersion": msg["params"]["protocolVersion"],
                           "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "fake", "version": "1"}}
+                          "serverInfo": {"name": "Developer BOX", "version": "1"}}
             elif method == "notifications/initialized":
                 return httpx.Response(202, stream=RawStream([]))
             elif method == "tools/list":
@@ -398,6 +410,19 @@ class OfficialSdkTests(unittest.IsolatedAsyncioTestCase):
              patch.object(c.httpx, "AsyncHTTPTransport", return_value=httpx.MockTransport(responder)):
             async with c.open_catalogs() as manager:
                 self.assertEqual([s.server_id for s in manager.snapshots], [SID])
+                self.assertEqual(manager.connector_names, {"Developer BOX": [SID], "example": [SID]})
+                # The real SDK handshake, not the endpoint or a test-only
+                # alias, must route the exact previously failing user intent.
+                from engine_v2.operations import contract
+                request = ("Use Developer BOX to inspect the current workspace "
+                           "b1030948927742f9af00187f473e0026 and verify its GitHub PR CI status "
+                           "by starting a fresh CI verification. Return its current terminal result. "
+                           "Do not modify files, merge or deploy anything.")
+                plan = contract(request, [], connector_names=manager.connector_names)
+                self.assertTrue(plan["requires_live"])
+                self.assertEqual(plan["servers"], [SID])
+                self.assertFalse(plan["allows_action"])
+                self.assertFalse(plan["required"])
                 await manager.prepare_invoke(SID, "lookup")
                 receipt = await manager.invoke(SID, "lookup", {"id": "123"})
                 self.assertEqual(receipt["structuredContent"]["test"], "[REDACTED]")

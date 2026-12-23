@@ -358,7 +358,7 @@ async def open_wire_session(endpoint, token):
 
 @asynccontextmanager
 async def open_sdk_session(endpoint, token):
-    """Official SDK session over bounded stdio frames from the isolated worker."""
+    """Official SDK session and initialization identity over bounded stdio."""
     import anyio
     from mcp import ClientSession, types
     from mcp.shared.message import SessionMessage
@@ -396,7 +396,7 @@ async def open_sdk_session(endpoint, token):
             try:
                 async with read_stream, write_stream, ClientSession(
                         read_stream, write_stream, read_timeout_seconds=timedelta(seconds=TIMEOUT)) as session:
-                    await session.initialize()
-                    yield session
+                    initialized = await session.initialize()
+                    yield session, initialized.serverInfo
             finally:
                 group.cancel_scope.cancel()

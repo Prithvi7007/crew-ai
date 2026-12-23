@@ -119,6 +119,21 @@ class StructuredPlanningTests(unittest.TestCase):
         self.assertFalse(operations.contract('How do I invoke publish_changes?',[g])['requires_live'])
         self.assertFalse(operations.contract('Do not call publish_changes.',[g])['requires_live'])
 
+    def test_service_labels_are_normalized_for_directed_reads(self):
+        names = {"Atlas Search": ["atlas"], "Atlas_Search": ["other"], "custom-host": ["atlas"]}
+        for alias in ("Atlas Search", "atlas-search", "ATLAS_SEARCH"):
+            with self.subTest(alias=alias):
+                plan = operations.contract(f"Search {alias} for the current record. Do not modify files, merge or deploy.",
+                                           [], connector_names=names)
+                self.assertTrue(plan["requires_live"])
+                self.assertEqual(plan["servers"], ["atlas", "other"])
+                self.assertFalse(plan["allows_action"])
+        for request in ("What is Atlas Search?", "Do not use Atlas Search.", "Use Atlas Searches."):
+            self.assertFalse(operations.contract(request, [], connector_names=names)["requires_live"])
+        self.assertEqual(operations.contract("Inspect the current resource using custom-host.", [],
+                                            connector_names=names)["servers"], ["atlas"])
+
+
 class AutonomousReadJobTests(unittest.TestCase):
     def status(self,server='box'):
         g=tool('job_status',server,'read')

@@ -369,8 +369,11 @@ class Ports:
             return payload
 
         def descriptions(selected):
-            return [{'alias':a,'name':g.tool.name,'server':g.tool.server_id,'description':g.tool.description,
-                     'risk':g.grant.risk,'input_schema':g.tool.input_schema} for a,g in selected.items()]
+            service_names = getattr(self.manager, 'connector_names', {}) or {}
+            return [{'alias':a,'name':g.tool.name,'server':g.tool.server_id,
+                     'service_names':[name for name, ids in service_names.items() if g.tool.server_id in ids],
+                     'description':g.tool.description,'risk':g.grant.risk,
+                     'input_schema':g.tool.input_schema} for a,g in selected.items()]
 
         def current_receipts(selected):
             servers={g.tool.server_id for g in selected.values()}

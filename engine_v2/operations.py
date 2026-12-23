@@ -11,7 +11,7 @@ import re
 ACTIVE=frozenset(('queued','pending','running','in_progress','starting','initializing'))
 TERMINAL=frozenset(('succeeded','success','failed','error','interrupted','cancelled','canceled','completed','timed_out'))
 IDENTITY=re.compile(r'^[A-Za-z0-9_-]{1,128}$')
-VERB=re.compile(r'\b(?:invoke|call|run|execute|use|poll|trigger|prepare|check|fetch|read|verify|monitor)\b',re.I)
+VERB=re.compile(r'\b(?:invoke|call|run|execute|use|using|poll|trigger|prepare|check|fetch|read|verify|monitor|inspect|search|find|list|get|retrieve|look\s+up)\b',re.I)
 NEGATION=re.compile(r"\b(?:do not|don't|never|without|avoid)\s+",re.I)
 DIRECTED=re.compile(r'\b(?:invoke|call|use|using|via|with)\b[^\n.!?]{0,150}\b(?:MCP|connector|native tool|connected tool|tool)\b',re.I)
 MUTATION=re.compile(r'\b(?:create|edit|modify|write|publish|merge|deploy|release|rollback|update|delete|install|submit|send|execute|activate|prepare.*approval)\b',re.I)
@@ -19,6 +19,14 @@ MUTATION=re.compile(r'\b(?:create|edit|modify|write|publish|merge|deploy|release
 
 def _named(text,name):
     return bool(name and re.search(r'(?<![\w])'+re.escape(name)+r'(?![\w])',text,re.I))
+
+
+def _service_named(text, name):
+    # Resolve spelling separators in either direction, rather than guessing
+    # a service name from a URL. Match whole labels, not fuzzy substrings.
+    parts = re.split(r'[\s_-]+', name.strip())
+    return bool(parts and all(parts) and re.search(
+        r'(?<!\w)' + r'[\s_-]+'.join(map(re.escape, parts)) + r'(?!\w)', text, re.I))
 
 
 def contract(request,tools,diagnostics=(),connector_names=()):
@@ -34,7 +42,7 @@ def contract(request,tools,diagnostics=(),connector_names=()):
     for diagnostic in diagnostics:
         if diagnostic.name and any(_named(x,diagnostic.name) for x in clauses) and not any(r['name']==diagnostic.name and r['server']==diagnostic.server_id for r in required):
             required.append({'server':diagnostic.server_id,'name':diagnostic.name,'alias':None,'risk':'unavailable'})
-    matched={name for name in connector_names if name and any(re.search(r'(?<!\w)'+r'[\s_-]+'.join(map(re.escape,name.split('-')))+r'(?!\w)',clause,re.I) for clause in clauses)}
+    matched={name for name in connector_names if name and any(_service_named(clause,name) for clause in clauses)}
     servers=sorted({server for name in matched for server in connector_names[name]}) if isinstance(connector_names,dict) else []
     directed=bool(required or matched or any(DIRECTED.search(x) for x in clauses))
     broad_action=bool(directed and (not required and any(MUTATION.search(x) for x in clauses) or matched and any(re.search(r'\b(?:to|and|then)\s+(?:create|edit|modify|write|publish|merge|deploy|release|rollback|update|delete|install|submit|send|execute|activate)\b',x,re.I) for x in clauses)))
