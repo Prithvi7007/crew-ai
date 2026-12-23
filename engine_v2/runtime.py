@@ -355,7 +355,8 @@ class Ports:
             writer({'type':'sources','evidence':ev})
             return {**result,'adaptive_plan':current,'evidence':ev,'answer':adaptive.report(current,evidence)}
 
-        async def ask(system,data,schema):
+        async def ask(planning_stage,system,data,schema):
+            nonlocal evidence
             data={**data,'prior_user_context':history[:-1]}
             def prompt():
                 return [{'role':'system','content':system},
@@ -367,8 +368,23 @@ class Ports:
                 data['current_receipts']=data['current_receipts'][1:];messages=prompt()
             if tool_context.request_size(messages,[schema])>self.capacity:
                 raise ValueError('Adaptive planning context capacity')
-            payload,usage=await model_backend.complete_json(self.b['OLLAMA'],self.req,messages,schema,
-                self.req.output_tokens,think=getattr(self.req,'think',False))
+            # Internal structured reasoning has its own remaining context
+            # budget; the user's visible-answer allocation is unchanged.
+            ceiling=max(self.req.output_tokens,getattr(self.req,'context',0)-1-
+                        (tool_context.request_size(messages,[schema])+2)//3)
+            def failed(error,budget,retry_budget):
+                nonlocal evidence
+                diagnostic={'planning_stage':planning_stage,
+                            'kind':operations.provider_error({'diagnostic':str(error.kind)}),
+                            'provider_stage':operations.provider_error({'diagnostic':str(error.stage)}),
+                            'elapsed_seconds':error.elapsed,'http_status':error.status,
+                            'recoverable':error.recoverable,'output_tokens':budget,'retry_output_tokens':retry_budget}
+                evidence={**evidence,'planner_model_failures':[*evidence.get('planner_model_failures',[]),diagnostic]}
+                writer({'type':'sources','evidence':evidence})
+                if retry_budget is not None:
+                    writer({'type':'workflow','step':'Recovering incomplete model planning stage'})
+            payload,usage=await model_backend.planning_json(self.b['OLLAMA'],self.req,messages,schema,
+                self.req.output_tokens,think=getattr(self.req,'think',False),max_output_tokens=ceiling,on_failure=failed)
             for k in result['metrics']:result['metrics'][k]+=usage.get(k,0)
             return payload
 
@@ -411,7 +427,7 @@ class Ports:
                 intent_diagnostics=[]
                 while True:
                     try:
-                        goals=adaptive.intents(await ask(intent_prompt,
+                        goals=adaptive.intents(await ask('intent',intent_prompt,
                             {'request':request,'explicit_operations':[n['name'] for n in required],
                              'remaining_requirements':(state.get('assessment') or {}).get('coverage',[]) if plan else [],
                              'validator_diagnostics':intent_diagnostics},adaptive.intent_schema()))
@@ -442,7 +458,7 @@ class Ports:
                 audit_diagnostics=[]
                 while True:
                     try:
-                        audited=await ask(coverage_prompt,{'request':request,'proposed_goals':goals,
+                        audited=await ask('coverage',coverage_prompt,{'request':request,'proposed_goals':goals,
                             'completed_plan':adaptive.summary(plan,evidence) if plan else None,
                             'remaining_requirements':(state.get('assessment') or {}).get('coverage',[]) if plan else [],
                             'validator_diagnostics':audit_diagnostics},adaptive.coverage_schema(goals))
@@ -474,7 +490,7 @@ class Ports:
                         # arguments needs no second model to rediscover its call.
                         payload=adaptive.single_mapping(goals,required,selected,literal)
                         if payload is None:
-                            payload=await ask(plan_prompt,{**plan_data,'validator_diagnostics':diagnostics},adaptive.plan_schema(selected,goals))
+                            payload=await ask('mapping',plan_prompt,{**plan_data,'validator_diagnostics':diagnostics},adaptive.plan_schema(selected,goals))
                         new=adaptive.validate(adaptive.plan_rows(payload,goals),selected,required,goals=goals,literal=literal)
                         break
                     except (ValueError,TypeError,KeyError) as exc:
@@ -496,7 +512,7 @@ class Ports:
             except (model_backend.ModelFailure,ValueError,TypeError,KeyError,AttributeError) as exc:
                 # Retain a bounded, sanitized diagnostic (never raw model output
                 # or thinking) so an actual gate failure can distinguish stages.
-                reason=operations.provider_error({"diagnostic":str(exc)}) if isinstance(exc,ValueError) else type(exc).__name__
+                reason=operations.provider_error({'diagnostic':str(exc)}) if isinstance(exc,(ValueError,model_backend.ModelFailure)) else type(exc).__name__
                 evidence={**evidence,'adaptive_plan_diagnostic':reason}
                 return finish(plan or {'steps':[],'attempts':[],'repairs':[]},'Could not validate a complete operation plan from the current request and reviewed catalog: '+reason)
         # Reuse count-free observation policy for the planner loop as well.
@@ -531,7 +547,7 @@ class Ports:
                 plan['repairs'].append(basis)
                 writer({'type':'workflow','step':'Replanning unresolved operation from current receipts'})
                 try:
-                    payload=await ask(
+                    payload=await ask('resolution',
                         'Resolve exactly the still-unmet goal in the dynamic plan using current verified results and reviewed schemas. '
                         'Invoke the selected tool with valid arguments, introduce a necessary prerequisite operation, or clarify if insufficient information. '
                         'A prerequisite does not complete the original goal. Never repeat a successful or unknown-outcome operation; a known failed mutation may be reconsidered after a verified prerequisite succeeds, with fresh approval. Never invent resource identities, bypass a rejection or waive a required outcome. '

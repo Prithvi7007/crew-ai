@@ -898,3 +898,46 @@ def test_completed_adaptive_research_gap_only_exposes_reads(setup,monkeypatch,th
     assert result['pending'][0]['call']['function']['name']==alias
     assert write_alias not in reviewer.await_args.args[2][-1]['content']
     manager.invoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize('thinking',[False,True])
+@pytest.mark.parametrize('failed_stage',['intent','coverage','mapping'])
+def test_model_only_planning_failure_recovers_without_replaying_validated_stages(setup,monkeypatch,thinking,failed_stage):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Inspect the structure, then retrieve the document. Do not modify anything.'
+    port.req.think=thinking;port.req.output_tokens=1024;port.req.context=8192
+    port.capacity=21504;port.b['OLLAMA']='fixture'
+    state.update(adaptive_enabled=True,generation=0,operation_contract={},query=port.req.content,
+        messages=[{'role':'user','content':port.req.content}],pending=[],job_monitors={},
+        metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    first=pending('first','structure')['call']['function']['name']
+    second=pending('second','document')['call']['function']['name']
+    stages=[('intent',{'goals':['Inspect the structure','retrieve the document']}),
+        ('coverage',{'objectives':[{'source':'Inspect the structure','goal_id':'g1'},
+                          {'source':'retrieve the document','goal_id':'g2'}]}),
+        ('mapping',{'steps':{'g1':{'alias':first,'arguments':{},'depends_on':[]},
+                            'g2':{'alias':second,'arguments':{},'depends_on':['g1']}}})]
+    replies=[]
+    for name,payload in stages:
+        if name==failed_stage:
+            replies.append(runtime.model_backend.ModelFailure('ReadError','receiving model output',1.2))
+        replies.append((payload,{'eval_count':1}))
+    llm=AsyncMock(side_effect=replies)
+    monkeypatch.setattr(runtime.model_backend,'complete_json',llm)
+    manager.invoke.side_effect=[{'structuredContent':{'structure':'actual'},'content':[],'isError':False},
+        {'structuredContent':{'document':'actual'},'content':[],'isError':False}]
+    async def run():
+        state.update(await port.plan_adaptive(state))
+        for _ in range(2):
+            assert len(state['pending'])==1
+            result=await port.dispatch(state,state['pending'].pop())
+            state['evidence']=result['evidence'];state['messages'].append(result['message'])
+            state.update(await port.plan_adaptive(state))
+        assert state['adaptive_plan']['state']=='complete'
+        assert state['metrics']['eval_count']==3
+        assert state['evidence']['planner_model_failures'][0]['planning_stage']==failed_stage
+        assert state['evidence']['planner_model_failures'][0]['kind']=='ReadError'
+    asyncio.run(run())
+    assert llm.await_count==4
+    assert all(call.kwargs['think'] is thinking for call in llm.await_args_list)
+    assert [call.args[1] for call in manager.invoke.await_args_list]==['structure','document']
