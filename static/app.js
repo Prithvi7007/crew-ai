@@ -215,6 +215,32 @@ function renderMarkdown(body, source, complete = true) {
   }
 }
 
+// Rendering is not the owner of durable execution state. Preserve literal
+// response text and report degraded presentation if a renderer fails.
+function updatePresentationNotice(row) {
+  let notice=row.element.querySelector('.chat-presentation-warning');
+  if(!row.markdownWarning && !row.evidenceWarning){notice?.remove();return;}
+  if(!notice){
+    notice=document.createElement('p');notice.className='chat-presentation-warning muted';
+    row.element.append(notice);
+  }
+  notice.textContent='Some response formatting or tool details could not be displayed. Inspect saved Activity or reopen the conversation.';
+}
+function renderTurnMarkdown(row,text,complete=true) {
+  try{renderMarkdown(row.body,text,complete);row.markdownWarning=false;}
+  catch{row.body.className='body';row.body.textContent=text;row.markdownWarning=true;}
+  updatePresentationNotice(row);
+}
+function renderTurnEvidence(row,evidence) {
+  const before=new Set(row.element.children);
+  try{globalThis.CrewResearch?.render(row.element,evidence);row.evidenceWarning=false;}
+  catch{
+    // Leave the verified response intact; remove only incomplete new details.
+    for(const child of [...row.element.children])if(!before.has(child))child.remove();
+    row.evidenceWarning=true;
+  }
+  updatePresentationNotice(row);
+}
 function turn(role, text = '') {
   const element = document.createElement('article');
   element.className = `turn ${role}`;
@@ -223,12 +249,13 @@ function turn(role, text = '') {
   label.textContent = role === 'user' ? 'You' : 'CREW AI';
   const body = document.createElement('div');
   body.className = 'body';
-  if (role === 'assistant') renderMarkdown(body, text);
-  else body.textContent = text;
-  element.append(label, body);
+  element.append(label,body);
+  const row={element,body};
+  if(role==='assistant')renderTurnMarkdown(row,text);
+  else body.textContent=text;
   $('messages').append(element);
   scroll();
-  return { element, body };
+  return row;
 }
 async function refreshHistory() {
   clearTimeout(searchTimer);
@@ -281,12 +308,12 @@ async function openChat(id,{restore=false}={}) {
     }
     conversation.messages.forEach(message => {
       const output = turn(message.role, message.content);
-      if (message.evidence) globalThis.CrewResearch?.render(output.element, message.evidence);
+      if(message.evidence)renderTurnEvidence(output,message.evidence);
     });
     globalThis.CrewResearch?.reset();
     updateToolbar();
     try{await refreshHistory();}catch{}
-    if(seq===chatViewSeq)status('');
+    if(seq===chatViewSeq)status($('messages').querySelector('.chat-presentation-warning')?'Some saved response details could not be displayed. Inspect Activity.':'');
     return seq===chatViewSeq;
   } catch (error) { if(seq===chatViewSeq){
     if(restore && !cid && error.status!==404){chatRestoreFailed=true;status(error.message+' · Reopen your saved conversation in history, or choose New chat.');}
@@ -647,7 +674,7 @@ globalThis.CrewChatUI = {
       const seq=++chatViewSeq,pid=globalThis.CrewWorkspace?.project?.id;
       const target=finished ? run.conversation_id : priorId;
       let conversation=null;
-      if(target) conversation=await (await api(scoped('/api/conversations/'+encodeURIComponent(target)),{cache:'no-store'})).json();
+      if(target) conversation=await (await api(scoped('/api/conversations/'+encodeURIComponent(target)),{cache:'no-store',signal:AbortSignal.timeout(15000)})).json();
       if(seq!==chatViewSeq || pid!==globalThis.CrewWorkspace?.project?.id)return false;
       if(target && conversation?.id!==target)throw Error('Saved conversation identity does not match the response.');
       // The committed request and exact answer must exist in the canonical
@@ -666,7 +693,7 @@ globalThis.CrewChatUI = {
       let output;
       for(const [i,message] of messages.entries()) {
         const row=turn(message.role,message.content);
-        if(message.evidence)globalThis.CrewResearch?.render(row.element,message.evidence);
+        if(message.evidence)renderTurnEvidence(row,message.evidence);
         if(i===answerIndex)output=row;
       }
       if(!finished || !output) {
@@ -680,13 +707,17 @@ globalThis.CrewChatUI = {
     // Keep card review/focus stable while the run is polled. Avoid repainting unchanged Markdown.
     const response=run.response || '';
     if(durableView.response!==response || durableView.renderedFinished!==finished){
-      renderMarkdown(output.body,response,finished);durableView.response=response;durableView.renderedFinished=finished;
+      renderTurnMarkdown(output,response,finished);durableView.response=response;durableView.renderedFinished=finished;
     }
     const evidenceKey=JSON.stringify(run.evidence || {});
     if(durableView.evidenceKey!==evidenceKey){
       for(const child of [...output.element.children].slice(2))if(!child.classList.contains('write-proposal-evidence'))child.remove();
-      globalThis.CrewResearch?.render(output.element,run.evidence || {});durableView.evidenceKey=evidenceKey;
-    } else globalThis.CrewResearch?.refreshApprovals(output.element);
+      renderTurnEvidence(output,run.evidence || {});durableView.evidenceKey=evidenceKey;
+    } else {
+      try{globalThis.CrewResearch?.refreshApprovals(output.element);}
+      catch{output.evidenceWarning=true;}
+      updatePresentationNotice(output);
+    }
     if(finished) {
       cid=run.conversation_id;globalThis.CrewWorkspace?.rememberChat?.(cid);updateToolbar();
       const m=run.metrics || {};
@@ -694,7 +725,7 @@ globalThis.CrewChatUI = {
       label.append(Object.assign(document.createElement('summary'),{textContent:'Response details'}));
       label.append(Object.assign(document.createElement('p'),{textContent:`${m.tps ?? '—'} tokens/s · first token ${m.ttft_s ?? '—'}s · total ${m.wall_s ?? '—'}s · load ${m.load_s ?? '—'}s`}));
       if(!output.element.querySelector('.response-details')){label.classList.add('response-details');output.element.append(label);}
-      status('Saved to history');
+      status('Saved to history'+($('messages').querySelector('.chat-presentation-warning')?' · Some response details could not be displayed.':'') );
     } else if(run.state==='awaiting_approval')status('Waiting for your approval');
     else if(run.state==='queued')status('Waiting for inference slot…');
     else if(run.state==='running'){

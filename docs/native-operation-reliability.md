@@ -135,3 +135,21 @@ selected thinking mode. Explicit valid JSON remains the deterministic direct
 invocation path. No legacy natural status shortcut or separate MCP selector
 can bypass the plan. All modes share the same dispatch, approval, receipt and
 terminal verification policies.
+
+
+### Durable frontend recovery
+
+Foreground request polling preserves the server-issued run identity and
+request key until a recognized terminal state is verified. Transient
+transport failures and canonical transcript errors retry with capped
+backoff, without a permanent retry-count cutoff. An acknowledged request is
+never automatically resubmitted; cancellation acknowledgement failure does
+not prevent read-only status reconciliation. Unknown run states are not
+terminal. Sidebar history refresh does not hold the foreground polling lock.
+
+A completed response must still match the saved conversation and committed
+user/assistant turn before the composer is released. Markdown or tool
+evidence presentation failures are isolated from that identity check:
+the client retains literal answer text, reports degraded presentation without
+inventing an execution receipt. The server's durable execution,
+approval and receipt semantics are unchanged.

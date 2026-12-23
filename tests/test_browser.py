@@ -338,3 +338,164 @@ def test_normal_chat_lost_submit_ack_does_not_duplicate_generation(browser_page,
     runs=page.request.get(base+'/api/runs').json()
     assert len(runs)==1 and runs[0]['state']=='completed'
     assert page.evaluate("sessionStorage.getItem('crew.pending-chat.v1')") is None
+
+
+def test_saved_chat_recovers_after_repeated_status_poll_failures(browser_page,ollama_control):
+    """An acknowledged run keeps its identity even after prolonged GET failure."""
+    from playwright.sync_api import expect
+    import re
+    page,base=browser_page
+    page.goto(base);expect(page.locator('#send')).to_be_enabled()
+    failures=[503,503,404,503,503,503]
+    observed=[]
+    def interrupt_status(route):
+        observed.append(route.request.url)
+        if failures:
+            return route.fulfill(status=failures.pop(0),json={'detail':'Temporary status failure'})
+        if len(observed)==7:
+            response=route.fetch()
+            assert response.ok
+            data=response.json();data['state']='unrecognized-state'
+            return route.fulfill(response=response,json=data)
+        route.continue_()
+    page.route(re.compile(r'/api/runs/[^/?]+\?compact=true(?:&.*)?$'),interrupt_status)
+    page.locator('#prompt').fill('Recover the acknowledged request without replay')
+    page.locator('#send').click()
+    expect(page.locator('#chat-reconnect')).to_be_visible(timeout=15000)
+    expect(page.locator('#send')).to_be_disabled()
+    expect(page.locator('#status')).to_have_text('Saved to history',timeout=60000)
+    expect(page.locator('#send')).to_be_enabled()
+    expect(page.locator('#chat-reconnect')).to_be_hidden()
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    assert not failures and len(observed)>=8 and len(set(observed))==1
+    assert len(ollama_control['calls'])==1
+    runs=page.request.get(base+'/api/runs').json()
+    assert len(runs)==1 and runs[0]['state']=='completed'
+    assert page.evaluate("sessionStorage.getItem('crew.pending-chat.v1')") is None
+    cid=runs[0]['conversation_id']
+    page.locator('#prompt').fill('Continue the original conversation')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_have_text('Saved to history',timeout=15000)
+    assert len(page.request.get(base+'/api/conversations').json())==1
+    assert len(page.request.get(base+'/api/conversations/'+cid).json()['messages'])==4
+    assert len(ollama_control['calls'])==2
+
+
+def test_saved_chat_recovers_after_canonical_view_failures(browser_page,ollama_control):
+    """A completed run cannot release its draft before canonical identity is verified."""
+    from playwright.sync_api import expect
+    import re
+    page,base=browser_page
+    page.goto(base);expect(page.locator('#send')).to_be_enabled()
+    remaining=[503]*5
+    def delay_history(route):
+        if remaining:
+            return route.fulfill(status=remaining.pop(0),json={'detail':'Temporary history failure'})
+        route.continue_()
+    page.route(re.compile(r'/api/conversations/[^/?]+(?:\?.*)?$'),delay_history)
+    page.locator('#prompt').fill('Recover the saved transcript before unlocking')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_contain_text('recovering conversation display',timeout=15000)
+    expect(page.locator('#send')).to_be_disabled()
+    expect(page.locator('#status')).to_have_text('Saved to history',timeout=60000)
+    expect(page.locator('#send')).to_be_enabled()
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    assert not remaining and len(ollama_control['calls'])==1
+    assert page.evaluate("sessionStorage.getItem('crew.pending-chat.v1')") is None
+
+
+def test_terminal_chat_renderer_failure_preserves_text_and_unlocks(browser_page,ollama_control):
+    """Canonical completion is independent of Markdown/evidence presentation."""
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.goto(base);expect(page.locator('#send')).to_be_enabled()
+    page.evaluate("""() => {
+      renderMarkdown=()=>{throw Error('Synthetic Markdown rendering failure');};
+      globalThis.CrewResearch.render=()=>{throw Error('Synthetic evidence rendering failure');};
+    }""")
+    page.locator('#prompt').fill('Preserve a completed response despite display errors')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_contain_text('Saved to history',timeout=15000)
+    expect(page.locator('#status')).to_contain_text('could not be displayed')
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    expect(page.locator('.turn.assistant .chat-presentation-warning')).to_be_visible()
+    expect(page.locator('#send')).to_be_enabled()
+    assert len(ollama_control['calls'])==1
+    runs=page.request.get(base+'/api/runs').json()
+    assert len(runs)==1 and runs[0]['state']=='completed'
+    assert page.evaluate("sessionStorage.getItem('crew.pending-chat.v1')") is None
+
+
+def test_terminal_status_recovers_despite_lost_cancel_response(browser_page,ollama_control):
+    """A failed Stop acknowledgement must not hide a verified completed run."""
+    from playwright.sync_api import expect
+    import re
+    page,base=browser_page
+    page.goto(base);expect(page.locator('#send')).to_be_enabled()
+    cancelled=[]
+    def delayed_status(route):
+        if not cancelled:
+            return route.fulfill(status=503,json={'detail':'Temporary status failure'})
+        route.continue_()
+    def lose_cancel_ack(route):
+        response=route.fetch()
+        assert response.ok
+        cancelled.append(route.request.url)
+        route.abort()
+    page.route(re.compile(r'/api/runs/[^/?]+\?compact=true(?:&.*)?$'),delayed_status)
+    page.route(re.compile(r'/api/runs/[^/?]+/cancel(?:\?.*)?$'),lose_cancel_ack)
+    page.locator('#prompt').fill('Retain the terminal result if Stop acknowledgement is lost')
+    page.locator('#send').click()
+    expect(page.locator('#chat-reconnect')).to_be_visible(timeout=15000)
+    deadline=time.monotonic()+15
+    while time.monotonic()<deadline:
+        runs=page.request.get(base+'/api/runs').json()
+        if len(runs)==1 and runs[0]['state']=='completed':break
+        page.wait_for_timeout(100)
+    else:pytest.fail('Fixture run did not reach completion')
+    page.locator('#stop').click()
+    expect(page.locator('#status')).to_have_text('Saved to history',timeout=15000)
+    expect(page.locator('#send')).to_be_enabled()
+    expect(page.locator('.turn.assistant .body')).to_have_text(ANSWER)
+    assert len(cancelled)==1 and len(ollama_control['calls'])==1
+    assert page.evaluate("sessionStorage.getItem('crew.pending-chat.v1')") is None
+
+
+def test_slow_history_list_cannot_block_next_saved_chat(browser_page,ollama_control):
+    """Sidebar refresh is independent of the foreground request lifecycle."""
+    from playwright.sync_api import expect
+    from urllib.parse import urlparse
+    import re
+    page,base=browser_page
+    page.goto(base);expect(page.locator('#send')).to_be_enabled()
+    held=[];canonical_seen=False
+    def slow_history(route):
+        nonlocal canonical_seen
+        path=urlparse(route.request.url).path
+        if '/api/conversations/' in path:
+            canonical_seen=True
+            route.continue_()
+        elif canonical_seen and not held:
+            held.append(route)
+        else:
+            route.continue_()
+    pattern=re.compile(r'/api/conversations(?:/[^?]+)?(?:\?.*)?$')
+    page.route(pattern,slow_history)
+    try:
+        page.locator('#prompt').fill('First completed chat with a slow sidebar')
+        page.locator('#send').click()
+        expect(page.locator('#status')).to_have_text('Saved to history',timeout=15000)
+        deadline=time.monotonic()+10
+        while not held and time.monotonic()<deadline:page.wait_for_timeout(25)
+        assert held, 'Must hold the old sidebar refresh'
+        expect(page.locator('#send')).to_be_enabled()
+        page.locator('#prompt').fill('Second chat without waiting for sidebar refresh')
+        page.locator('#send').click()
+        expect(page.locator('.turn.user .body')).to_have_count(2,timeout=15000)
+        expect(page.locator('#status')).to_have_text('Saved to history',timeout=15000)
+        expect(page.locator('#send')).to_be_enabled()
+        assert len(ollama_control['calls'])==2
+        runs=page.request.get(base+'/api/runs').json()
+        assert len(runs)==2 and len({run['conversation_id'] for run in runs})==1
+    finally:
+        if held:held[0].continue_()
