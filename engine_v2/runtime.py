@@ -336,10 +336,14 @@ class Ports:
         # Only prior user text is contextual input, never an old provider
         # receipt or assistant claim treated as current execution evidence.
         history=[m['content'] for m in state['messages'] if m.get('role')=='user' and isinstance(m.get('content'),str)]
+        research_repair=bool((state.get('assessment') or {}).get('continue') and
+                             (state.get('assessment') or {}).get('mode')=='research')
+
         def candidates(query):
             contract=state.get('operation_contract') or {}
             scoped=operations.scoped_tools(contract,view.tools) if contract.get('requires_live') and (
                 contract.get('servers') or contract.get('required')) else view.tools
+            if research_repair:scoped=tuple(g for g in scoped if g.grant.risk=='read')
             selected=exposure.search(RegistryView(scoped,()),query,max(0,self.capacity//2))
             return {g.tool.alias:g for g in scoped if g.tool.alias in selected.selected_aliases}
 
@@ -426,6 +430,10 @@ class Ports:
                     'coordinated verbs with shared resources, and distinct operations across services. '
                     'For each, quote the shortest distinct VERBATIM substring of the request that expresses that operation as source. '
                     'Then match it to one proposed goal ID if it covers that operation; use empty goal_id for EVERY omitted operation. '
+                    'Use a separate answer_requirements array for substantive requested explanations, comparisons, findings or other answer deliverables. '
+                    'Quote each deliverable verbatim as source and use its extracted goal ID if misclassified as an operation, otherwise empty goal_id. '
+                    'Do not map answer deliverables to tools simply because the tool can return evidence. '
+                    'Formatting and citations belong to the answer, not external calls. Merely returning an exact provider receipt, job status or execution result does not require an additional substantive answer. '
                     'Do not treat ordinary answer synthesis, prohibitions or automatic polling as new operations. '
                     'Do not invent operations, and do not mark an operation covered just because a different operation uses the same resource. '
                     'Respect explicitly requested order. Prior context is only for reference resolution. '
@@ -438,7 +446,7 @@ class Ports:
                             'completed_plan':adaptive.summary(plan,evidence) if plan else None,
                             'remaining_requirements':(state.get('assessment') or {}).get('coverage',[]) if plan else [],
                             'validator_diagnostics':audit_diagnostics},adaptive.coverage_schema(goals))
-                        goals,coverage=adaptive.reconcile_coverage(request,goals,audited)
+                        goals,coverage,answer_requirements=adaptive.reconcile_intent(request,goals,audited)
                         break
                     except (ValueError,TypeError,KeyError) as exc:
                         reason=str(exc) if isinstance(exc,ValueError) and not isinstance(exc,json.JSONDecodeError) else 'Invalid structured coverage'
@@ -478,9 +486,10 @@ class Ports:
                     for s in new['steps']:
                         s['id']=prefix+s['id'];s['depends_on']=[prefix+d for d in s['depends_on']]
                     plan={**plan,'state':'active','steps':plan['steps']+new['steps'],
+                          'answer_requirements':list(dict.fromkeys([*plan.get('answer_requirements',[]),*answer_requirements])),
                           'coverage_required':True,'objective_coverage':{
                               **plan.get('objective_coverage',{}),**{prefix+k:v for k,v in coverage.items()}}}
-                else:plan={**new,'coverage_required':True,'objective_coverage':coverage}
+                else:plan={**new,'coverage_required':True,'objective_coverage':coverage,'answer_requirements':answer_requirements}
                 if retained:
                     ev={**evidence,'adaptive_plan':adaptive.summary(plan,evidence)}
                     return {**result,'adaptive_plan':plan,'evidence':ev,'pending':retained}
@@ -594,7 +603,8 @@ class Ports:
             if resolved:
                 return self.exact_checkpoint(state,resolved,writer)
         exact=operations.exact_report(state.get('operation_contract'),state['evidence'])
-        if exact:return {'answer':exact,'pending':[]}
+        if exact and not (state.get('assessment') or {}).get('continue'):
+            return {'answer':exact,'pending':[]}
         progress=retrieval_progress(state)
         counters={'execution_observations':progress['execution_observations']}
         if progress['stop']:
@@ -1038,25 +1048,34 @@ class Ports:
         """
         evidence=state['evidence']
         adaptive_plan=state.get('adaptive_plan')
-        if adaptive_plan:
-            checked=adaptive.summary(adaptive_plan,evidence)
-            evidence={**evidence,'adaptive_plan':checked}
-            if checked['complete']:
-                evidence={**evidence,'operation_verification':{'complete':True,'missing':[]}}
-            if not checked['complete']:
-                answer=adaptive.report(adaptive_plan,evidence)
-                missing=list(dict.fromkeys([*checked.get('coverage_missing',[]),*[s['goal'] for s in checked['steps'] if s['state']!='complete']]))
-                if not missing:missing=['validated operation plan']
-                assessment={'mode':'operation_receipt','continue':False,'complete':False,
-                            'answer':answer,'stop_reason':'adaptive_plan_incomplete'}
-                return {'assessment':assessment,'answer':answer,'evidence':{**evidence,
-                    'operation_verification':{'complete':False,'missing':missing}}}
         prior=state.get('assessment') or {}
         plan=state.get('operation_contract') or evidence.get('operation_contract')
         if plan is None:
             with closing(self.b['db']()) as c:view=self.view(c)
             plan=operations.contract(getattr(self.req,'content',''),view.tools,view.diagnostics,getattr(self.manager,'connector_names',()))
         missing=operations.missing(plan,evidence)
+        adaptive_synthesis=False
+        if adaptive_plan:
+            checked=adaptive.summary(adaptive_plan,evidence)
+            complete=checked['complete'] and not missing
+            unmet=list(dict.fromkeys([*missing,*checked.get('coverage_missing',[]),
+                *[s['goal'] for s in checked['steps'] if s['state']!='complete']]))
+            if not complete and not unmet:unmet=['validated operation plan']
+            evidence={**evidence,'adaptive_plan':checked,
+                'operation_verification':{'complete':complete,'missing':unmet},
+                'operation_receipt_report':adaptive.report(adaptive_plan,evidence)}
+            # An operation plan proves execution, never the adequacy of an
+            # explanation. Even a blocked read plan can yield useful checked
+            # partial evidence. Its incomplete execution remains visible.
+            adaptive_synthesis=(not state.get('explicit_operation') and
+                adaptive.requires_synthesis(adaptive_plan,evidence,plan) and
+                bool(answer_grounding.external_sources(evidence)))
+            if not adaptive_synthesis and (not complete or not state.get('explicit_operation')):
+                answer=evidence['operation_receipt_report']
+                if missing:answer+='\n\nNo current verified receipt establishes: '+', '.join(missing)+'.'
+                assessment={'mode':'operation_receipt','continue':False,'complete':complete,
+                            'answer':answer,'stop_reason':'adaptive_plan_complete' if complete else 'adaptive_plan_incomplete'}
+                return {'assessment':assessment,'answer':answer,'evidence':evidence}
         if state.get('explicit_operation'):
             direct=state['explicit_operation']
             complete=direct['status']=='ready' and not missing and not operations.active_jobs(plan,evidence)
@@ -1067,7 +1086,7 @@ class Ports:
                 'operation_verification':{'complete':complete,'missing':missing}}}
         active=[j for j in operations.active_jobs(plan,evidence)
                 if operations.wants_monitor(self.req.content,j)]
-        if active and not missing:
+        if active and not missing and not adaptive_synthesis:
             # Monitoring may stop on a revoked grant, a provider failure or
             # elapsed time. A queued receipt is not terminal completion.
             answer=operations.report(evidence,plan)
@@ -1079,7 +1098,7 @@ class Ports:
                         'answer':answer,'stop_reason':'job_pending'}
             return {'assessment':assessment,'answer':answer,'evidence':{**evidence,
                 'operation_verification':{'complete':False,'missing':[]}}}
-        if missing:
+        if missing and not adaptive_synthesis:
             basis='operation:'+sufficiency.basis(evidence)
             stopped=bool(evidence.get('execution_limit') or evidence.get('coverage_repair_failure')) or not allow_continuation
             blocked={a.get('tool') for a in evidence.get('external_attempts',[]) if a.get('status') in ('blocked','error','unacknowledged')}
@@ -1107,7 +1126,7 @@ class Ports:
         actual=operations.exact_report(plan,evidence)
         # For exact job-tool prompts, render provider receipts directly instead
         # of spending a second inference on a status the backend already knows.
-        if actual:
+        if actual and not adaptive_synthesis:
             complete=not operations.active_jobs(plan,evidence)
             assessment={'basis':sufficiency.basis(evidence),'continue':False,'complete':complete,'mode':'operation_receipt','answer':actual,'stop_reason':'exact_receipt'}
             return {'assessment':assessment,'answer':actual,'evidence':{**evidence,'operation_verification':{'complete':complete,'missing':[]}}}
@@ -1208,15 +1227,19 @@ class Ports:
                 # The prior proof is usable but no new assessment succeeded.
                 resolved=None
         execution_stopped=bool(evidence.get('execution_limit')) or not allow_continuation or bool(repair_failure)
+        # A blocked external-operation plan is not silently replayed by the
+        # answer coverage loop. Complete plans may extend with fresh reads only.
+        if adaptive_synthesis and not evidence['operation_verification']['complete']:
+            execution_stopped=True
         read_available=False
         if resolved is not None and not assessment['complete'] and not execution_stopped:
             with closing(self.b['db']()) as c:
                 builtins,view=self.current_builtins(c),self.view(c)
-                if not plan.get('allows_action'):builtins,view=self.coverage_tools(builtins,view)
+                if adaptive_synthesis or not plan.get('allows_action'):builtins,view=self.coverage_tools(builtins,view)
                 read_available=bool(builtins or view.tools)
         continuing=resolved is not None and sufficiency.should_continue(assessment,prior=prior,execution_stopped=execution_stopped,
                                                read_available=read_available)
-        assessment.update({'continue':continuing,'answer':answer,'mode':'action' if plan.get('allows_action') else 'research',
+        assessment.update({'continue':continuing,'answer':answer,'mode':'action' if plan.get('allows_action') and not adaptive_synthesis else 'research',
             'stop_reason':None if continuing else 'complete' if assessment['complete'] else
                           repair_failure if repair_failure else 'execution_stopped' if execution_stopped else
                           'review_unavailable' if resolved is None else
@@ -1302,6 +1325,10 @@ class Ports:
                 'source_labels':[r['label'] for r in evidence.get('tool_receipts',[]) if isinstance(r.get('label'),str)]}
         else:
             answer=ground_answer(answer,evidence)
+            if (evidence.get('operation_receipt_report') and
+                    (operations.jobs(evidence) or any(r.get('risk')=='approval_required'
+                        for r in evidence.get('tool_receipts',[])))):
+                answer+='\n\n'+evidence['operation_receipt_report']
             missing=evidence.get('operation_verification',{}).get('missing')
             if missing and 'No current verified receipt' not in answer:
                 answer+='\n\nNo current verified receipt establishes: '+', '.join(missing)+'.'

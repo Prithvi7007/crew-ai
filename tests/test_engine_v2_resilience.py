@@ -822,3 +822,79 @@ def test_duplicate_read_goals_do_not_starve_independent_approval(setup,monkeypat
         assert [r['tool_name'] for r in state['evidence']['tool_receipts']]==['structure','read_detail']
         assert manager.invoke.await_count==2
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('thinking',[False,True])
+@pytest.mark.parametrize('blocked',[False,True])
+def test_adaptive_read_receipts_are_not_the_answer(setup,monkeypatch,thinking,blocked):
+    """Actual plan/dispatch/coverage nodes; no connector-name routing."""
+    from engine_v2 import adaptive
+    import answer_grounding as grounding
+    db,manager,port,state,pending,events=setup
+    port.req.content='Use the reviewed tool to fetch the document, explain its findings and cite sources.'
+    port.req.think=thinking;port.req.output_tokens=1024;port.req.context=16384
+    port.capacity=48000;port.b['OLLAMA']='fixture';port.current_builtins=lambda c:[]
+    with closing(db()) as c:
+        memory={'mode':workspace_store.project(c,'personal')['settings']['memory_mode'],'used':[],'episodes':[]}
+    state['evidence']['memory']=memory
+    alias=pending('proposed','document')['call']['function']['name']
+    state.update(adaptive_enabled=True,generation=1,operation_contract={},query=port.req.content,
+        messages=[{'role':'user','content':port.req.content}],pending=[],
+        metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    reviewer=AsyncMock(side_effect=[
+        ({'goals':['Fetch the document','Explain findings','Cite sources']},{}),
+        ({'objectives':[{'source':'fetch the document','goal_id':'g1'}],
+          'answer_requirements':[{'source':'explain its findings','goal_id':'g2'},
+                                 {'source':'cite sources','goal_id':'g3'}]},{}),
+        ({'steps':{'g1':{'alias':alias,'arguments':{},'depends_on':[]}}},{}),
+        ({'requirements':[{'requirement':'Findings','status':'supported',
+            'text':'Actual document findings','sources':['M1'],'gap':''}]},{})])
+    monkeypatch.setattr(runtime.model_backend,'complete_json',reviewer)
+    manager.invoke.return_value={'content':[{'type':'text','text':'Actual document findings'}],'isError':False}
+    async def run():
+        state.update(await port.plan_adaptive(state))
+        assert len(state['adaptive_plan']['steps'])==1
+        assert state['adaptive_plan']['answer_requirements']==['explain its findings','cite sources']
+        actual=await port.dispatch(state,state['pending'].pop())
+        state['evidence']=actual['evidence'];state['messages'].append(actual['message'])
+        state.update(await port.plan_adaptive(state))
+        assert state['adaptive_plan']['state']=='complete'
+        if blocked:state['adaptive_plan'].update(state='blocked',reason='An unresolved requirement')
+        result=await port.assess(state)
+        evidence=result['evidence']
+        assert evidence['operation_verification']['complete'] is not blocked
+        assert evidence['grounding_review']['status']=='source_anchors_checked'
+        assert result['assessment']['mode']=='research'
+        assert 'Actual document findings [M1]' in result['answer']
+        assert grounding.verify_section_receipt(result['answer'],evidence['grounding_review'],evidence['sources'])
+        assert not result['assessment']['continue']
+        assert 'Verified operation plan' not in result['answer']
+    asyncio.run(run())
+    assert reviewer.await_count==4
+    assert all(c.kwargs['think'] is thinking for c in reviewer.await_args_list)
+    manager.invoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize('thinking',[False,True])
+def test_completed_adaptive_research_gap_only_exposes_reads(setup,monkeypatch,thinking):
+    """A source-coverage extension cannot reopen an approval-required action."""
+    db,manager,port,state,pending,events=setup
+    port.req.content='Read the document, then explain its findings.'
+    port.req.think=thinking;port.req.output_tokens=1024;port.req.context=16384
+    port.capacity=48000;port.b['OLLAMA']='fixture'
+    alias=pending('proposed','document')['call']['function']['name']
+    write_alias=pending('prohibited','read_detail')['call']['function']['name']
+    state.update(adaptive_enabled=True,generation=1,operation_contract={'allows_action':True},
+        query='findings',messages=[{'role':'user','content':port.req.content}],pending=[],
+        assessment={'continue':True,'mode':'research','coverage':[{'requirement':'Findings','status':'missing'}]},
+        metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    reviewer=AsyncMock(side_effect=[
+        ({'goals':['Read the document']},{}),
+        ({'objectives':[{'source':'Read the document','goal_id':'g1'}],
+          'answer_requirements':[{'source':'explain its findings','goal_id':''}]},{}),
+        ({'steps':{'g1':{'alias':alias,'arguments':{},'depends_on':[]}}},{})])
+    monkeypatch.setattr(runtime.model_backend,'complete_json',reviewer)
+    result=asyncio.run(port.plan_adaptive(state))
+    assert result['pending'][0]['call']['function']['name']==alias
+    assert write_alias not in reviewer.await_args.args[2][-1]['content']
+    manager.invoke.assert_not_awaited()

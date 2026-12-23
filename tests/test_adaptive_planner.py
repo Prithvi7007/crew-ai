@@ -328,3 +328,33 @@ class IndependentCoverageTests(unittest.TestCase):
         self.assertEqual(result['steps'][0]['state'],'complete')
         self.assertEqual(result['coverage_missing'],['Inspect history'])
         self.assertFalse(result['complete'])
+
+
+class AnswerIntentTests(unittest.TestCase):
+    def test_audit_reclassifies_answer_without_losing_executable_goals(self):
+        request='Fetch the records, explain their differences and cite sources.'
+        goals={'g1':'Fetch the records','g2':'Explain differences','g3':'Cite sources'}
+        corrected,ledger,answer=adaptive.reconcile_intent(request,goals,{
+            'objectives':[{'source':'Fetch the records','goal_id':'g1'}],
+            'answer_requirements':[{'source':'explain their differences','goal_id':'g2'},
+                                   {'source':'cite sources','goal_id':'g3'}]})
+        self.assertEqual(corrected,{'g1':'Fetch the records'})
+        self.assertEqual(set(ledger),{'g1'})
+        self.assertEqual(answer,['explain their differences','cite sources'])
+
+    def test_audit_cannot_silently_discard_or_double_classify_goal(self):
+        request='Fetch the records and explain the findings.'
+        goals={'g1':'Fetch the records','g2':'Explain findings'}
+        external=[{'source':'Fetch the records','goal_id':'g1'}]
+        for answers in ([],[{'source':'made up source','goal_id':'g2'}],
+                        [{'source':'Fetch the records','goal_id':'g1'}],
+                        [{'source':'explain the findings','goal_id':'g1'}]):
+            with self.assertRaises(ValueError):
+                adaptive.reconcile_intent(request,goals,
+                    {'objectives':external,'answer_requirements':answers})
+
+    def test_synthesis_policy_is_connector_independent_and_preserves_receipts(self):
+        self.assertTrue(adaptive.requires_synthesis({'steps':[{'risk':'read'}]}, {}, {}))
+        self.assertFalse(adaptive.requires_synthesis({'steps':[{'risk':'approval_required'}]}, {}, {}))
+        self.assertTrue(adaptive.requires_synthesis({'steps':[{'risk':'approval_required'}],
+            'answer_requirements':['explain the findings']}, {}, {'allows_action':True}))

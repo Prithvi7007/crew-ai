@@ -32,11 +32,57 @@ def intents(payload):
 
 def coverage_schema(goals):
     """Independent semantic enumeration anchored to the current user text."""
-    return {'type':'object','properties':{'objectives':{'type':'array','minItems':1,'items':{
-        'type':'object','properties':{'source':{'type':'string','minLength':1},
-            'goal_id':{'enum':['',*goals]}},
-        'required':['source','goal_id'],'additionalProperties':False}}},
-        'required':['objectives'],'additionalProperties':False}
+    row={'type':'object','properties':{'source':{'type':'string','minLength':1},
+        'goal_id':{'enum':['',*goals]}},
+        'required':['source','goal_id'],'additionalProperties':False}
+    return {'type':'object','properties':{
+        'objectives':{'type':'array','minItems':1,'items':row},
+        'answer_requirements':{'type':'array','items':row}},
+        'required':['objectives','answer_requirements'],'additionalProperties':False}
+
+
+def reconcile_intent(request,goals,payload):
+    """Separate source-grounded answer deliverables from executable objectives.
+
+    Both ledgers are anchored to the current request. An extracted objective
+    may be reclassified as synthesis, but never silently disappear. Named
+    operations are independently enforced by validate(), even after audit.
+    """
+    if not isinstance(payload,dict):raise ValueError('Invalid intent audit')
+    rows=payload.get('answer_requirements',[])
+    if not isinstance(rows,list):raise ValueError('Invalid answer requirements')
+    answer=[];excluded=set();spans=set()
+    for row in rows:
+        if type(row) is not dict or set(row)!={'source','goal_id'}:
+            raise ValueError('Invalid answer requirement')
+        source=row['source'];identity=row['goal_id']
+        if not isinstance(source,str) or not source.strip() or source not in request or source in spans:
+            raise ValueError('Every answer requirement must quote a distinct CURRENT request clause verbatim')
+        if not isinstance(identity,str) or identity and (identity not in goals or identity in excluded):
+            raise ValueError('Answer requirement must map to a distinct extracted goal or an empty goal ID')
+        spans.add(source)
+        if identity:excluded.add(identity)
+        answer.append(source)
+    # Keep original IDs (including gaps); reconcile_coverage assigns fresh
+    # IDs to any missing external objective, not to answer-formatting tasks.
+    external={k:v for k,v in goals.items() if k not in excluded}
+    if any(isinstance(r,dict) and (r.get('source') in spans or r.get('goal_id') in excluded)
+           for r in payload.get('objectives',[])):
+        raise ValueError('Separate executable objectives and answer deliverables')
+    external,ledger=reconcile_coverage(request,external,payload)
+    return external,ledger,answer
+
+
+def requires_synthesis(plan,evidence,contract):
+    """Default natural content reads to synthesis, not receipt-only output.
+
+    Exact invocation is handled independently by the runtime. A job or
+    requested write needs authoritative receipt reporting; substantive answer
+    deliverables may additionally require source-grounded synthesis.
+    """
+    return bool(plan.get('answer_requirements')) or not (
+        contract.get('allows_action') or any(s.get('risk')=='approval_required' for s in plan.get('steps',[]))
+        or operations.jobs(evidence))
 
 
 def reconcile_coverage(request,goals,payload):
@@ -399,7 +445,7 @@ def next_step(plan,evidence):
 def summary(plan,evidence):
     states=statuses(plan,evidence)
     missing=coverage_missing(plan,states)
-    return {'state':plan.get('state'),'complete':plan.get('state')!='blocked' and bool(states) and not missing and all(v['state']=='complete' for v in states.values()),
+    return {'state':plan.get('state'),'answer_requirements':list(plan.get('answer_requirements',[])),'complete':plan.get('state')!='blocked' and bool(states) and not missing and all(v['state']=='complete' for v in states.values()),
             'coverage_missing':missing,
             'steps':[{'id':s['id'],'goal':s['goal'],'tool':s.get('name'),'depends_on':s['depends_on'],**states[s['id']],
                       **({'shared_receipt_from':s['shared_receipt_from']} if s.get('shared_receipt_from') else {})}
