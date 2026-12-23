@@ -365,7 +365,11 @@ def missing(plan,evidence):
     for need in plan.get('required',[]):
         def matches(r):
             if not _actual(r) or r.get('server_id')!=need['server'] or r.get('tool_name')!=need['name']:return False
+            if need.get('fingerprint') and r.get('fingerprint')!=need['fingerprint']:return False
             job=job_snapshot(r.get('result'))
+            if need.get('terminal') and job:
+                latest=jobs(evidence).get((need['server'],job['id']),{})
+                if latest.get('state') not in ('succeeded','success','completed'):return False
             if plan.get('job_id') and need['risk']=='read' and 'status' in need['name'].lower() and (not job or job['id']!=plan['job_id']):return False
             if plan.get('workspace_id') and job and job.get('workspace')!=plan['workspace_id']:return False
             return True

@@ -54,3 +54,29 @@ class TestWorkflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ports.dispatches,['1','2'])
         self.assertEqual(ports.finalized,['done'])
         self.assertEqual(ports.models,2)
+
+
+@unittest.skipIf(build is None,'LangGraph unavailable in SDK-only contract environment')
+class AdaptiveWorkflowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_new_planner_checkpoint_precedes_dispatch_and_resumes_after_tools(self):
+        class Ports(FakePorts):
+            async def prepare(self):
+                return {'messages':[{'role':'user','content':'two dependent operations'}],
+                        'evidence':{},'generation':0,'adaptive_enabled':True}
+            def needs_adaptive_plan(self,state):
+                return not state.get('adaptive_plan') and bool(state.get('pending'))
+            async def plan_adaptive(self,state):
+                if not state.get('adaptive_plan'):
+                    return {'adaptive_plan':{'state':'active'},'pending':[{'call':'read','operation_id':'p1'}]}
+                if self.dispatches==['p1']:
+                    return {'pending':[{'call':'write','operation_id':'p2'}]}
+                return {'adaptive_plan':{'state':'complete'},'pending':[],'answer':'verified'}
+        port=Ports();saver=InMemorySaver();config={'configurable':{'thread_id':'adaptive'}}
+        graph=build(port,saver)
+        await graph.ainvoke({},config,durability='sync')
+        self.assertEqual((await graph.aget_state(config)).next,('approval',))
+        self.assertEqual(port.dispatches,['p1'])
+        port.approved=True
+        await build(port,saver).ainvoke(Command(resume=True),config,durability='sync')
+        self.assertEqual(port.dispatches,['p1','p2'])
+        self.assertEqual(port.finalized,['verified'])

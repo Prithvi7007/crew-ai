@@ -134,10 +134,10 @@ async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format
            'done_reason':data.get('done_reason')}
 
 
-async def complete_json(ollama,req,messages,schema,output_tokens):
+async def complete_json(ollama,req,messages,schema,output_tokens,*,think=False):
     """Small memory maintenance calls use the selected model and inherited context."""
     result=None
-    async for item in stream_turn(ollama,req,messages,format_schema=schema,output_tokens=output_tokens,think=False):
+    async for item in stream_turn(ollama,req,messages,format_schema=schema,output_tokens=output_tokens,think=think):
         if item['type']=='model_result':result=item
     if result is None or result['tool_calls']:raise ValueError('Memory maintenance returned an invalid result')
     data=json.loads(result['text'])

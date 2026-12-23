@@ -142,7 +142,7 @@ def browser_executable(playwright):
 
 
 BASE='225ea5b0bd117d50edaf7117c581299f68504dee'
-VERSION='native-op-0200'
+VERSION='native-op-0210'
 CHECK='PYTHONDONTWRITEBYTECODE=1 python -m unittest -v'
 
 def review(profile,row,action='review'):
@@ -274,10 +274,29 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 rid=submit('Call the native Developer BOX MCP tool workspace_status for workspace_id '+w+'. Report its current state. Do not modify anything.',thinking)
                 run=wait(rid)
                 check(run.get('metrics',{}).get('tokens',0)>0,'Expected real Qwen completion')
-                check(any(unpack(r['result']).get('id')==w for r in receipts(run,'workspace_status')),'No actual workspace_status receipt for the fixture')
+                check(len(receipts(run,'workspace_status'))==1 and unpack(receipts(run,'workspace_status')[0]['result']).get('id')==w,'Missing or duplicate actual workspace_status receipt for the fixture')
+                plan=run['evidence'].get('adaptive_plan')
+                check(plan is None or plan.get('complete') is True,'Status read succeeded but adaptive plan remained incomplete')
                 check(not rows(rid),'Read unexpectedly requested approval')
                 result['qwen_thinking_'+str(thinking).lower()]=rid
                 print('PASS actual Qwen4 workspace_status thinking='+str(thinking),flush=True)
+
+            # Mixed natural plan: read, exact approval-bound command and terminal
+            # job. Only an isolated workspace's working directory is read.
+            for thinking in (False,True):
+                args={'workspace_id':w,'command':'pwd'}
+                rid=submit('Use Developer BOX to inspect workspace '+w+
+                     ' with workspace_status, then invoke execute_command with exactly '+json.dumps(args)+
+                     '. Wait for its terminal completion. Do not modify any files, publish, merge or deploy.',thinking)
+                run,row=approve(rid,'execute_command',args)
+                check(any(unpack(r['result']).get('id')==w for r in receipts(run,'workspace_status')),'Mixed plan missing workspace inspection')
+                rr=receipts(run,'execute_command')
+                check(len(rr)==1,'Mixed plan lost exact command receipt')
+                identity=unpack(rr[0]['result'])['id']
+                check(any(unpack(r['result']).get('id')==identity and unpack(r['result']).get('state')=='succeeded' for r in receipts(run,'job_status')),'Mixed plan missing terminal receipt')
+                check(run['evidence'].get('adaptive_plan',{}).get('complete') is True,'Mixed approval plan incomplete')
+                result['mixed_plan_'+str(thinking).lower()]={'run':rid,'job':identity,'approval':row['digest']}
+                print('PASS actual Qwen4 mixed read/approval/terminal plan thinking='+str(thinking),flush=True)
 
             # Unreviewed native validation should not call or request approval.
             rid=exact('workspace_check',{'workspace_id':w,'command':CHECK})
@@ -350,6 +369,9 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 actual=stage.wait(identity)
                 check(json.loads(actual['output'])['head_sha']==pub['head_sha'],'Autonomous CI proof not pinned')
                 check(not run['evidence'].get('execution_limit'),'Autonomous run incorrectly stalled')
+                planned=run['evidence'].get('adaptive_plan',{})
+                check(planned.get('complete') is True and len(planned.get('steps',[]))>=2,'No complete independently verified adaptive plan')
+                check(all(step['state']=='complete' and step.get('label') for step in planned['steps']),'Adaptive plan completed without actual step receipts')
                 result['autonomous_thinking_'+str(thinking).lower()]={'run':rid,'job':identity}
                 print('PASS actual Qwen4 autonomous status + CI + terminal polling thinking='+str(thinking),flush=True)
                 status_rid=submit('Call the native Developer BOX job_status tool for job ID '+identity+
@@ -388,7 +410,7 @@ def main():
     os.umask(0o077)
     check(CA.parent.name.startswith('crew-native-validation-'),'Reserved isolated run path required')
     check(not TRACE.exists() and not REPORT.exists() and not (CA.parent/'profile').exists(),'Do not replay fixture')
-    check((CA/'VERSION').read_text().strip()=='0.20.0','Wrong Crew AI candidate')
+    check((CA/'VERSION').read_text().strip()=='0.21.0','Wrong Crew AI candidate')
     with httpx.Client(timeout=10,trust_env=False) as client:
         models=client.get(live.PROVIDER+'/v1/models').json()['data']
         check(len(models)==1 and Path(models[0]['id'].replace('\\','/')).name==live.MODEL_FILENAME,'Unexpected actual Qwen4 provider')
@@ -405,7 +427,7 @@ def main():
         print('PASS pinned private fixture and retained isolated target',flush=True)
         with sync_playwright() as playwright:
             b=playwright.chromium.launch(headless=True,executable_path=browser_executable(playwright));b.close()
-        profile=Profile(CA.parent/'profile','native-0200')
+        profile=Profile(CA.parent/'profile','native-0210')
         try:
             profile.start(EMBED_URL);profile.settings(memory='off')
             sid,check_row=grants(profile,stage)
@@ -415,6 +437,6 @@ def main():
         flags=[json.loads(line) for line in TRACE.read_text().splitlines()]
         check(any(x['think'] is True and x['tools'] is True for x in flags) and any(x['think'] is False and x['tools'] is True for x in flags),'Actual Qwen4 thinking-on/off tool requests not both observed')
         with REPORT.open('x') as out:json.dump({'crew_revision':CREWREV,'developer_box_revision':BOXREV,'fixture_repo':REPO,'actual_provider':MODEL,**result},out,indent=2)
-        print('CREW_AI_V0200_AUTONOMOUS_OPERATOR_LIVE_E2E_PASSED',flush=True)
+        print('CREW_AI_V0210_ADAPTIVE_OPERATOR_LIVE_E2E_PASSED',flush=True)
     finally:stage.close()
 if __name__=='__main__':main()

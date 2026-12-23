@@ -534,3 +534,125 @@ def test_scoped_structured_repair_dispatches_next_read_without_replacing_contrac
     assert 'explicit_operation' not in result and 'operation_contract' not in result
     assert 'read_detail' not in planner.await_args.args[2][-1]['content']
     manager.invoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize('thinking',[True,False])
+def test_adaptive_plan_recovers_unrecognized_connector_workflow_before_native_dispatch(setup,monkeypatch,thinking):
+    """Original native turn chose only the second read; both goals must run."""
+    db,manager,port,state,pending,events=setup
+    port.req.content='Inspect the structure and read the document without modifying anything.'
+    port.req.think=thinking;port.req.output_tokens=1024;port.req.context=8192
+    port.capacity=24000;port.b['OLLAMA']='fixture'
+    state.update(adaptive_enabled=True,generation=1,query=port.req.content,
+                 operation_contract={'requires_live':False,'required':[]},
+                 metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    proposed=pending('initial','document')
+    state['messages']=[{'role':'user','content':port.req.content},
+                       {'role':'assistant','content':'','tool_calls':[proposed['call']]}]
+    state['pending']=[proposed]
+    first=pending('first','structure')['call']['function']['name']
+    second=proposed['call']['function']['name']
+    data={'goals':['Inspect structure','Read document']}
+    plan={'steps':{'g1':{'alias':first,'arguments':{},'depends_on':[]},
+                   'g2':{'alias':second,'arguments':{},'depends_on':['g1']}}}
+    llm=AsyncMock(side_effect=[(data,{'eval_count':7}),(plan,{'eval_count':9})])
+    monkeypatch.setattr(runtime.model_backend,'complete_json',llm)
+    manager.invoke.side_effect=[
+        {'structuredContent':{'structure':'actual'},'content':[],'isError':False},
+        {'structuredContent':{'document':'actual'},'content':[],'isError':False}]
+    assert port.needs_adaptive_plan(state)
+    async def run():
+        state.update(await port.plan_adaptive(state))
+        manager.invoke.assert_not_awaited()
+        assert state['pending'][0]['call']['function']['name']==first
+        assert state['pending'][0]['operation_id']!='initial'
+        for name in (first,second):
+            queued=state['pending'].pop()
+            assert queued['call']['function']['name']==name
+            dispatched=await port.dispatch(state,queued)
+            state['messages'].append(dispatched['message'])
+            state['evidence']=dispatched['evidence']
+            state.update(await port.plan_adaptive(state))
+        assert state['adaptive_plan']['state']=='complete' and not state['pending']
+        assert state['evidence']['adaptive_plan']['complete']
+        assert [r['tool_name'] for r in state['evidence']['tool_receipts']]==['structure','document']
+        assert all(r['operation_id'].startswith('adaptive-') for r in state['evidence']['tool_receipts'])
+        assert state['metrics']['eval_count']==16
+    asyncio.run(run())
+    assert [c.args[1] for c in manager.invoke.await_args_list]==['structure','document']
+    assert all(c.kwargs['think'] is thinking for c in llm.await_args_list)
+    assert llm.await_count==2
+
+
+@pytest.mark.parametrize('repair',[True,False])
+def test_omitted_independent_objective_cannot_execute_partial_plan(setup,monkeypatch,repair):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Inspect the structure and read the document.'
+    port.req.think=False;port.req.output_tokens=1024;port.capacity=24000
+    port.b['OLLAMA']='fixture'
+    proposed=pending('initial','document')
+    state.update(adaptive_enabled=True,generation=1,query=port.req.content,operation_contract={},
+        messages=[{'role':'user','content':port.req.content},{'role':'assistant','content':'','tool_calls':[proposed['call']]}],
+        pending=[proposed],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    omitted={'steps':{'g2':{'alias':proposed['call']['function']['name'],'arguments':{},'depends_on':[]}}}
+    corrected={'steps':{'g1':{'alias':pending('first','structure')['call']['function']['name'],'arguments':{},'depends_on':[]},**omitted['steps']}}
+    llm=AsyncMock(side_effect=[
+        ({'goals':['Inspect','Read']},{}),(omitted,{}),(corrected if repair else omitted,{})])
+    monkeypatch.setattr(runtime.model_backend,'complete_json',llm)
+    state.update(asyncio.run(port.plan_adaptive(state)))
+    manager.invoke.assert_not_awaited()
+    assert llm.await_count==3
+    if repair:
+        assert state['adaptive_plan']['state']=='active' and len(state['pending'])==1
+        assert state['pending'][0]['call']['function']['name']==corrected['steps']['g1']['alias']
+    else:
+        assert state['adaptive_plan']['state']=='blocked' and not state['pending']
+        assert not state['evidence']['adaptive_plan']['complete']
+        result=asyncio.run(port.assess(state))
+        assert not result['assessment']['complete']
+
+
+@pytest.mark.parametrize('thinking',[True,False])
+def test_duplicate_read_goals_do_not_starve_independent_approval(setup,monkeypatch,thinking):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Inspect the structure, report it, then request the reviewed read_detail operation.'
+    port.req.think=thinking;port.req.output_tokens=1024;port.req.context=8192
+    port.capacity=24000;port.b['OLLAMA']='fixture'
+    first=pending('original','structure')
+    detail=pending('other','read_detail')['call']['function']['name']
+    alias=first['call']['function']['name']
+    state.update(adaptive_enabled=True,generation=1,query=port.req.content,operation_contract={},
+        messages=[{'role':'user','content':port.req.content},{'role':'assistant','content':'','tool_calls':[first['call']]}],
+        pending=[first],metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    goals={'goals':['Inspect structure','Report same structure','Request detail']}
+    plan={'steps':{
+        'g1':{'alias':alias,'arguments':{},'depends_on':[]},
+        'g2':{'alias':alias,'arguments':None,'depends_on':['g1']},
+        'g3':{'alias':detail,'arguments':{},'depends_on':['g2']}}}
+    monkeypatch.setattr(runtime.model_backend,'complete_json',AsyncMock(side_effect=[
+        (goals,{}),(plan,{}),({'decision':'invoke','alias':alias,'arguments':{},'reason':'Repeat same resolved read'}, {})]))
+    manager.invoke.side_effect=[
+        {'structuredContent':{'value':'actual read'},'content':[],'isError':False},
+        {'structuredContent':{'value':'approved detail'},'content':[],'isError':False}]
+    async def run():
+        state.update(await port.plan_adaptive(state))
+        read=state['pending'].pop()
+        out=await port.dispatch(state,read)
+        state['messages'].append(out['message']);state['evidence']=out['evidence']
+        state.update(await port.plan_adaptive(state))
+        assert [p['call']['function']['name'] for p in state['pending']]==[detail]
+        assert manager.invoke.await_count==1
+        assert state['adaptive_plan']['steps'][1]['shared_receipt_from']=='g1'
+        write=state['pending'].pop()
+        waiting=await port.dispatch(state,write)
+        assert waiting.get('waiting') and manager.invoke.await_count==1
+        with closing(db()) as c,c:
+            approval_store.decide(c,'run','personal',write['operation_id'],waiting['waiting']['digest'],True)
+        out=await port.dispatch(state,write)
+        state['messages'].append(out['message']);state['evidence']=out['evidence']
+        state.update(await port.plan_adaptive(state))
+        assert state['adaptive_plan']['state']=='complete'
+        assert state['evidence']['adaptive_plan']['complete']
+        assert [r['tool_name'] for r in state['evidence']['tool_receipts']]==['structure','read_detail']
+        assert manager.invoke.await_count==2
+    asyncio.run(run())

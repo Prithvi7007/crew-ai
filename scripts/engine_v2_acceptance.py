@@ -184,10 +184,31 @@ def main():
 
         async def scripted_model(ollama,req,messages,*,tools=None,**kwargs):
             if kwargs.get('format_schema') is not None:
-                check(not tools,'Synthesis exposed tools')
-                rows=json.loads(messages[-1]['content'])['sources']
-                check(bool(rows),'Synthesis did not receive current sources')
+                check(not tools,'Structured planning or synthesis exposed native tools')
                 schema=kwargs['format_schema']
+                request=json.loads(messages[-1]['content'])
+                # The deterministic model fixture must answer every structured
+                # stage of the real adaptive graph; it never invokes tools itself.
+                names=['read_probe'] if req.content.startswith('READ') else ['write_probe']
+                if req.content.startswith('WRITE: Use write_probe'):names=['read_probe','write_probe']
+                objectives={name:('Retrieve synthetic acceptance code' if name=='read_probe'
+                                 else 'Set synthetic acceptance value') for name in names}
+                if 'goals' in schema['properties']:
+                    check(request['request']==req.content,'Intent extraction did not use the current request')
+                    yield terminal(json.dumps({'goals':[objectives[name] for name in names]}),[])
+                    return
+                if 'steps' in schema['properties']:
+                    keys=['g'+str(i+1) for i in range(len(names))]
+                    check(request['independent_objectives']==dict(zip(keys,objectives.values())),'Planning omitted an independent objective')
+                    reviewed={row['alias'] for row in request['reviewed_tools']}
+                    check(all(aliases[name] in reviewed for name in names),'Planner lacks reviewed fixture tools')
+                    steps={keys[i]:{'alias':aliases[name],
+                            'arguments':{} if name=='read_probe' else {'value':'phase6-test'},
+                            'depends_on':keys[:i]} for i,name in enumerate(names)}
+                    yield terminal(json.dumps({'steps':steps}),[])
+                    return
+                rows=request['sources']
+                check(bool(rows),'Synthesis did not receive current sources')
                 choices=schema['properties']['requirements']['items']['properties']['sources']['items']['enum']
                 check(choices==[source['id'] for source in rows],'Schema did not constrain source IDs to current receipts')
                 requirements=[]
@@ -324,7 +345,7 @@ def main():
                 check(calls==[('read_probe',{})] and len(ledger(read))==1 and ledger(read)[0]['state']=='completed','Read was not dispatched exactly once')
                 print('PASS model-selected connector read and acknowledged receipt',flush=True)
                 write_start=len(calls)
-                write=submit(client,'WRITE: Use write_probe with exactly {"value":"phase6-test"}. Initiate the native tool call now. The gateway will pause before executing the write and request operator approval. Do not wait for a separate chat approval before proposing the tool call. After the gateway resumes, reply with the actual returned code.')
+                write=submit(client,'WRITE: Use write_probe with exactly {"value":"phase6-test"} after calling read_probe once to retrieve the unknown code. Initiate the native tool calls now. The gateway will pause before executing the write and request operator approval. Do not wait for a separate chat approval before proposing the tool call. After the gateway resumes, reply with the actual returned code.')
                 wait(client,write,{'awaiting_approval'})
                 row=approval(client,write)
                 pre_calls=list(calls[write_start:])
