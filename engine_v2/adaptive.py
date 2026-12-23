@@ -462,6 +462,24 @@ def report(plan,evidence):
         if plan.get('reason'):lines.append(plan['reason'])
     jobs=operations.report(evidence)
     if jobs:lines.extend(['',jobs])
+    # Non-job mutations have no terminal job to report. Preserve the exact
+    # acknowledged output of each verified bound operation, without asking
+    # the model to infer or re-execute its effect.
+    completed={s['id']:s for s in view['steps'] if s['state']=='complete'}
+    shown=set()
+    for step in plan.get('steps',[]):
+        if step.get('risk')!='approval_required' or step['id'] not in completed:continue
+        label=completed[step['id']].get('label')
+        for receipt in evidence.get('tool_receipts',[]):
+            if (not operations._actual(receipt) or receipt['label']!=label or label in shown
+                or receipt.get('operation_id')!=step.get('operation_id')
+                or receipt.get('fingerprint')!=step.get('fingerprint')
+                or receipt.get('server_id')!=step.get('server')
+                or receipt.get('tool_name')!=step.get('name')
+                or operations.job_snapshot(receipt.get('result'))):continue
+            shown.add(label)
+            lines.extend(['','Provider acknowledged '+step['name']+' ['+label+'].',
+                          'Provider receipt:',operations.literal_output(operations.receipt_payload(receipt.get('result')))])
     return '\n'.join(lines)
 
 

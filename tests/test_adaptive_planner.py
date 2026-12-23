@@ -358,3 +358,18 @@ class AnswerIntentTests(unittest.TestCase):
         self.assertFalse(adaptive.requires_synthesis({'steps':[{'risk':'approval_required'}]}, {}, {}))
         self.assertTrue(adaptive.requires_synthesis({'steps':[{'risk':'approval_required'}],
             'answer_requirements':['explain the findings']}, {}, {'allows_action':True}))
+
+    def test_receipt_only_mutation_includes_actual_non_job_acknowledgment(self):
+        step={'id':'g1','goal':'Create record','name':'create','server':'generic',
+              'risk':'approval_required','operation_id':'op','fingerprint':'fp','depends_on':[]}
+        plan={'state':'complete','steps':[step]}
+        result={'kind':'mcp','status':'provider_acknowledged','server_id':'generic',
+                'tool_name':'create','operation_id':'op','fingerprint':'fp',
+                'label':'M1','result':{'structuredContent':{'receipt':'actual-write-token'}}}
+        unrelated={**result,'operation_id':'other','label':'M2','result':{'structuredContent':{'receipt':'unrelated-token'}}}
+        evidence={'tool_receipts':[result,unrelated]}
+        report=adaptive.report(plan,evidence)
+        self.assertIn('actual-write-token',report)
+        self.assertIn('Provider acknowledged create [M1]',report)
+        self.assertNotIn('unrelated-token',report)
+        self.assertFalse(adaptive.requires_synthesis(plan,evidence,{}))

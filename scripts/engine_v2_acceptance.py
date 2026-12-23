@@ -206,7 +206,12 @@ def main():
                     # goals supplied by the implementation under test.
                     rows=[{'source':name if name in req.content else req.content.split(': ',1)[1].rstrip('.'),
                            'goal_id':key} for key,name in zip(keys,names)]
-                    yield terminal(json.dumps({'objectives':rows}),[])
+                    # "Reply with" clauses request a specific value from the
+                    # actual receipt, independently of the external action.
+                    deliverables=[{'source':clause,'goal_id':''} for clause in
+                        ('Reply with that actual code','reply with the actual returned code')
+                        if clause in req.content]
+                    yield terminal(json.dumps({'objectives':rows,'answer_requirements':deliverables}),[])
                     return
                 if 'steps' in schema['properties']:
                     keys=['g'+str(i+1) for i in range(len(names))]

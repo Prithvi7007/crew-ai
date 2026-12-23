@@ -430,10 +430,10 @@ class Ports:
                     'coordinated verbs with shared resources, and distinct operations across services. '
                     'For each, quote the shortest distinct VERBATIM substring of the request that expresses that operation as source. '
                     'Then match it to one proposed goal ID if it covers that operation; use empty goal_id for EVERY omitted operation. '
-                    'Use a separate answer_requirements array for substantive requested explanations, comparisons, findings or other answer deliverables. '
+                    'Use a separate answer_requirements array for substantive requested explanations, comparisons, findings, extracting specific returned values or other answer deliverables. '
                     'Quote each deliverable verbatim as source and use its extracted goal ID if misclassified as an operation, otherwise empty goal_id. '
                     'Do not map answer deliverables to tools simply because the tool can return evidence. '
-                    'Formatting and citations belong to the answer, not external calls. Merely returning an exact provider receipt, job status or execution result does not require an additional substantive answer. '
+                    'Formatting and citations belong to the answer, not external calls. Merely returning an unmodified exact provider receipt or job status does not require an additional substantive answer. '
                     'Do not treat ordinary answer synthesis, prohibitions or automatic polling as new operations. '
                     'Do not invent operations, and do not mark an operation covered just because a different operation uses the same resource. '
                     'Respect explicitly requested order. Prior context is only for reference resolution. '
@@ -516,7 +516,8 @@ class Ports:
             index=next(i for i,s in enumerate(plan['steps']) if s['id']==step['id'])
             selected=candidates(request+' '+step['goal']+' '+str(step.get('name','')))
             known=current_receipts(selected)
-            live=next((g for g in view.tools if g.tool.alias==step.get('alias')),None)
+            live=next((g for g in view.tools if g.tool.alias==step.get('alias') and
+                       (not research_repair or g.grant.risk=='read')),None)
             args=step.get('arguments')
             rejected=any(a.get('fingerprint')==step.get('fingerprint') and 'User rejected this operation' in str(a.get('reason',''))
                          for a in evidence.get('external_attempts',[]))
@@ -1325,7 +1326,11 @@ class Ports:
                 'source_labels':[r['label'] for r in evidence.get('tool_receipts',[]) if isinstance(r.get('label'),str)]}
         else:
             answer=ground_answer(answer,evidence)
+            # Keep the checked source sections independently reconstructible.
+            # If synthesis fails altogether, still present the real operation
+            # receipt rather than hiding an acknowledged side effect.
             if (evidence.get('operation_receipt_report') and
+                    not evidence.get('grounding_review',{}).get('sections') and
                     (operations.jobs(evidence) or any(r.get('risk')=='approval_required'
                         for r in evidence.get('tool_receipts',[])))):
                 answer+='\n\n'+evidence['operation_receipt_report']
