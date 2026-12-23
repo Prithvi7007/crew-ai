@@ -190,12 +190,23 @@ def main():
                 # The deterministic model fixture must answer every structured
                 # stage of the real adaptive graph; it never invokes tools itself.
                 names=['read_probe'] if req.content.startswith('READ') else ['write_probe']
-                if req.content.startswith('WRITE: Use write_probe'):names=['read_probe','write_probe']
+                if req.content.startswith('WRITE: Use write_probe') and 'read_probe' in req.content:names=['read_probe','write_probe']
                 objectives={name:('Retrieve synthetic acceptance code' if name=='read_probe'
                                  else 'Set synthetic acceptance value') for name in names}
                 if 'goals' in schema['properties']:
                     check(request['request']==req.content,'Intent extraction did not use the current request')
                     yield terminal(json.dumps({'goals':[objectives[name] for name in names]}),[])
+                    return
+                if 'objectives' in schema['properties']:
+                    check(request['request']==req.content,'Coverage audit did not use the current request')
+                    keys=['g'+str(i+1) for i in range(len(names))]
+                    check(request['proposed_goals']==dict(zip(keys,objectives.values())),
+                          'Coverage audit did not receive the extracted objectives')
+                    # The fixture supplies literal user clauses, not artificial
+                    # goals supplied by the implementation under test.
+                    rows=[{'source':name if name in req.content else req.content.split(': ',1)[1].rstrip('.'),
+                           'goal_id':key} for key,name in zip(keys,names)]
+                    yield terminal(json.dumps({'objectives':rows}),[])
                     return
                 if 'steps' in schema['properties']:
                     keys=['g'+str(i+1) for i in range(len(names))]
@@ -231,7 +242,7 @@ def main():
             names=['read_probe'] if req.content.startswith('READ') else ['write_probe']
             # Deliberately reproduce a read followed by an approval-bound write
             # in the same batch; the waiting write must not invalidate the read.
-            if req.content.startswith('WRITE: Use write_probe'):
+            if req.content.startswith('WRITE: Use write_probe') and 'read_probe' in req.content:
                 names=['read_probe','write_probe']
             offered={t['function']['name'] for t in tools or []}
             check(all(aliases[name] in offered for name in names),'Expected reviewed tool not exposed')
