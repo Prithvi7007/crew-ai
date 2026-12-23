@@ -185,3 +185,24 @@ of answer text, retains full provider evidence, and uses a restrained
 Liquid Glass-inspired web material on navigation and composer controls only.
 The project settings dialog includes a browser-local opaque mode; the existing
 dark theme and native dialog, disclosure and approval semantics are preserved.
+
+### Actual-model acceptance contract (0.22.0)
+
+The adaptive planner uses constrained JSON completions with a reviewed tool
+catalog and input schemas in the request, not necessarily the provider's
+native function-calling field. Native function calls remain an independent
+transport path, covered by the existing Betelgeuse tool protocol tests.
+The isolated live observer now records only boolean metadata after a real
+terminal provider event. Mixed and autonomous browser runs must each prove a
+completed catalog-bound structured plan in their own thinking mode and complete
+the existing exact receipt, approval, CI and lifecycle assertions. Hosted
+provider/mode profiles must independently demonstrate real completed model
+requests as well as the existing provider result checks. A constructed payload,
+an unrelated earlier request, a mismatched model, or an interrupted stream
+cannot satisfy this evidence contract. The trace contains no prompts, tool
+arguments, credentials, model content, or private reasoning.
+
+The native fixture run requires an explicitly pinned private repository base,
+source-version marker and distinct candidate-version marker. This allows
+repeatable acceptance after a previous test has merged and rolled back without
+resetting GitHub history or changing production.

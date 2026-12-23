@@ -23,6 +23,9 @@ TRACE=CA.parent/'provider-flags.jsonl'
 REPORT=CA.parent/'native-live-pass.json'
 FAILED='fa58e2ed7490469e8bf30d7ebd34b19f'
 sys.path.insert(0,str(CA))
+sys.path.insert(0,str(CA/'scripts'))
+from live_model_contract import cursor, evidence_since, install_observer
+
 
 def serve():
     # Override only this reserved stage TLS destination in the ephemeral
@@ -56,15 +59,8 @@ def serve():
     mcp_direct.request=request
     mcp_direct.httpx=DirectHttpx()
     conn._PinnedTransport=pin
-    # Observe only the real outgoing model's thinking flag/tool availability.
-    # No prompt, credential, response or private reasoning is recorded.
-    original_payload=backend.payload
-    async def observe(*args,**kwargs):
-        value=await original_payload(*args,**kwargs)
-        with TRACE.open('a') as out:
-            out.write(json.dumps({'think':value['chat_template_kwargs']['enable_thinking'],'tools':bool(value.get('tools'))})+'\n')
-        return value
-    backend.payload=observe
+    # Observe completed real model requests, not merely payload construction.
+    install_observer(backend, TRACE, os.environ['BETELGEUSE_MODEL_FILENAME'])
     import uvicorn
     sys.argv=['uvicorn','app:app',*sys.argv[2:]]
     uvicorn.main()
@@ -141,8 +137,9 @@ def browser_executable(playwright):
     raise RuntimeError('Installed Chromium unavailable')
 
 
-BASE='225ea5b0bd117d50edaf7117c581299f68504dee'
-VERSION='native-op-0220'
+BASE=os.environ.get('CREW_ACCEPTANCE_FIXTURE_BASE','')
+SOURCE_VERSION=os.environ.get('CREW_ACCEPTANCE_FIXTURE_SOURCE_VERSION','')
+VERSION=os.environ.get('CREW_ACCEPTANCE_FIXTURE_CANDIDATE_VERSION','')
 CHECK='PYTHONDONTWRITEBYTECODE=1 python -m unittest -v'
 
 def review(profile,row,action='review'):
@@ -271,6 +268,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
 
             # Actual Qwen4 non-exact reads: both modes must use the real provider.
             for thinking in (True,False):
+                offset=cursor(TRACE)
                 rid=submit('Call the native Developer BOX MCP tool workspace_status for workspace_id '+w+'. Report its current state. Do not modify anything.',thinking)
                 run=wait(rid)
                 check(run.get('metrics',{}).get('tokens',0)>0,'Expected real Qwen completion')
@@ -278,12 +276,13 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 plan=run['evidence'].get('adaptive_plan')
                 check(plan and plan.get('complete') is True,'Named natural status must complete the unified adaptive plan')
                 check(not rows(rid),'Read unexpectedly requested approval')
-                result['qwen_thinking_'+str(thinking).lower()]=rid
+                result['qwen_thinking_'+str(thinking).lower()]={'run':rid,'model_contract':evidence_since(TRACE,offset,thinking)}
                 print('PASS actual Qwen4 workspace_status thinking='+str(thinking),flush=True)
 
             # Mixed natural plan: read, exact approval-bound command and terminal
             # job. Only an isolated workspace's working directory is read.
             for thinking in (False,True):
+                offset=cursor(TRACE)
                 args={'workspace_id':w,'command':'pwd'}
                 rid=submit('Use Developer BOX to inspect workspace '+w+
                      ' with workspace_status, then invoke execute_command with exactly '+json.dumps(args)+
@@ -295,7 +294,8 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 identity=unpack(rr[0]['result'])['id']
                 check(any(unpack(r['result']).get('id')==identity and unpack(r['result']).get('state')=='succeeded' for r in receipts(run,'job_status')),'Mixed plan missing terminal receipt')
                 check(run['evidence'].get('adaptive_plan',{}).get('complete') is True,'Mixed approval plan incomplete')
-                result['mixed_plan_'+str(thinking).lower()]={'run':rid,'job':identity,'approval':row['digest']}
+                result['mixed_plan_'+str(thinking).lower()]={'run':rid,'job':identity,'approval':row['digest'],
+                    'model_contract':evidence_since(TRACE,offset,thinking,require_catalog=True)}
                 print('PASS actual Qwen4 mixed read/approval/terminal plan thinking='+str(thinking),flush=True)
 
             # Unreviewed native validation should not call or request approval.
@@ -323,8 +323,8 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             page.locator('#engine-v2-dialog').get_by_role('button',name='Close',exact=True).click()
 
             app=base64.b64decode(stage.github('/contents/app.py?ref='+BASE)['content']).decode()
-            check(app.count('"native-op-0190"')==1,'Unexpected pinned fixture app')
-            args={'workspace_id':w,'command':'set -eu; printf %s '+shlex.quote(app.replace('"native-op-0190"','"'+VERSION+'"'))+' > app.py'}
+            check(app.count('"'+SOURCE_VERSION+'"')==1,'Unexpected pinned fixture app')
+            args={'workspace_id':w,'command':'set -eu; printf %s '+shlex.quote(app.replace('"'+SOURCE_VERSION+'"','"'+VERSION+'"'))+' > app.py'}
             rid=exact('execute_command',args);run,_=approve(rid,'execute_command',args,False)
             check('rejected' in run['response'].lower() and not receipts(run,'execute_command'),'Rejection did not block exact native call')
             result['rejected']=rid
@@ -354,6 +354,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
             # Reproduce the reported failure with an already published workspace
             # and a long conversation. A prior CI receipt is not fresh verification.
             for thinking in (True,False):
+                offset=cursor(TRACE)
                 prompt=('Use Developer BOX to inspect the current workspace '+w+
                         ' and verify its GitHub PR CI status by starting a fresh CI verification. '
                         'Return its current terminal result. Do not modify files, merge or deploy anything.')
@@ -372,8 +373,10 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 planned=run['evidence'].get('adaptive_plan',{})
                 check(planned.get('complete') is True and len(planned.get('steps',[]))>=2,'No complete independently verified adaptive plan')
                 check(all(step['state']=='complete' and step.get('label') for step in planned['steps']),'Adaptive plan completed without actual step receipts')
-                result['autonomous_thinking_'+str(thinking).lower()]={'run':rid,'job':identity}
+                result['autonomous_thinking_'+str(thinking).lower()]={'run':rid,'job':identity,
+                    'model_contract':evidence_since(TRACE,offset,thinking,require_catalog=True)}
                 print('PASS actual Qwen4 autonomous status + CI + terminal polling thinking='+str(thinking),flush=True)
+                offset=cursor(TRACE)
                 status_rid=submit('Call the native Developer BOX job_status tool for job ID '+identity+
                                   '. Return the current provider receipt and terminal state. Do not initiate another CI job.',thinking)
                 status_run=wait(status_rid)
@@ -381,7 +384,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 check(not receipts(status_run,'verify_pull_request_ci') and not rows(status_rid),'Status request initiated new work')
                 check(status_run['evidence'].get('adaptive_plan',{}).get('complete') is True,'Natural job status bypassed unified planning')
                 expect(page.locator('.turn.assistant .body code').last).to_contain_text('head_sha',timeout=30000)
-                result['natural_status_'+str(thinking).lower()]=status_rid
+                result['natural_status_'+str(thinking).lower()]={'run':status_rid,'model_contract':evidence_since(TRACE,offset,thinking)}
                 print('PASS literal JSON receipt and natural job ID status thinking='+str(thinking),flush=True)
             # Provider lifecycle safeguards remain intact. A published source is
             # immutable; a new trusted check is not a way to bypass that state.
@@ -412,6 +415,9 @@ def main():
     check(CA.parent.name.startswith('crew-native-validation-'),'Reserved isolated run path required')
     check(not TRACE.exists() and not REPORT.exists() and not (CA.parent/'profile').exists(),'Do not replay fixture')
     check((CA/'VERSION').read_text().strip()=='0.22.0','Wrong Crew AI candidate')
+    check(re.fullmatch(r'[0-9a-f]{40}',BASE) and
+          all(re.fullmatch(r'native-op-[A-Za-z0-9.-]+',v) for v in (SOURCE_VERSION,VERSION))
+          and SOURCE_VERSION!=VERSION,'Explicit pinned fixture base and distinct test version required')
     with httpx.Client(timeout=10,trust_env=False) as client:
         models=client.get(live.PROVIDER+'/v1/models').json()['data']
         check(len(models)==1 and Path(models[0]['id'].replace('\\','/')).name==live.MODEL_FILENAME,'Unexpected actual Qwen4 provider')
@@ -435,8 +441,12 @@ def main():
             print('PASS actual isolated CREW AI profile and reviewed native catalog',flush=True)
             result=run_browser(profile,stage,port,previous,sid,check_row)
         finally:profile.stop()
-        flags=[json.loads(line) for line in TRACE.read_text().splitlines()]
-        check(any(x['think'] is True and x['tools'] is True for x in flags) and any(x['think'] is False and x['tools'] is True for x in flags),'Actual Qwen4 thinking-on/off tool requests not both observed')
+        for thinking in (False,True):
+            for kind in ('mixed_plan_', 'autonomous_thinking_'):
+                proof=result[kind+str(thinking).lower()]['model_contract']
+                check(proof['thinking'] is thinking and proof['reviewed_catalog_plans']>0,
+                      'Missing run-scoped actual Qwen4 reviewed catalog plan')
+        print('PASS actual completed Qwen4 reviewed-catalog planning in both modes',flush=True)
         with REPORT.open('x') as out:json.dump({'crew_revision':CREWREV,'developer_box_revision':BOXREV,'fixture_repo':REPO,'actual_provider':MODEL,**result},out,indent=2)
         print('CREW_AI_V0220_ADAPTIVE_OPERATOR_LIVE_E2E_PASSED',flush=True)
     finally:stage.close()
