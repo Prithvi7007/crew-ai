@@ -274,7 +274,9 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 rid=submit('Call the native Developer BOX MCP tool workspace_status for workspace_id '+w+'. Report its current state. Do not modify anything.',thinking)
                 run=wait(rid)
                 check(run.get('metrics',{}).get('tokens',0)>0,'Expected real Qwen completion')
-                check(any(unpack(r['result']).get('id')==w for r in receipts(run,'workspace_status')),'No actual workspace_status receipt for the fixture')
+                check(len(receipts(run,'workspace_status'))==1 and unpack(receipts(run,'workspace_status')[0]['result']).get('id')==w,'Missing or duplicate actual workspace_status receipt for the fixture')
+                plan=run['evidence'].get('adaptive_plan')
+                check(plan is None or plan.get('complete') is True,'Status read succeeded but adaptive plan remained incomplete')
                 check(not rows(rid),'Read unexpectedly requested approval')
                 result['qwen_thinking_'+str(thinking).lower()]=rid
                 print('PASS actual Qwen4 workspace_status thinking='+str(thinking),flush=True)

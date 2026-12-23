@@ -106,3 +106,16 @@ natural-language objective was understood. The independent live acceptance
 assertions still check the actual requested operations externally. Context
 capacity, provider monitoring windows and count-free progress policy remain
 in force; no connector-specific workflow or fixed iteration count is added.
+
+The backend assigns stable goal identifiers after normalizing duplicate intent
+wording. The structured plan must map every identifier exactly once. A compound
+request's unambiguous explicit JSON arguments are bound to the reviewed schema
+and not replaced with model guesses. Validation failures retain bounded
+diagnostic evidence; only a distinct repair diagnostic justifies reconsidering
+the same unexecuted proposal.
+
+Equivalent completed read goals can share a single actual current receipt
+when their provider, tool, schema and argument fingerprint match. This does not
+create another dispatch or receipt and never shares mutation evidence. A
+subsequent acknowledged mutation or later verified dependency requires a fresh
+read rather than reusing an older result.

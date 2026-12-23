@@ -74,6 +74,39 @@ class AdaptivePlanTests(unittest.TestCase):
         plan=adaptive.validate(self.proposal(),catalog,goals={'a':'Actual inspect goal','b':'Verify'})
         self.assertEqual(plan['steps'][0]['goal'],'Actual inspect goal')
 
+    def test_backend_goals_are_stable_and_every_key_is_required(self):
+        goals=adaptive.intents({'goals':[' Inspect source ', 'inspect  source', 'Verify evidence']})
+        self.assertEqual(goals,{'g1':'Inspect source','g2':'Verify evidence'})
+        catalog={n:self.tool(n) for n in ('inspect','verify')}
+        payload={'steps':{
+            'g1':{'alias':'inspect','arguments':{'resource_id':'w'},'depends_on':[]},
+            'g2':{'alias':'verify','arguments':None,'depends_on':['g1']}}}
+        schema=adaptive.plan_schema(catalog,goals)
+        self.assertEqual(schema['properties']['steps']['required'],['g1','g2'])
+        from jsonschema import validate
+        validate(payload,schema)
+        plan=adaptive.validate(adaptive.plan_rows(payload,goals),catalog,goals=goals)
+        self.assertEqual([s['id'] for s in plan['steps']],['g1','g2'])
+        with self.assertRaises(ValueError):
+            adaptive.plan_rows({'steps':{'g1':payload['steps']['g1']}},goals)
+        with self.assertRaises(ValueError):
+            adaptive.plan_rows({'steps':{**payload['steps'],'invented':payload['steps']['g1']}},goals)
+
+    def test_compound_exact_json_is_preserved_and_validated(self):
+        catalog={n:self.tool(n) for n in ('inspect','verify')}
+        named=[{'server':'generic','name':n} for n in catalog]
+        request='Use inspect for w, then invoke verify with exactly {"resource_id":"w"}.'
+        pinned=adaptive.literal_arguments(request,catalog,named)
+        self.assertEqual(pinned,{'verify':{'resource_id':'w'}})
+        proposal=self.proposal()
+        proposal['steps'][1]['arguments']={'resource_id':'incorrect'}
+        actual=adaptive.validate(proposal,catalog,named,literal=pinned)
+        self.assertEqual(actual['steps'][1]['arguments'],{'resource_id':'w'})
+        for invalid in ('{"resource_id":null}', '{"resource_id":"w","resource_id":"x"}','{"resource_id":NaN}'):
+            with self.assertRaises(ValueError):
+                adaptive.literal_arguments('Invoke verify with exactly '+invalid,catalog,named)
+        self.assertEqual(adaptive.literal_arguments('Use inspect. Do not invoke verify with exactly {"resource_id":"w"}.',catalog,named),{})
+
     def test_pending_and_failed_job_never_complete_and_cross_connector_status_not_used(self):
         catalog={'inspect':self.tool('inspect'),'verify':self.tool('verify')}
         plan=adaptive.validate(self.proposal(),catalog)
@@ -88,6 +121,59 @@ class AdaptivePlanTests(unittest.TestCase):
         self.assertIsNone(adaptive.next_step(plan,evidence))
         failed={**cross,'server_id':'generic','result':{'structuredContent':{'id':'job','kind':'scan','state':'failed'}}}
         self.assertEqual(adaptive.statuses(plan,{'tool_receipts':[pending,failed]})['a']['state'],'failed')
+
+
+class AdaptiveReadSharingTests(unittest.TestCase):
+    def step(self,identity,fp='fp',risk='read',deps=(),op=None):
+        return {'id':identity,'goal':identity,'name':'inspect','server':'generic','risk':risk,
+                'schema_digest':'schema','fingerprint':fp,'arguments':{},'depends_on':list(deps),
+                **({'operation_id':op} if op else {})}
+
+    def receipt(self,op='op-first',fp='fp',risk='read',label='M1',data=None):
+        return {'kind':'mcp','server_id':'generic','tool_name':'inspect','operation_id':op,
+                'fingerprint':fp,'label':label,'risk':risk,
+                'status':'returned' if risk=='read' else 'provider_acknowledged',
+                'result':{'structuredContent':data or {'value':'actual'}}}
+
+    def test_duplicate_goals_share_single_exact_current_receipt_without_dispatch(self):
+        first=self.step('inspect',op='op-first')
+        duplicate=self.step('duplicate')
+        report=self.step('report',deps=['duplicate'])
+        plan={'state':'active','steps':[first,duplicate,report]}
+        evidence={'tool_receipts':[self.receipt()]}
+        adaptive.share_verified_reads(plan,evidence)
+        self.assertTrue(adaptive.summary(plan,evidence)['complete'])
+        self.assertEqual({s['operation_id'] for s in plan['steps']},{'op-first'})
+        self.assertEqual(adaptive.summary(plan,evidence)['steps'][1]['shared_receipt_from'],'inspect')
+        self.assertEqual(len(evidence['tool_receipts']),1)
+        self.assertIsNone(adaptive.next_step(plan,evidence))
+
+    def test_wrong_fingerprint_or_mutation_does_not_share(self):
+        first=self.step('inspect',op='op-first')
+        wrong=self.step('different-resource',fp='other')
+        mutate=self.step('write',risk='approval_required',fp='write',op='op-write')
+        after=self.step('reinspect',deps=['write'])
+        plan={'state':'active','steps':[first,wrong,mutate,after]}
+        evidence={'tool_receipts':[self.receipt(),self.receipt('op-write','write','approval_required','M2')]}
+        adaptive.share_verified_reads(plan,evidence)
+        self.assertEqual(adaptive.statuses(plan,evidence)['different-resource']['state'],'pending')
+        self.assertEqual(adaptive.statuses(plan,evidence)['reinspect']['state'],'pending')
+        self.assertTrue(adaptive.fresh_read_required(after,plan,evidence))
+        self.assertIsNone(after.get('operation_id'))
+
+    def test_no_sharing_an_active_failed_or_unknown_job_or_a_mutation(self):
+        first=self.step('inspect',op='op-first')
+        repeat=self.step('repeat')
+        for state in ('queued','failed'):
+            plan={'state':'active','steps':[first.copy(),repeat.copy()]}
+            evidence={'tool_receipts':[self.receipt(data={'id':'j','kind':'scan','state':state})]}
+            adaptive.share_verified_reads(plan,evidence)
+            self.assertIsNone(plan['steps'][1].get('operation_id'))
+        first=self.step('write',risk='approval_required',op='op-first')
+        repeat=self.step('repeat-write',risk='approval_required')
+        plan={'state':'active','steps':[first,repeat]}
+        adaptive.share_verified_reads(plan,{'tool_receipts':[self.receipt(risk='approval_required')]})
+        self.assertIsNone(repeat.get('operation_id'))
 
 
 class AdaptiveRetryTests(unittest.TestCase):
