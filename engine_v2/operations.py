@@ -25,7 +25,7 @@ def contract(request,tools,diagnostics=(),connector_names=()):
     """Recognize explicit names from actual catalog, not per-app keyword routes."""
     # Negative instructions are never a reason to call the named tool.
     clauses=[x for x in re.split(r'[.!?;,\n]|\bbut\b|\band\s+(?=(?:do not|never|avoid|don.t)\b)',request,flags=re.I)
-             if VERB.search(x) and not NEGATION.search(x)]
+             if VERB.search(x) and not NEGATION.search(x) and not re.match(r'\s*(?:how\s+(?:do|can|should|would)\s+I|what\s+(?:is|does|are))\b',x,re.I)]
     required=[]
     for tool in tools:
         row=tool.tool
@@ -130,28 +130,6 @@ def bind_call(g,args):
             'call':{'id':'exact-1','function':{'name':row.alias,'arguments':args}}}
 
 
-def single_requested_tool(request,plan,tools):
-    """A fallback only for an imperative naming exactly one current native tool.
-    Questions, examples, multi-tool contracts and negative requests remain in
-    normal model planning. This function resolves identity, never arguments.
-    """
-    if not re.match(r'^\s*(?:invoke|call|run|execute)\b',request,re.I) or plan.get('broad_action'):
-        return None
-    required=plan.get('required',[])
-    if len(required)!=1 or required[0].get('risk')=='unavailable':return None
-    n=required[0]
-    # The initial imperative must explicitly name the target before a sentence
-    # break; later quoted instructions or examples cannot select another tool.
-    first=re.split(r'[.!?;\n]',request,maxsplit=1)[0]
-    if not any(_named(first,name) for name in (n.get('name'),n.get('alias'))):return None
-    if any(NEGATION.search(c) and any(_named(c,name) for name in (n.get('name'),n.get('alias')))
-           for c in re.split(r'[.!?;\n]',request)):
-        return None
-    candidates=[g for g in tools if (g.tool.server_id,g.tool.name,g.tool.alias)==(n['server'],n['name'],n['alias'])]
-    return candidates[0] if len(candidates)==1 else None
-
-
-
 def arguments_explicit(request,args):
     """Conservative provenance check for *model-extracted* argument values.
     Do not fill an omitted optional argument with a model guessed default.
@@ -170,45 +148,11 @@ def arguments_explicit(request,args):
     except (ValueError,TypeError,RecursionError):return False
 
 
-def status_literal(request,plan,tools):
-    """Resolve a named read status with one user-supplied job ID.
-
-    This is not a connector-specific route: only the unique live reviewed
-    status schema qualifies. Never infer a job identity from history.
-    """
-    selected=single_requested_tool(request,plan,tools)
-    identity=plan.get('job_id')
-    if not selected or not identity or not IDENTITY.fullmatch(identity):return None
-    status=monitor_tool(tools,selected.tool.server_id)
-    if status is not selected:return None
-    return bind_call(selected,{'job_id':identity})
-
-
 def scoped_tools(plan,tools):
     """Restrict a directed operation to its reviewed connector(s) and risk."""
     servers=set(plan.get('servers',[]))|{r['server'] for r in plan.get('required',[])}
     return tuple(g for g in tools if (not servers or g.tool.server_id in servers)
                  and (plan.get('allows_action') or g.grant.risk=='read'))
-
-
-def planning_tools(plan,tools,evidence,*,allow_action=False):
-    """Repair a scoped current operation; never retry a failed/rejected tool.
-
-    Mutations must be explicitly requested and go through the same exact
-    approval gate. A repair cannot repeat an already acknowledged mutation.
-    """
-    if not plan.get('requires_live') or not (plan.get('servers') or plan.get('required')):return ()
-    failed={a.get('tool') for a in evidence.get('external_attempts',[])
-            if a.get('status') in ('blocked','error','unacknowledged')}
-    attempted={(r.get('server_id'),r.get('tool_name')) for r in evidence.get('tool_receipts',[])
-               if r.get('risk')=='approval_required'}
-    return tuple(g for g in scoped_tools(plan,tools) if g.tool.name not in failed and
-                 (g.grant.risk=='read' or (allow_action and plan.get('allows_action')
-                  and (g.tool.server_id,g.tool.name) not in attempted)))
-
-
-def read_planning_tools(plan,tools,evidence):
-    return planning_tools(plan,tools,evidence)
 
 
 def fresh_status_read(cached,args,granted,tools):

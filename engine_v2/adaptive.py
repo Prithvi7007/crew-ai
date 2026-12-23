@@ -91,6 +91,68 @@ def literal_arguments(request,selected,named):
     return out
 
 
+def current_arguments(request,selected,named):
+    """Bind exact current-user arguments using the reviewed input schemas.
+
+    Explicit JSON takes precedence. For named tools, complete unambiguous
+    schema-labeled string arguments are also valid, e.g. "for resource_id X"
+    or "for resource ID X". No tool names or field values are hardcoded.
+    Incomplete/ambiguous bindings stay with the adaptive model, not a second
+    resolver. No mutation is authorized here.
+    """
+    import re
+    out=literal_arguments(request,selected,named)
+    scoped={(n['server'],n['name']) for n in named}
+    for alias,g in selected.items():
+        if alias in out or (g.tool.server_id,g.tool.name) not in scoped:continue
+        schema=g.tool.input_schema
+        properties=schema.get('properties',{})
+        if not properties or not isinstance(properties,dict):continue
+        values={}
+        for key,prop in properties.items():
+            if not isinstance(prop,dict) or prop.get('type')!='string':continue
+            parts=re.split(r'[_ -]+',key)
+            # "workspace X" and "workspace ID X" label the same schema
+            # property when the schema names an identifier.
+            label=r'[ _-]+'.join(re.escape(part) for part in parts)
+            if len(parts)>1 and parts[-1].casefold()=='id':
+                label=r'[ _-]+'.join(re.escape(part) for part in parts[:-1])+r'(?:[ _-]+id)?'
+            # Quoted literal values or single identifier-like tokens after a
+            # current, explicitly labeled schema field. Do not parse prose
+            # after a quoted JSON key or assume unnamed/omitted defaults.
+            expression=r'(?<![\w"])'+label+r'''(?![\w"])\s*(?:[:=]\s*|\s+)(?:"([^"\n]+)"|'([^'\n]+)'|([A-Za-z0-9_:@/-]+(?:\.[A-Za-z0-9_:@/-]+)*))'''
+            observed=set()
+            for match in re.finditer(expression,request,re.I):
+                left=re.split(r'[.!?;\n]|\b(?:then|but)\b',request[:match.start()],flags=re.I)[-1]
+                if operations.NEGATION.search(left):continue
+                value=next(x for x in match.groups() if x is not None)
+                # Unquoted values need a literal-like shape or an explicit
+                # assignment separator; ordinary prose remains model input.
+                if match.group(3) is not None:
+                    if not re.search(r'[0-9_:@/.-]',value):continue
+                    tail=request[match.end():]
+                    if tail and not re.match(r'(?:[.!?,;\n]|\s*$|\s+(?:with|and|then|for|using|to)\b)',tail,re.I):continue
+                observed.add(value)
+            if len(observed)>1:
+                values={};break
+            if observed:values[key]=observed.pop()
+        if values and set(values)==set(properties) and operations.bind_call(g,values)['status']=='ready':
+            # All declared properties are bound; partial optional or complex
+            # arguments remain model-resolved against the reviewed schema.
+            out[alias]=values
+    return out
+
+
+def single_mapping(goals,named,catalog,literal):
+    """A fully bound single goal is a plan, not a separate execution route."""
+    if len(goals)!=1 or len(named)!=1:return None
+    n=named[0]
+    matches=[a for a,g in catalog.items() if (g.tool.server_id,g.tool.name)==(n['server'],n['name'])]
+    if len(matches)!=1 or matches[0] not in literal:return None
+    a=matches[0]
+    return {'steps':{next(iter(goals)):{'alias':a,'arguments':literal[a],'depends_on':[]}}}
+
+
 def resolution_schema(aliases):
     return {'type':'object','properties':{'decision':{'enum':['invoke','prerequisite','clarify']},
         'alias':{'enum':['',*aliases]},'arguments':{'type':'object'},'reason':{'type':'string'}},

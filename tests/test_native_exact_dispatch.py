@@ -112,13 +112,12 @@ class StructuredPlanningTests(unittest.TestCase):
         g=tool()
         request='Invoke the native MCP tool publish_changes for workspace_id w123 with message Add dashboard.'
         plan=operations.contract(request,[g])
-        self.assertIs(operations.single_requested_tool(request,plan,[g]),g)
+        self.assertEqual(len(plan['required']),1)
         self.assertTrue(operations.arguments_explicit(request,{'workspace_id':'w123','message':'Add dashboard'}))
         self.assertFalse(operations.arguments_explicit(request,{'workspace_id':'w999','message':'Add dashboard'}))
         self.assertFalse(operations.arguments_explicit(request,{'workspace_id':'w123','container_port':8080}))
-        self.assertIsNone(operations.single_requested_tool('How do I invoke publish_changes?',plan,[g]))
-        self.assertIsNone(operations.single_requested_tool('Invoke publish_changes. Do not call publish_changes.',plan,[g]))
-        self.assertIsNone(operations.single_requested_tool(request,{**plan,'broad_action':True},[g]))
+        self.assertFalse(operations.contract('How do I invoke publish_changes?',[g])['requires_live'])
+        self.assertFalse(operations.contract('Do not call publish_changes.',[g])['requires_live'])
 
 class AutonomousReadJobTests(unittest.TestCase):
     def status(self,server='box'):
@@ -151,15 +150,17 @@ class AutonomousReadJobTests(unittest.TestCase):
         status=self.status()
         request='Call the native Developer BOX job_status tool for job ID j123. Return the current receipt.'
         plan=operations.contract(request,[status])
-        self.assertEqual(operations.status_literal(request,plan,[status])['call']['function']['arguments'],{'job_id':'j123'})
-        self.assertIsNone(operations.status_literal('Explain job_status for job ID j123',plan,[status]))
-        self.assertIsNone(operations.status_literal(request,plan,[status,self.status()]))
+        from engine_v2 import adaptive
+        catalog={status.tool.alias:status}
+        args=adaptive.current_arguments(request,catalog,plan['required'])
+        self.assertEqual(args,{status.tool.alias:{'job_id':'j123'}})
+        self.assertEqual(adaptive.single_mapping({'g1':'Read job status'},plan['required'],catalog,args)['steps']['g1']['arguments'],{'job_id':'j123'})
+        self.assertFalse(adaptive.current_arguments('Call job_status without specifying job ID.',catalog,plan['required']))
 
     def test_directed_read_repair_scope_and_risk(self):
         a=self.status();b=self.status('other');w=tool()
         plan={'requires_live':True,'allows_action':False,'servers':['box'],'required':[]}
-        self.assertEqual(operations.read_planning_tools(plan,[a,b,w],{}),(a,))
-        self.assertFalse(operations.read_planning_tools(plan,[a],{'external_attempts':[{'tool':'job_status','status':'error'}]}))
+        self.assertEqual(operations.scoped_tools(plan,[a,b,w]),(a,))
 
     def test_receipt_rendering_preserves_json_and_fence_boundaries(self):
         raw={'content':[{'type':'text','text':json.dumps({'head_sha':'abc','base_sha':'def'})}]}

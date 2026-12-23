@@ -82,7 +82,7 @@ def build(ports, saver):
                        ('approval',approval),('assess',assess),('finalize',finalize)]:
         graph.add_node(name,node)
     graph.add_edge(START,'prepare')
-    graph.add_edge('prepare','model')
+    graph.add_conditional_edges('prepare',lambda s:'plan' if hasattr(ports,'initial_adaptive_plan') and ports.initial_adaptive_plan(s) else 'model',['plan','model'])
     def after_model(s):
         if hasattr(ports,'needs_adaptive_plan') and ports.needs_adaptive_plan(s):return 'plan'
         return 'tools' if s.get('pending') else 'assess'
@@ -96,8 +96,11 @@ def build(ports, saver):
     graph.add_conditional_edges('model',after_model,['plan','tools','assess'])
     graph.add_conditional_edges('plan',lambda s:'tools' if s.get('pending') else 'assess',
                                 ['tools','assess'])
-    graph.add_conditional_edges('assess',lambda s:'model' if (s.get('assessment') or {}).get('continue') else 'finalize',
-                                ['model','finalize'])
+    def after_assess(s):
+        if not (s.get('assessment') or {}).get('continue'):return 'finalize'
+        if hasattr(ports,'needs_adaptive_plan') and ports.needs_adaptive_plan(s):return 'plan'
+        return 'model'
+    graph.add_conditional_edges('assess',after_assess,['plan','model','finalize'])
     graph.add_conditional_edges('tools',after_tools,['approval','tools','model','plan'])
     graph.add_edge('approval','tools')
     graph.add_edge('finalize',END)

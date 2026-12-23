@@ -33,7 +33,7 @@ class ThinkingProfile(live.Profile):
 def main():
     os.umask(0o077)
     run=Path(sys.argv[1]).resolve()
-    live.check(run.name.startswith('crew-native-validation-') and (ROOT.parent/'VERSION').read_text().strip()=='0.21.0','Wrong isolated candidate')
+    live.check(run.name.startswith('crew-native-validation-') and (ROOT.parent/'VERSION').read_text().strip()=='0.22.0','Wrong isolated candidate')
     live.check(ROOT.parent==run/'source','Wrong candidate source path')
     report=run/'hosted-live-pass.json'
     live.check(not report.exists() and not (run/'hosted').exists(),'Do not replay hosted fixture')
@@ -63,6 +63,6 @@ def main():
                 print('PASS actual '+name+' thinking='+str(thinking),flush=True)
             finally:profile.stop()
     with report.open('x') as f:json.dump({'crew_revision':(run/'candidate.sha').read_text().strip(),'model':live.MODEL,'results':results},f,indent=2)
-    print('CREW_AI_V0210_HOSTED_MCP_LIVE_GATE_PASSED',flush=True)
+    print('CREW_AI_V0220_HOSTED_MCP_LIVE_GATE_PASSED',flush=True)
 
 if __name__=='__main__':main()

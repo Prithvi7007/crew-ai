@@ -80,3 +80,19 @@ class AdaptiveWorkflowTest(unittest.IsolatedAsyncioTestCase):
         await build(port,saver).ainvoke(Command(resume=True),config,durability='sync')
         self.assertEqual(port.dispatches,['p1','p2'])
         self.assertEqual(port.finalized,['verified'])
+
+    async def test_recognized_request_enters_same_plan_before_model_selection(self):
+        class Ports(FakePorts):
+            async def prepare(self):
+                return {'messages':[{'role':'user','content':'one reviewed operation'}],
+                        'evidence':{},'generation':0,'adaptive_enabled':True}
+            def initial_adaptive_plan(self,state):return True
+            async def plan_adaptive(self,state):
+                if not self.dispatches:
+                    return {'adaptive_plan':{'state':'active'},'pending':[{'call':'read','operation_id':'p1'}]}
+                return {'adaptive_plan':{'state':'complete'},'pending':[],'answer':'verified'}
+        port=Ports();graph=build(port,InMemorySaver())
+        await graph.ainvoke({}, {'configurable':{'thread_id':'directed'}},durability='sync')
+        self.assertEqual(port.models,0)
+        self.assertEqual(port.dispatches,['p1'])
+        self.assertEqual(port.finalized,['verified'])

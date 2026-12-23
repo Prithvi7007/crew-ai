@@ -107,6 +107,27 @@ class AdaptivePlanTests(unittest.TestCase):
                 adaptive.literal_arguments('Invoke verify with exactly '+invalid,catalog,named)
         self.assertEqual(adaptive.literal_arguments('Use inspect. Do not invoke verify with exactly {"resource_id":"w"}.',catalog,named),{})
 
+    def test_schema_labeled_literals_are_not_tool_specific(self):
+        catalog={'inspect':self.tool('inspect')}
+        named=[{'server':'generic','name':'inspect'}]
+        for request in ('Call inspect for resource_id r123. Report it.',
+                        'Call inspect for resource ID r123.',
+                        'Use inspect for resource r123.',
+                        'Call inspect for resource_id "customer ABC".'):
+            pinned=adaptive.current_arguments(request,catalog,named)
+            expected='customer ABC' if '"' in request else 'r123'
+            self.assertEqual(pinned,{'inspect':{'resource_id':expected}})
+            mapping=adaptive.single_mapping({'g1':'Read resource'},named,catalog,pinned)
+            self.assertEqual(mapping['steps']['g1']['arguments'],{'resource_id':expected})
+        for request in ('Call inspect for resource_id.',
+                        'Call inspect for resource_id r123 and resource_id r456.',
+                        'Do not call inspect for resource_id r123.',
+                        'Call inspect for resource_id r123 additional unquoted text.'):
+            self.assertEqual(adaptive.current_arguments(request,catalog,named),{})
+        self.assertIsNone(adaptive.single_mapping({'g1':'Read','g2':'Other'},named,catalog,{'inspect':{'resource_id':'r123'}}))
+        catalog['inspect'].tool.input_schema['properties']['optional']={'type':'string'}
+        self.assertEqual(adaptive.current_arguments('Call inspect for resource_id r123.',catalog,named),{})
+
     def test_pending_and_failed_job_never_complete_and_cross_connector_status_not_used(self):
         catalog={'inspect':self.tool('inspect'),'verify':self.tool('verify')}
         plan=adaptive.validate(self.proposal(),catalog)

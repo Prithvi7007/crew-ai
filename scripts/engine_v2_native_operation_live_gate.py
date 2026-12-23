@@ -142,7 +142,7 @@ def browser_executable(playwright):
 
 
 BASE='225ea5b0bd117d50edaf7117c581299f68504dee'
-VERSION='native-op-0210'
+VERSION='native-op-0220'
 CHECK='PYTHONDONTWRITEBYTECODE=1 python -m unittest -v'
 
 def review(profile,row,action='review'):
@@ -276,7 +276,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 check(run.get('metrics',{}).get('tokens',0)>0,'Expected real Qwen completion')
                 check(len(receipts(run,'workspace_status'))==1 and unpack(receipts(run,'workspace_status')[0]['result']).get('id')==w,'Missing or duplicate actual workspace_status receipt for the fixture')
                 plan=run['evidence'].get('adaptive_plan')
-                check(plan is None or plan.get('complete') is True,'Status read succeeded but adaptive plan remained incomplete')
+                check(plan and plan.get('complete') is True,'Named natural status must complete the unified adaptive plan')
                 check(not rows(rid),'Read unexpectedly requested approval')
                 result['qwen_thinking_'+str(thinking).lower()]=rid
                 print('PASS actual Qwen4 workspace_status thinking='+str(thinking),flush=True)
@@ -379,6 +379,7 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 status_run=wait(status_rid)
                 check(any(unpack(r['result']).get('id')==identity and unpack(r['result']).get('state')=='succeeded' for r in receipts(status_run,'job_status')),'Natural named status request failed')
                 check(not receipts(status_run,'verify_pull_request_ci') and not rows(status_rid),'Status request initiated new work')
+                check(status_run['evidence'].get('adaptive_plan',{}).get('complete') is True,'Natural job status bypassed unified planning')
                 expect(page.locator('.turn.assistant .body code').last).to_contain_text('head_sha',timeout=30000)
                 result['natural_status_'+str(thinking).lower()]=status_rid
                 print('PASS literal JSON receipt and natural job ID status thinking='+str(thinking),flush=True)
@@ -410,7 +411,7 @@ def main():
     os.umask(0o077)
     check(CA.parent.name.startswith('crew-native-validation-'),'Reserved isolated run path required')
     check(not TRACE.exists() and not REPORT.exists() and not (CA.parent/'profile').exists(),'Do not replay fixture')
-    check((CA/'VERSION').read_text().strip()=='0.21.0','Wrong Crew AI candidate')
+    check((CA/'VERSION').read_text().strip()=='0.22.0','Wrong Crew AI candidate')
     with httpx.Client(timeout=10,trust_env=False) as client:
         models=client.get(live.PROVIDER+'/v1/models').json()['data']
         check(len(models)==1 and Path(models[0]['id'].replace('\\','/')).name==live.MODEL_FILENAME,'Unexpected actual Qwen4 provider')
@@ -427,7 +428,7 @@ def main():
         print('PASS pinned private fixture and retained isolated target',flush=True)
         with sync_playwright() as playwright:
             b=playwright.chromium.launch(headless=True,executable_path=browser_executable(playwright));b.close()
-        profile=Profile(CA.parent/'profile','native-0210')
+        profile=Profile(CA.parent/'profile','native-0220')
         try:
             profile.start(EMBED_URL);profile.settings(memory='off')
             sid,check_row=grants(profile,stage)
@@ -437,6 +438,6 @@ def main():
         flags=[json.loads(line) for line in TRACE.read_text().splitlines()]
         check(any(x['think'] is True and x['tools'] is True for x in flags) and any(x['think'] is False and x['tools'] is True for x in flags),'Actual Qwen4 thinking-on/off tool requests not both observed')
         with REPORT.open('x') as out:json.dump({'crew_revision':CREWREV,'developer_box_revision':BOXREV,'fixture_repo':REPO,'actual_provider':MODEL,**result},out,indent=2)
-        print('CREW_AI_V0210_ADAPTIVE_OPERATOR_LIVE_E2E_PASSED',flush=True)
+        print('CREW_AI_V0220_ADAPTIVE_OPERATOR_LIVE_E2E_PASSED',flush=True)
     finally:stage.close()
 if __name__=='__main__':main()

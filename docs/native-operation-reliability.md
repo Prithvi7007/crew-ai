@@ -119,3 +119,19 @@ when their provider, tool, schema and argument fingerprint match. This does not
 create another dispatch or receipt and never shares mutation evidence. A
 subsequent acknowledged mutation or later verified dependency requires a fresh
 read rather than reusing an older result.
+
+### Unified route (v0.22.0)
+
+Recognized natural MCP requests enter the adaptive node directly, before a
+speculative native model turn. Model-discovered MCP proposals enter the same
+node, and evidence-coverage continuations use that node rather than a separate
+legacy argument or repair resolver. The model may still discover tools for
+ordinary conversation; only reviewed operations are dispatchable.
+
+Schema-labeled literal strings (including identifiers) can bind a fully
+specified named goal inside the adaptive plan. Ambiguous or partial arguments
+remain model-resolved; structured intent preserves independent goals and the
+selected thinking mode. Explicit valid JSON remains the deterministic direct
+invocation path. No legacy natural status shortcut or separate MCP selector
+can bypass the plan. All modes share the same dispatch, approval, receipt and
+terminal verification policies.
