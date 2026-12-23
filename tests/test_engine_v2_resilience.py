@@ -577,7 +577,8 @@ def test_read_submitted_job_monitors_without_model_polling(setup,monkeypatch):
                 call=state['pending'].pop()
                 assert call['monitor']['job_id']=='job123'
         assert not state['pending']
-        assert not runtime.operations.active_jobs({},state['evidence'])
+        assert not any(job['state'] in runtime.operations.ACTIVE
+                       for job in runtime.operations.jobs(state['evidence']).values())
         assert set(r['status'] for r in state['evidence']['tool_receipts'])=={'returned'}
     asyncio.run(run())
     assert [c.args[1] for c in manager.invoke.await_args_list]==['structure','job_status','job_status','job_status']

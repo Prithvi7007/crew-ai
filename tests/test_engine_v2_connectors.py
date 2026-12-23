@@ -413,16 +413,16 @@ class OfficialSdkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(manager.connector_names, {"Developer BOX": [SID], "example": [SID]})
                 # The real SDK handshake, not the endpoint or a test-only
                 # alias, must route the exact previously failing user intent.
-                from engine_v2.operations import contract
+                from engine_v2.operations import catalog_mentions, discovery_needed
                 request = ("Use Developer BOX to inspect the current workspace "
                            "b1030948927742f9af00187f473e0026 and verify its GitHub PR CI status "
                            "by starting a fresh CI verification. Return its current terminal result. "
                            "Do not modify files, merge or deploy anything.")
-                plan = contract(request, [], connector_names=manager.connector_names)
-                self.assertTrue(plan["requires_live"])
-                self.assertEqual(plan["servers"], [SID])
-                self.assertFalse(plan["allows_action"])
-                self.assertFalse(plan["required"])
+                hints = catalog_mentions(request, [], connector_names=manager.connector_names)
+                self.assertTrue(discovery_needed(hints))
+                self.assertEqual(hints["servers"], [SID])
+                self.assertNotIn("required", hints)
+                self.assertNotIn("allows_action", hints)
                 await manager.prepare_invoke(SID, "lookup")
                 receipt = await manager.invoke(SID, "lookup", {"id": "123"})
                 self.assertEqual(receipt["structuredContent"]["test"], "[REDACTED]")
