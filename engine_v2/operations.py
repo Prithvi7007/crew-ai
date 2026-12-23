@@ -202,6 +202,32 @@ def call_fingerprint(server,name,args):
                                     ensure_ascii=False,allow_nan=False).encode()).hexdigest()
 
 
+def local_disposition(operation,evidence):
+    """Backend identity-bound approval/dispatch events are not provider receipts."""
+    op=operation.get('operation_id');fp=operation.get('fingerprint')
+    if not op or not fp:return None
+    def matches(row):
+        return (row.get('operation_id')==op and row.get('fingerprint')==fp
+            and row.get('server_id')==operation.get('server')
+            and row.get('tool_name')==operation.get('name'))
+    for row in reversed(evidence.get('external_attempts',[])):
+        if matches(row) and row.get('operation_state'):
+            return row['operation_state']
+    waiting=evidence.get('operation_waiting') or {}
+    if matches(waiting):return waiting.get('operation_state')
+    return None
+
+
+def objective_outcome(operation,evidence):
+    """Separate completed conversational response from actual external outcome."""
+    local=local_disposition(operation,evidence)
+    if local in ('denied','cancelled','unknown'):return local
+    complete,job=exact_outcome(operation,evidence)
+    if complete:return 'satisfied'
+    if (job and job['state'] in ACTIVE) or local=='awaiting_approval':return 'pending'
+    return 'unsatisfied'
+
+
 def repeat_blocked(evidence,server,fingerprint):
     """Avoid blindly replaying a failed mutation within one run.
 
@@ -210,7 +236,7 @@ def repeat_blocked(evidence,server,fingerprint):
     success for a different job; it still needs a fresh exact approval.
     """
     if any(a.get('fingerprint')==fingerprint and a.get('status')=='blocked'
-           and 'User rejected this operation' in str(a.get('reason',''))
+           and (a.get('operation_state')=='denied' or 'User rejected this operation' in str(a.get('reason','')))
            for a in evidence.get('external_attempts',[])):
         return True
     failed=False

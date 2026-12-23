@@ -11,68 +11,95 @@ SUCCESS={'succeeded','success','completed'}
 READ_BINDING=('schema_digest','connector_revision','grant_revision')
 
 
-def intent_schema():
-    return {'type':'object','properties':{'goals':{'type':'array','items':{'type':'string'}}},
-            'required':['goals'],'additionalProperties':False}
-
-
-def intents(payload):
-    if not isinstance(payload,dict) or not isinstance(payload.get('goals'),list):raise ValueError('Invalid goal extraction')
-    goals={};seen=set()
-    for item in payload['goals']:
-        if not isinstance(item,str) or not item.strip():raise ValueError('Invalid goal extraction')
-        key=' '.join(item.casefold().split())
-        if key in seen:continue
-        seen.add(key)
-        goals['g'+str(len(goals)+1)]=item.strip()
-    return goals
-
-
-
-def coverage_schema(goals,servers=()):
-    """Independent semantic enumeration anchored to the current user text."""
-    row={'type':'object','properties':{'source':{'type':'string','minLength':1},
-        'goal_id':{'enum':['',*goals]}},
-        'required':['source','goal_id'],'additionalProperties':False}
+def proposal_schema(aliases, servers=()):
+    """One complete request-level plan, not independently generated intent and mapping."""
+    row={'type':'object','properties':{
+        'id':{'type':'string'},'source':{'type':'string'},'goal':{'type':'string'},
+        'alias':{'enum':['',*aliases]},'arguments':{'type':['object','null']},
+        'depends_on':{'type':'array','items':{'type':'string'}}},
+        'required':['id','source','goal','alias','arguments','depends_on'],'additionalProperties':False}
     return {'type':'object','properties':{
         'objectives':{'type':'array','items':row},
-        'answer_requirements':{'type':'array','items':row},
-        'scope':{'type':'object','properties':{'servers':{'type':'array','items':{'enum':list(servers)} if servers else {'type':'string'}},
+        'answer_requirements':{'type':'array','items':{'type':'string'}},
+        'scope':{'type':'object','properties':{
+            'servers':{'type':'array','items':{'enum':list(servers)} if servers else {'type':'string'}},
             'read_only':{'type':'boolean'},'wait_for_jobs':{'type':'boolean'}},
             'required':['servers','read_only','wait_for_jobs'],'additionalProperties':False}},
         'required':['objectives','answer_requirements','scope'],'additionalProperties':False}
 
 
-def reconcile_intent(request,goals,payload):
-    """Separate source-grounded answer deliverables from executable objectives.
+def proposal_parts(request,payload,prior=None):
+    """Validate literal request anchors before interpreting any proposed call.
 
-    Both ledgers are anchored to the current request. An extracted objective
-    may be reclassified as synthesis, but never silently disappear. Named
-    operations are bound only within the audited executable objectives.
+    The second, independent review must account for each prior request span.
+    It may add objectives or reclassify them as answer-only, but cannot silently
+    drop a prior objective. Only an admitted plan may reach the dispatcher.
     """
-    if not isinstance(payload,dict):raise ValueError('Invalid intent audit')
-    rows=payload.get('answer_requirements',[])
-    if not isinstance(rows,list):raise ValueError('Invalid answer requirements')
-    answer=[];excluded=set();spans=set()
-    for row in rows:
-        if type(row) is not dict or set(row)!={'source','goal_id'}:
-            raise ValueError('Invalid answer requirement')
-        source=row['source'];identity=row['goal_id']
-        if not isinstance(source,str) or not source.strip() or source not in request or source in spans:
-            raise ValueError('Every answer requirement must quote a distinct CURRENT request clause verbatim')
-        if not isinstance(identity,str) or identity and (identity not in goals or identity in excluded):
-            raise ValueError('Answer requirement must map to a distinct extracted goal or an empty goal ID')
-        spans.add(source)
-        if identity:excluded.add(identity)
-        answer.append(source)
-    # Keep original IDs (including gaps); reconcile_coverage assigns fresh
-    # IDs to any missing external objective, not to answer-formatting tasks.
-    external={k:v for k,v in goals.items() if k not in excluded}
-    if any(isinstance(r,dict) and (r.get('source') in spans or r.get('goal_id') in excluded)
-           for r in payload.get('objectives',[])):
-        raise ValueError('Separate executable objectives and answer deliverables')
-    external,ledger=reconcile_coverage(request,external,payload)
-    return external,ledger,answer
+    if not isinstance(payload,dict) or set(payload)!={'objectives','answer_requirements','scope'}:
+        raise ValueError('Invalid full-request plan')
+    if not isinstance(payload['objectives'],list) or not isinstance(payload['answer_requirements'],list):
+        raise ValueError('Invalid objective or answer ledger')
+    seen=set();ids=set();rows=[];ledger={};answers=[]
+    def anchor(source):
+        if not isinstance(source,str) or not source.strip() or source not in request or source in seen:
+            raise ValueError('Every objective or answer requirement needs a distinct verbatim current-request span')
+        seen.add(source)
+    for row in payload['objectives']:
+        if not isinstance(row,dict) or set(row)!={'id','source','goal','alias','arguments','depends_on'}:
+            raise ValueError('Invalid plan objective')
+        source=row['source'];identity=row['id'];goal=row['goal']
+        anchor(source)
+        if not isinstance(identity,str) or not operations.IDENTITY.fullmatch(identity) or identity in ids:
+            raise ValueError('Objective IDs must be unique and valid')
+        if not isinstance(goal,str) or not goal.strip():raise ValueError('Objective needs a description')
+        ids.add(identity)
+        ledger[identity]={'goal':goal,'source':source}
+        rows.append({k:v for k,v in row.items() if k!='source'})
+    for source in payload['answer_requirements']:
+        anchor(source);answers.append(source)
+    if prior:
+        previous={r['source'] for r in prior['objectives']}|set(prior['answer_requirements'])
+        # Each prior span must be accounted for by a distinct reviewed span.
+        # A single large span must not stand in for several independent goals.
+        matched={}
+        def assign(old,visited):
+            for new in sorted(seen,key=lambda x:(x!=old,len(x))):
+                if new in visited or old not in new:continue
+                visited.add(new)
+                if new not in matched or assign(matched[new],visited):
+                    matched[new]=old
+                    return True
+            return False
+        if any(not assign(old,set()) for old in sorted(previous,key=len,reverse=True)):
+            raise ValueError('Review omitted or collapsed a previously identified request span; preserve each independently')
+    # Preserve the order of independent operations in the source, while
+    # explicit dependency edges may require a different topological order.
+    rows.sort(key=lambda r:request.index(ledger[r['id']]['source']))
+    ledger={r['id']:ledger[r['id']] for r in rows}
+    return {'steps':rows},ledger,answers
+
+
+def admit_proposal(request,payload,catalog,tools,diagnostics,servers,*,prior=None,prior_scope=None,research=False):
+    """Bind reviewed schemas, user-pinned arguments, and dependency graph once."""
+    rows,ledger,answers=proposal_parts(request,payload,prior)
+    scope=audited_scope(payload,servers,prior_scope,research=research)
+    names=named_objectives(ledger,tools,diagnostics,scope)
+    allowed={g.tool.alias:g for g in scoped_tools(scope,catalog.values(),named_by_goal=names)}
+    literals=objective_arguments(ledger,allowed,names,request=request)
+    if prior:
+        previous_rows={row['source']:row for row in prior['objectives']}
+        # Never silently turn a named, exactly bound operation into answer text.
+        previous_names=named_objectives({r['id']:r for r in previous_rows.values()},tools,diagnostics,scope)
+        for source,row in previous_rows.items():
+            if previous_names.get(row['id']) and row['alias'] and any(source in answer for answer in answers):
+                raise ValueError('Review reclassified a previously bound named operation as answer-only')
+    if not rows['steps']:
+        return {'steps':[],'state':'active','attempts':[],'repairs':[],
+                'scope':scope,'objective_coverage':ledger,'answer_requirements':answers,'coverage_required':True}
+    plan=validate(rows,allowed,goals={k:v['goal'] for k,v in ledger.items()},
+                  literal=literals,named_by_goal=names,scope=scope)
+    return {**plan,'scope':scope,'objective_coverage':ledger,
+            'answer_requirements':answers,'coverage_required':True}
 
 
 def requires_synthesis(plan,evidence):
@@ -85,38 +112,6 @@ def requires_synthesis(plan,evidence):
     return bool(plan.get('answer_requirements')) or not (
         any(s.get('risk')=='approval_required' for s in plan.get('steps',[]))
         or operations.jobs(evidence))
-
-
-def reconcile_coverage(request,goals,payload):
-    """Audit the extractor, not just its plan. Bind additions to verbatim text.
-
-    Goal identity is assigned by the backend. The model can recover missing
-    objectives only by quoting the current request, never by inventing work.
-    An ambiguous/unmatched extraction is retried rather than dispatched.
-    """
-    rows=payload.get('objectives') if isinstance(payload,dict) else None
-    if not isinstance(rows,list):raise ValueError('Invalid independently audited external objectives')
-    found={};order=[];used=set();spans=set();next_id=len(goals)+1
-    for row in rows:
-        if type(row) is not dict or set(row)!={'source','goal_id'}:raise ValueError('Invalid objective coverage member')
-        source=row['source'];identity=row['goal_id']
-        if not isinstance(source,str) or not source.strip() or source not in request:
-            raise ValueError('Every audited objective must quote the CURRENT request verbatim')
-        if source in spans:raise ValueError('Duplicate objective source; enumerate distinct requested operations')
-        spans.add(source)
-        if not isinstance(identity,str) or identity and (identity not in goals or identity in used):
-            raise ValueError('Audited objective must map to one distinct existing goal or an empty goal ID')
-        if identity:used.add(identity)
-        else:
-            identity='g'+str(next_id)
-            while identity in goals or identity in found:
-                next_id+=1;identity='g'+str(next_id)
-            next_id+=1
-        found[identity]={'goal':goals.get(identity,source.strip()),'source':source}
-        order.append((request.index(source),identity))
-    if set(goals)!=used:raise ValueError('Account for every extracted objective against its exact current-request clause')
-    ledger={identity:found[identity] for _,identity in sorted(order,key=lambda pair:pair[0])}
-    return {identity:row['goal'] for identity,row in ledger.items()},ledger
 
 
 def coverage_missing(plan,states):
@@ -133,6 +128,8 @@ def coverage_missing(plan,states):
 def audited_scope(payload,servers,prior=None,*,research=False):
     """Validate planner-owned selection constraints; never expand live grants."""
     scope=payload.get('scope') or {}
+    if not isinstance(scope,dict) or set(scope)-{'servers','read_only','wait_for_jobs'}:
+        raise ValueError('Invalid planner scope')
     selected=scope.get('servers',[])
     if not isinstance(selected,list) or any(not isinstance(s,str) or s not in servers for s in selected):
         raise ValueError('Scope must select actual reviewed connector IDs')
@@ -183,34 +180,6 @@ def named_objectives(coverage,tools,diagnostics=(),scope=None):
         if qualified:matches=qualified
         if matches:out[identity]=matches
     return out
-
-
-def plan_schema(aliases,goals):
-    """Backend-assigned keys make omissions/extra IDs structurally invalid."""
-    properties={}
-    for identity in goals:
-        properties[identity]={'type':'object','properties':{
-            'alias':{'enum':['',*aliases]},'arguments':{'type':['object','null']},
-            'depends_on':{'type':'array','items':{'enum':list(goals)}}},
-            'required':['alias','arguments','depends_on'],'additionalProperties':False}
-    return {'type':'object','properties':{'steps':{'type':'object','properties':properties,
-                'required':list(goals),'additionalProperties':False}},
-            'required':['steps'],'additionalProperties':False}
-
-
-def plan_rows(proposal,goals):
-    """Convert the exact keyed structured response into checkpointable rows."""
-    if not isinstance(proposal,dict) or set(proposal)!={'steps'} or not isinstance(proposal['steps'],dict):
-        raise ValueError('Plan must be keyed by the supplied goal IDs')
-    steps=proposal['steps']
-    if set(steps)!=set(goals):raise ValueError('Plan must include each goal ID exactly once')
-    rows=[]
-    for identity,goal in goals.items():
-        row=steps[identity]
-        if not isinstance(row,dict) or set(row)!={'alias','arguments','depends_on'}:
-            raise ValueError('Invalid keyed plan member')
-        rows.append({'id':identity,'goal':goal,**row})
-    return {'steps':rows}
 
 
 def literal_arguments(request,selected,named):
@@ -294,26 +263,66 @@ def current_arguments(request,selected,named):
     return out
 
 
-def objective_arguments(coverage,catalog,named_by_goal):
+def objective_arguments(coverage,catalog,named_by_goal,*,request=None):
     """An audited clause owns its own literal values, including repeated tools."""
-    return {identity:current_arguments(coverage[identity]['source'],catalog,names)
-            for identity,names in named_by_goal.items()}
-
-
-def single_mapping(goals,named,catalog,literal):
-    """A fully bound single goal is a plan, not a separate execution route."""
-    if len(goals)!=1 or len(named)!=1:return None
-    n=named[0]
-    matches=[a for a,g in catalog.items() if (g.tool.server_id,g.tool.name)==(n['server'],n['name'])]
-    if len(matches)!=1 or matches[0] not in literal:return None
-    a=matches[0]
-    return {'steps':{next(iter(goals)):{'alias':a,'arguments':literal[a],'depends_on':[]}}}
+    out={identity:current_arguments(coverage[identity]['source'],catalog,names)
+         for identity,names in named_by_goal.items()}
+    if request:
+        # A unique named tool's explicit JSON is pinned even when the model
+        # chose an anchor that stopped before the literal argument object.
+        for identity,names in named_by_goal.items():
+            unique=[n for n in names if sum(any((m['server'],m['name'])==(n['server'],n['name']) for m in other)
+                for other in named_by_goal.values())==1]
+            for alias,args in literal_arguments(request,catalog,unique).items():
+                out[identity][alias]=args
+    return out
 
 
 def resolution_schema(aliases):
     return {'type':'object','properties':{'decision':{'enum':['invoke','prerequisite','clarify']},
         'alias':{'enum':['',*aliases]},'arguments':{'type':'object'},'reason':{'type':'string'}},
         'required':['decision','alias','arguments','reason'],'additionalProperties':False}
+
+
+def result_references(value):
+    """Only explicit, typed references in model arguments are interpreted."""
+    if isinstance(value,dict):
+        if '$objective' in value:
+            if (set(value)!={'$objective','path'} or not isinstance(value['$objective'],str)
+                    or not isinstance(value['path'],list) or any(type(x) not in (str,int) for x in value['path'])):
+                raise ValueError('Invalid objective result reference')
+            yield value
+        else:
+            for v in value.values():yield from result_references(v)
+    elif isinstance(value,list):
+        for v in value:yield from result_references(v)
+
+
+def resolve_arguments(step,plan,evidence):
+    """Resolve references only from identity-bound, successful current receipts."""
+    if 'deferred_arguments' not in step:return None
+    states=statuses(plan,evidence)
+    def resolve(value):
+        if isinstance(value,dict):
+            if '$objective' in value:
+                identity=value['$objective']
+                if identity not in step['depends_on'] or states.get(identity,{}).get('state')!='complete':
+                    raise ValueError('Dependency not verified')
+                label=states[identity].get('label')
+                source=next((r for r in evidence.get('tool_receipts',[]) if r.get('label')==label and operations._actual(r)),None)
+                if not source:raise ValueError('Dependency receipt unavailable')
+                job=operations.job_snapshot(source.get('result'))
+                data=job if job is not None else operations.receipt_payload(source.get('result'))
+                for part in value['path']:
+                    if isinstance(data,dict) and isinstance(part,str):data=data[part]
+                    elif isinstance(data,list) and type(part) is int and 0<=part<len(data):data=data[part]
+                    else:raise ValueError('Invalid receipt field reference')
+                return data
+            return {k:resolve(v) for k,v in value.items()}
+        if isinstance(value,list):return [resolve(v) for v in value]
+        return value
+    try:return resolve(step['deferred_arguments'])
+    except (ValueError,KeyError,TypeError,IndexError):return None
 
 
 def bind(step, granted, args):
@@ -351,8 +360,15 @@ def validate(proposal, catalog, named=(), goals=None, literal=None, *, named_by_
                         schema_digest=chosen.tool.schema_digest)
             args=literal.get(row['id'],{}).get(row['alias'],row['arguments']) if named_by_goal is not None else literal.get(row['alias'],row['arguments'])
             if args is not None:
-                try:step=bind(step,chosen,args)
-                except ValueError:step['arguments']=None
+                pinned=(row['alias'] in (literal.get(row['id'],{}) if named_by_goal is not None else literal))
+                refs=[] if pinned else list(result_references(args))
+                if refs:
+                    if any(r['$objective'] not in row['depends_on'] for r in refs):
+                        raise ValueError('Every receipt reference requires an explicit dependency')
+                    step.update(arguments=None,deferred_arguments=args)
+                else:
+                    try:step=bind(step,chosen,args)
+                    except ValueError:step['arguments']=None
         else:step['arguments']=None
         if goals and step['id'] in goals:step['goal']=goals[step['id']]
         if named_by_goal and row['id'] in named_by_goal:
@@ -365,7 +381,7 @@ def validate(proposal, catalog, named=(), goals=None, literal=None, *, named_by_
         if (scope or {}).get('read_only') and step.get('risk')=='approval_required' and step.get('named_identity')!=[step.get('server'),step.get('name')]:
             raise ValueError('Read-only scope permits an approval-required tool only for its expressly named objective')
         result.append(step)
-    if goals and not set(goals)<=ids:raise ValueError('Plan omitted an independently extracted goal')
+    if goals and set(goals)!=ids:raise ValueError('Plan IDs do not match the objective ledger')
     seen=set()
     while len(seen)<len(result):
         ready={s['id'] for s in result if s['id'] not in seen and set(s['depends_on'])<=seen}
@@ -382,6 +398,10 @@ def statuses(plan,evidence):
     out={}
     for s in plan.get('steps',[]):
         fp=s.get('fingerprint')
+        disposition=operations.local_disposition(s,evidence)
+        if disposition in ('denied','cancelled','unknown','awaiting_approval'):
+            out[s['id']]={'state':'waiting' if disposition=='awaiting_approval' else disposition,'operation_state':disposition}
+            continue
         matches=[r for r in receipts if fp and s.get('operation_id') and r.get('operation_id')==s['operation_id']
                  and r.get('fingerprint')==fp and r.get('server_id')==s.get('server') and r.get('tool_name')==s.get('name')]
         actual=[r for r in matches if operations._actual(r)]
@@ -389,7 +409,7 @@ def statuses(plan,evidence):
             row=actual[-1]; job=operations.job_snapshot(row['result'])
             expected=row.get('monitor_job_id') or (s.get('arguments') or {}).get('job_id')
             if ((row.get('monitor_job_id') or s.get('expects_job_snapshot')) and not job) or (job and expected and job['id']!=expected):
-                out[s['id']]={'state':'failed'}
+                out[s['id']]={'state':'failed','operation_state':'invalid_receipt'}
                 continue
             if job:
                 workspace=(s.get('arguments') or {}).get('workspace_id')
@@ -397,12 +417,12 @@ def statuses(plan,evidence):
                     out[s['id']]={'state':'failed'};continue
                 latest=jobs.get((s['server'],job['id']),job)
                 status=('complete' if latest['state'] in SUCCESS else 'waiting' if latest['state'] in operations.ACTIVE else 'failed')
-                out[s['id']]={'state':status,'label':latest.get('label',row['label']),'job_id':job['id']}
-            else:out[s['id']]={'state':'complete','label':row['label']}
-        elif fp and s.get('operation_id') and (matches or any(a.get('fingerprint')==fp for a in evidence.get('external_attempts',[]))
+                out[s['id']]={'state':status,'operation_state':latest['state'],'label':latest.get('label',row['label']),'job_id':job['id']}
+            else:out[s['id']]={'state':'complete','operation_state':'acknowledged' if row['status']=='provider_acknowledged' else 'returned','label':row['label']}
+        elif fp and s.get('operation_id') and (matches or any(a.get('operation_id')==s['operation_id'] and a.get('fingerprint')==fp for a in evidence.get('external_attempts',[]))
                      or any(a.get('goal')==s['id'] and a.get('fingerprint')==fp for a in plan.get('attempts',[]))):
-            out[s['id']]={'state':'failed'}
-        else:out[s['id']]={'state':'pending'}
+            out[s['id']]={'state':'failed','operation_state':disposition or 'failed'}
+        else:out[s['id']]={'state':'pending','operation_state':'not_dispatched'}
     return out
 
 
@@ -529,6 +549,8 @@ def report(plan,evidence):
     if not view['complete']:
         lines.append('The workflow is incomplete. No successful outcome is claimed for missing or failed steps.')
         if plan.get('reason'):lines.append(plan['reason'])
+        diagnostic=operations.failure_details(evidence)
+        if diagnostic:lines.extend(['','Operation diagnostics:',diagnostic])
     jobs=operations.report(evidence)
     if jobs:lines.extend(['',jobs])
     # Non-job mutations have no terminal job to report. Preserve the exact

@@ -297,6 +297,18 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 result['mixed_plan_'+str(thinking).lower()]={'run':rid,'job':identity,'approval':row['digest'],
                     'model_contract':evidence_since(TRACE,offset,thinking,require_catalog=True)}
                 print('PASS actual Qwen4 mixed read/approval/terminal plan thinking='+str(thinking),flush=True)
+                offset=cursor(TRACE)
+                rid=submit('Inspect the current Developer BOX workspace '+w+
+                     ' with workspace_status, then invoke execute_command with exactly '+json.dumps(args)+
+                     '. Do not modify any files, publish, merge or deploy.',thinking)
+                run,row=approve(rid,'execute_command',args,False)
+                check(any(unpack(r['result']).get('id')==w for r in receipts(run,'workspace_status')),'Denied plan omitted workspace inspection')
+                check(not receipts(run,'execute_command'),'Denied plan executed a mutation')
+                check(run['evidence']['operation_verification']['state']=='denied' and not run['evidence']['operation_verification']['complete'],'Denied plan was not reported as denied')
+                result['denied_plan_'+str(thinking).lower()]={'run':rid,'approval':row['digest'],
+                    'model_contract':evidence_since(TRACE,offset,thinking,require_catalog=True)}
+                print('PASS actual Qwen4 denied mixed plan thinking='+str(thinking),flush=True)
+
 
             # Unreviewed native validation should not call or request approval.
             rid=exact('workspace_check',{'workspace_id':w,'command':CHECK})

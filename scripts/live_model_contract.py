@@ -4,17 +4,22 @@ import json
 
 
 def _catalog_contract(payload):
-    """Recognize a keyed adaptive-plan schema bound to the offered catalog."""
+    """Recognize a complete-request proposal or review bound to the offered catalog."""
     try:
         response_format = payload['response_format']
         if response_format['type'] != 'json_schema':
             return False
         schema = response_format['schema']
-        steps = schema['properties']['steps']
-        goals = steps['properties']
-        if not goals or set(steps['required']) != set(goals):
+        fields = schema['properties']
+        if set(fields) != {'objectives', 'answer_requirements', 'scope'} or set(schema['required']) != set(fields):
+            return False
+        row = fields['objectives']['items']
+        required = {'id', 'source', 'goal', 'alias', 'arguments', 'depends_on'}
+        if set(row['required']) != required or set(row['properties']) != required:
             return False
         data = json.loads(payload['messages'][-1]['content'])
+        if not isinstance(data['request'], str) or not data['request'].strip():
+            return False
         catalog = data['reviewed_tools']
         if not isinstance(catalog, list) or not catalog:
             return False
@@ -28,15 +33,21 @@ def _catalog_contract(payload):
                     or tool['alias'] in aliases):
                 return False
             aliases.add(tool['alias'])
-        if set(data['independent_objectives']) != set(goals):
-            return False
-        return all(
-            set(goal['properties']['alias']['enum']) == aliases | {''}
-            and set(goal['required']) == {'alias', 'arguments', 'depends_on'}
-            and goal['properties']['arguments']['type'] == ['object', 'null']
-            for goal in goals.values()
-        )
+        return (set(row['properties']['alias']['enum']) == aliases | {''}
+            and row['properties']['arguments']['type'] == ['object', 'null']
+            and row['properties']['source']['type'] == 'string')
+
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return False
+
+
+def _review_request(payload):
+    try:
+        draft = json.loads(payload['messages'][-1]['content'])['draft_plan']
+        return (isinstance(draft, dict) and set(draft) ==
+                {'objectives', 'answer_requirements', 'scope'} and
+                isinstance(draft['objectives'], list))
+    except (KeyError, TypeError, ValueError, IndexError):
         return False
 
 
@@ -48,6 +59,7 @@ def request_metadata(payload, model_filename):
         'think': payload.get('chat_template_kwargs', {}).get('enable_thinking'),
         'native_tools': bool(payload.get('tools')),
         'reviewed_catalog_plan': _catalog_contract(payload),
+        'plan_review': _catalog_contract(payload) and _review_request(payload),
     }
 
 
@@ -90,7 +102,7 @@ def evidence_since(trace, offset, thinking, *, require_catalog=False):
     with trace.open() as handle:
         handle.seek(offset)
         rows = [json.loads(line) for line in handle]
-    expected = {'model_verified', 'think', 'native_tools', 'reviewed_catalog_plan'}
+    expected = {'model_verified', 'think', 'native_tools', 'reviewed_catalog_plan', 'plan_review'}
     if not all(set(row) == expected and all(type(v) is bool for v in row.values()) for row in rows):
         raise ValueError('Invalid live model evidence')
     matching = [row for row in rows if row['model_verified'] and row['think'] is thinking]
@@ -98,7 +110,8 @@ def evidence_since(trace, offset, thinking, *, require_catalog=False):
         raise ValueError('No completed actual model request in the tested thinking mode')
     catalog = sum(row['reviewed_catalog_plan'] for row in matching)
     native = sum(row['native_tools'] for row in matching)
-    if require_catalog and not catalog:
-        raise ValueError('No completed structured plan bound to the reviewed catalog in the tested run')
+    reviews = sum(row['plan_review'] for row in matching)
+    if require_catalog and (not reviews or catalog <= reviews):
+        raise ValueError('No completed proposal and review bound to the reviewed catalog in the tested run')
     return {'thinking': thinking, 'completed_requests': len(matching),
-            'reviewed_catalog_plans': catalog, 'native_tool_requests': native}
+            'reviewed_catalog_plans': catalog, 'plan_reviews': reviews, 'native_tool_requests': native}

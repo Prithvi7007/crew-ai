@@ -192,21 +192,25 @@ approval and receipt semantics are unchanged.
 
 ### Independent objective coverage
 
-The adaptive planner now performs a second structured pass over the original
-current user request before mapping any tools. The auditor identifies distinct
-external operations, quotes their exact source clauses, and associates them with
-existing extracted goal IDs or identifies missing goals. The backend reconciles
-these into its ordered objective ledger and validates every required goal ID in
-the tool mapping. Invalid, ungrounded, or incomplete audit output is retried
-only on a new validator diagnostic; it cannot release a partial plan.
+The unified planner proposes a full-request objective graph directly from the
+current request and the reviewed catalog. One independent review of the entire
+request corrects the draft before dispatch, including missing earlier reads.
+Each objective has a verbatim source anchor, reviewed alias, structured
+arguments, and explicit dependencies. The validator rejects fabricated anchors,
+dropped draft spans, unknown aliases, mismatched literals, invalid schemas and
+dependency cycles. A dependency may supply an argument only through a current
+verified receipt, not a guessed job or workspace ID. A missing argument remains
+unresolved until it can be safely bound.
 
-During execution the ledger remains checkpointable; repair prerequisites do
-not replace independently requested objectives. Completion requires exact
-current-run receipt and terminal-job evidence for every audited objective, not
-just the last tool call. The audit is model-based and not a proof of human intent;
-actual Qwen4 acceptance in both thinking modes is required, including a
-multi-objective request with no literal tool names. There is no connector-specific
-workflow, forced thinking mode, or new permission bypass.
+The runtime schedules the validated graph and reconciles immutable operation
+identities with current provider and job receipts. A denied approval is a
+terminal denied operation, regardless of whether reporting completes; pending,
+failed and unknown operations cannot be reported as successful. Source-grounded
+answer deliverables remain separate from operation outcomes. This replaces
+separate model-driven intent extraction, coverage mapping and tool mapping;
+there are no connector-specific workflow templates or new permission bypasses.
+The review is model-based, not a proof of human intent, and live Qwen4 gates
+must demonstrate autonomous mixed workflows in both thinking modes.
 
 The chat shell also displays receipt-derived operation progress independently
 of answer text, retains full provider evidence, and uses a restrained
@@ -222,7 +226,7 @@ native function-calling field. Native function calls remain an independent
 transport path, covered by the existing Betelgeuse tool protocol tests.
 The isolated live observer now records only boolean metadata after a real
 terminal provider event. Mixed and autonomous browser runs must each prove a
-completed catalog-bound structured plan in their own thinking mode and complete
+completed catalog-bound full-request proposal and independent review in their own thinking mode and complete
 the existing exact receipt, approval, CI and lifecycle assertions. Hosted
 provider/mode profiles must independently demonstrate real completed model
 requests as well as the existing provider result checks. A constructed payload,

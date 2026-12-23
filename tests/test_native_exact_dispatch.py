@@ -170,7 +170,12 @@ class AutonomousReadJobTests(unittest.TestCase):
         catalog={status.tool.alias:status}
         args=adaptive.current_arguments(request,catalog,plan['tools'])
         self.assertEqual(args,{status.tool.alias:{'job_id':'j123'}})
-        self.assertEqual(adaptive.single_mapping({'g1':'Read job status'},plan['tools'],catalog,args)['steps']['g1']['arguments'],{'job_id':'j123'})
+        row={'id':'g1','source':request,'goal':'Read job status','alias':status.tool.alias,
+             'arguments':{'job_id':'wrong'},'depends_on':[]}
+        payload={'objectives':[row],'answer_requirements':[],
+                 'scope':{'servers':[],'read_only':True,'wait_for_jobs':True}}
+        accepted=adaptive.admit_proposal(request,payload,catalog,[status],[],[status.tool.server_id])
+        self.assertEqual(accepted['steps'][0]['arguments'],{'job_id':'j123'})
         self.assertFalse(adaptive.current_arguments('Call job_status without specifying job ID.',catalog,plan['tools']))
 
     def test_directed_read_repair_scope_and_risk(self):

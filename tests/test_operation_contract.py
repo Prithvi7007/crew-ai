@@ -33,9 +33,9 @@ class OperationContractTests(unittest.TestCase):
         prompt='Explain how release_execute works without calling it.'
         view=[reviewed('release_execute','approval_required')]
         self.assertTrue(operations.discovery_needed(operations.catalog_mentions(prompt,view)))
-        goals,coverage,_=adaptive.reconcile_intent(prompt,{'g1':'Explain'},{
-            'objectives':[],'answer_requirements':[{'source':prompt,'goal_id':'g1'}]})
-        self.assertEqual(goals,{})
+        rows,coverage,_=adaptive.proposal_parts(prompt,{'objectives':[],
+            'answer_requirements':[prompt],'scope':{'servers':[],'read_only':True,'wait_for_jobs':True}})
+        self.assertEqual(rows,{'steps':[]})
         self.assertEqual(adaptive.named_objectives(coverage,view),{})
 
     def test_explicit_write_not_satisfied_by_read(self):

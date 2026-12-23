@@ -16,18 +16,16 @@ from live_model_contract import cursor, evidence_since, install_observer, reques
 MODEL = 'actual-model.gguf'
 
 
-def plan_payload(thinking):
+def plan_payload(thinking, review=False):
     aliases = ['read_alias', 'write_alias']
-    goals = {'g1': 'read', 'g2': 'write'}
-    plan = {'type': 'object', 'properties': {'steps': {
-        'properties': {key: {'properties': {'alias': {'enum': ['', *aliases]},
-                                           'arguments': {'type': ['object', 'null']}},
-                             'required': ['alias', 'arguments', 'depends_on']}
-                       for key in goals}, 'required': list(goals)}}}
-    data = {'independent_objectives': goals, 'reviewed_tools': [
+    from engine_v2.adaptive import proposal_schema
+    plan = proposal_schema(aliases, ['fixture'])
+    data = {'reviewed_tools': [
         {'alias': a, 'name': a, 'server': 'fixture', 'description': 'synthetic',
          'input_schema': {'type': 'object', 'properties': {}}} for a in aliases],
         'request': 'secret prompt must not appear in trace'}
+    if review:
+        data['draft_plan'] = {'objectives': [], 'answer_requirements': [], 'scope': {}}
     return {'model': '/model/' + MODEL, 'chat_template_kwargs': {'enable_thinking': thinking},
             'response_format': {'type': 'json_schema', 'schema': plan},
             'messages': [{'role': 'user', 'content': json.dumps(data)}]}
@@ -44,10 +42,12 @@ class LiveContractTests(unittest.TestCase):
             with self.subTest(thinking=thinking):
                 row = request_metadata(plan_payload(thinking), MODEL)
                 self.assertEqual(row, {'model_verified': True, 'think': thinking,
-                    'native_tools': False, 'reviewed_catalog_plan': True})
+                    'native_tools': False, 'reviewed_catalog_plan': True, 'plan_review': False})
                 self.trace.write_text(json.dumps(row) + '\n')
+                with self.trace.open('a') as out:
+                    out.write(json.dumps(request_metadata(plan_payload(thinking, True), MODEL)) + '\n')
                 proof = evidence_since(self.trace, 0, thinking, require_catalog=True)
-                self.assertEqual(proof['reviewed_catalog_plans'], 1)
+                self.assertEqual(proof['reviewed_catalog_plans'], 2)
                 self.assertEqual(proof['native_tool_requests'], 0)
                 with self.assertRaisesRegex(ValueError, 'thinking mode'):
                     evidence_since(self.trace, 0, not thinking, require_catalog=True)
@@ -57,10 +57,10 @@ class LiveContractTests(unittest.TestCase):
                        'missing_description', 'duplicate_alias'):
             with self.subTest(damage=damage):
                 p = plan_payload(True)
-                schema = p['response_format']['schema']['properties']['steps']
+                schema = p['response_format']['schema']['properties']['objectives']['items']
                 message = json.loads(p['messages'][-1]['content'])
                 if damage == 'wrong_alias':
-                    schema['properties']['g1']['properties']['alias']['enum'].append('not_reviewed')
+                    schema['properties']['alias']['enum'].append('not_reviewed')
                 elif damage == 'wrong_goal':
                     schema['required'].append('g3')
                 elif damage == 'missing_schema':
@@ -119,7 +119,7 @@ class LiveContractTests(unittest.TestCase):
         pos = asyncio.run(exercise())
         self.assertNotIn('secret prompt', t.read_text())
         self.assertNotIn('private response', t.read_text())
-        self.assertEqual(evidence_since(t, pos, True, require_catalog=True)['completed_requests'], 1)
+        self.assertEqual(evidence_since(t, pos, True)['completed_requests'], 1)
         with self.assertRaisesRegex(ValueError, 'thinking mode'):
             evidence_since(t, pos, False, require_catalog=True)
         with self.assertRaisesRegex(ValueError, 'thinking mode'):

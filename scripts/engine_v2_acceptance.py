@@ -193,35 +193,20 @@ def main():
                 if req.content.startswith('WRITE: Use write_probe') and 'read_probe' in req.content:names=['read_probe','write_probe']
                 objectives={name:('Retrieve synthetic acceptance code' if name=='read_probe'
                                  else 'Set synthetic acceptance value') for name in names}
-                if 'goals' in schema['properties']:
-                    check(request['request']==req.content,'Intent extraction did not use the current request')
-                    yield terminal(json.dumps({'goals':[objectives[name] for name in names]}),[])
-                    return
                 if 'objectives' in schema['properties']:
-                    check(request['request']==req.content,'Coverage audit did not use the current request')
+                    check(request['request']==req.content,'Planning did not use the current request')
                     keys=['g'+str(i+1) for i in range(len(names))]
-                    check(request['proposed_goals']==dict(zip(keys,objectives.values())),
-                          'Coverage audit did not receive the extracted objectives')
-                    # The fixture supplies literal user clauses, not artificial
-                    # goals supplied by the implementation under test.
-                    rows=[{'source':name if name in req.content else req.content.split(': ',1)[1].rstrip('.'),
-                           'goal_id':key} for key,name in zip(keys,names)]
-                    # "Reply with" clauses request a specific value from the
-                    # actual receipt, independently of the external action.
-                    deliverables=[{'source':clause,'goal_id':''} for clause in
-                        ('Reply with that actual code','reply with the actual returned code')
-                        if clause in req.content]
-                    yield terminal(json.dumps({'objectives':rows,'answer_requirements':deliverables}),[])
-                    return
-                if 'steps' in schema['properties']:
-                    keys=['g'+str(i+1) for i in range(len(names))]
-                    check(request['independent_objectives']==dict(zip(keys,objectives.values())),'Planning omitted an independent objective')
                     reviewed={row['alias'] for row in request['reviewed_tools']}
                     check(all(aliases[name] in reviewed for name in names),'Planner lacks reviewed fixture tools')
-                    steps={keys[i]:{'alias':aliases[name],
-                            'arguments':{} if name=='read_probe' else {'value':'phase6-test'},
-                            'depends_on':keys[:i]} for i,name in enumerate(names)}
-                    yield terminal(json.dumps({'steps':steps}),[])
+                    rows=[{'id':key,'source':name if name in req.content else req.content.split(': ',1)[1].rstrip('.'),
+                           'goal':objectives[name],'alias':aliases[name],
+                           'arguments':{} if name=='read_probe' else {'value':'phase6-test'},
+                           'depends_on':keys[:i]} for i,(key,name) in enumerate(zip(keys,names))]
+                    deliverables=[clause for clause in
+                        ('Reply with that actual code','reply with the actual returned code')
+                        if clause in req.content]
+                    yield terminal(json.dumps({'objectives':rows,'answer_requirements':deliverables,
+                        'scope':{'servers':[],'read_only':False,'wait_for_jobs':True}}),[])
                     return
                 rows=request['sources']
                 check(bool(rows),'Synthesis did not receive current sources')

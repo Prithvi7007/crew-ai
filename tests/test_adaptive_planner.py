@@ -3,6 +3,16 @@ import unittest
 from engine_v2 import operations
 
 
+def plan_payload(rows=(), answers=(), scope=None):
+    return {'objectives':list(rows),'answer_requirements':list(answers),
+            'scope':scope or {'servers':[],'read_only':False,'wait_for_jobs':True}}
+
+
+def objective(identity,source,goal=None,alias='',arguments=None,depends_on=()):
+    return {'id':identity,'source':source,'goal':goal or source,'alias':alias,
+            'arguments':arguments,'depends_on':list(depends_on)}
+
+
 class AdaptiveReceiptTests(unittest.TestCase):
     def test_only_exact_current_receipt_and_terminal_job_satisfy_planned_operation(self):
         sid='fixture'
@@ -75,23 +85,27 @@ class AdaptivePlanTests(unittest.TestCase):
         plan=adaptive.validate(self.proposal(),catalog,goals={'a':'Actual inspect goal','b':'Verify'})
         self.assertEqual(plan['steps'][0]['goal'],'Actual inspect goal')
 
-    def test_backend_goals_are_stable_and_every_key_is_required(self):
-        goals=adaptive.intents({'goals':[' Inspect source ', 'inspect  source', 'Verify evidence']})
-        self.assertEqual(goals,{'g1':'Inspect source','g2':'Verify evidence'})
+    def test_full_request_plan_binds_every_objective_and_dependency(self):
         catalog={n:self.tool(n) for n in ('inspect','verify')}
-        payload={'steps':{
-            'g1':{'alias':'inspect','arguments':{'resource_id':'w'},'depends_on':[]},
-            'g2':{'alias':'verify','arguments':None,'depends_on':['g1']}}}
-        schema=adaptive.plan_schema(catalog,goals)
-        self.assertEqual(schema['properties']['steps']['required'],['g1','g2'])
+        request='Inspect source and verify evidence'
+        payload=plan_payload([
+            objective('g1','Inspect source',alias='inspect',arguments={'resource_id':'w'}),
+            objective('g2','verify evidence',alias='verify',depends_on=['g1'])])
         from jsonschema import validate
-        validate(payload,schema)
-        plan=adaptive.validate(adaptive.plan_rows(payload,goals),catalog,goals=goals)
+        validate(payload,adaptive.proposal_schema(catalog,['generic']))
+        plan=adaptive.admit_proposal(request,payload,catalog,catalog.values(),[],['generic'])
         self.assertEqual([s['id'] for s in plan['steps']],['g1','g2'])
+        self.assertEqual(plan['steps'][1]['depends_on'],['g1'])
+        for bad in (plan_payload(payload['objectives'][:1]),plan_payload([*payload['objectives'],payload['objectives'][0]])):
+            with self.assertRaises(ValueError):
+                adaptive.admit_proposal(request,bad,catalog,catalog.values(),[],['generic'],prior=payload)
+
+    def test_review_cannot_collapse_two_prior_spans(self):
+        request='Inspect source and verify evidence'
+        prior=plan_payload([objective('g1','Inspect source'),objective('g2','verify evidence')])
+        reviewed=plan_payload([objective('g3',request)])
         with self.assertRaises(ValueError):
-            adaptive.plan_rows({'steps':{'g1':payload['steps']['g1']}},goals)
-        with self.assertRaises(ValueError):
-            adaptive.plan_rows({'steps':{**payload['steps'],'invented':payload['steps']['g1']}},goals)
+            adaptive.proposal_parts(request,reviewed,prior)
 
     def test_compound_exact_json_is_preserved_and_validated(self):
         catalog={n:self.tool(n) for n in ('inspect','verify')}
@@ -118,13 +132,12 @@ class AdaptivePlanTests(unittest.TestCase):
             pinned=adaptive.current_arguments(request,catalog,named)
             expected='customer ABC' if '"' in request else 'r123'
             self.assertEqual(pinned,{'inspect':{'resource_id':expected}})
-            mapping=adaptive.single_mapping({'g1':'Read resource'},named,catalog,pinned)
-            self.assertEqual(mapping['steps']['g1']['arguments'],{'resource_id':expected})
+            actual=adaptive.validate({'steps':[{'id':'g1','goal':'Read resource','alias':'inspect','arguments':{'resource_id':'wrong'},'depends_on':[]}]},catalog,named,literal=pinned)
+            self.assertEqual(actual['steps'][0]['arguments'],{'resource_id':expected})
         for request in ('Call inspect for resource_id.',
                         'Call inspect for resource_id r123 and resource_id r456.',
                         'Call inspect for resource_id r123 additional unquoted text.'):
             self.assertEqual(adaptive.current_arguments(request,catalog,named),{})
-        self.assertIsNone(adaptive.single_mapping({'g1':'Read','g2':'Other'},named,catalog,{'inspect':{'resource_id':'r123'}}))
         catalog['inspect'].tool.input_schema['properties']['optional']={'type':'string'}
         self.assertEqual(adaptive.current_arguments('Call inspect for resource_id r123.',catalog,named),{})
 
@@ -294,27 +307,23 @@ class AdaptiveRetryTests(unittest.TestCase):
 if __name__=='__main__':unittest.main()
 
 class IndependentCoverageTests(unittest.TestCase):
-    def test_audit_recovers_missing_earlier_goal_and_preserves_source_order(self):
+    def test_review_recovers_missing_earlier_goal_and_preserves_source_order(self):
         request='Inspect the resource and check its current build. Do not deploy.'
-        goals={'g1':'Check current build'}
-        corrected,ledger=adaptive.reconcile_coverage(request,goals,{'objectives':[
-            {'source':'check its current build','goal_id':'g1'},
-            {'source':'Inspect the resource','goal_id':''}]})
-        self.assertEqual(list(corrected.values()),['Inspect the resource','Check current build'])
-        self.assertEqual(set(corrected),set(ledger))
+        prior=plan_payload([objective('g1','check its current build','Check current build')])
+        reviewed=plan_payload([*prior['objectives'],objective('g2','Inspect the resource')])
+        rows,ledger,_=adaptive.proposal_parts(request,reviewed,prior)
+        self.assertEqual([s['goal'] for s in rows['steps']],['Inspect the resource','Check current build'])
         self.assertEqual(ledger['g1']['source'],'check its current build')
 
-    def test_audit_rejects_unanchored_omitted_or_duplicate_extracted_goals(self):
+    def test_review_rejects_unanchored_omitted_or_duplicate_goals(self):
         request='Read the record and examine its history.'
-        goals={'g1':'Read record','g2':'History'}
-        for rows in [
-            [],
-            [{'source':'Read the record','goal_id':'g1'}],
-            [{'source':'invented action','goal_id':'g1'},{'source':'examine its history','goal_id':'g2'}],
-            [{'source':'Read the record','goal_id':'g1'},{'source':'Read the record','goal_id':'g2'}],
-            [{'source':'Read the record','goal_id':'g1'},{'source':'examine its history','goal_id':'g3'}]]:
+        initial=plan_payload([objective('g1','Read the record'),objective('g2','examine its history')])
+        for rows in ([],initial['objectives'][:1],
+            [objective('g1','invented action'),initial['objectives'][1]],
+            [initial['objectives'][0],objective('g2','Read the record')],
+            [initial['objectives'][0],objective('g1','examine its history')]):
             with self.assertRaises(ValueError):
-                adaptive.reconcile_coverage(request,goals,{'objectives':rows})
+                adaptive.proposal_parts(request,plan_payload(rows),initial)
 
     def test_missing_audited_goal_cannot_be_complete_even_with_real_receipt(self):
         step={'id':'g1','goal':'Read record','name':'record','server':'fixture',
@@ -331,27 +340,22 @@ class IndependentCoverageTests(unittest.TestCase):
 
 
 class AnswerIntentTests(unittest.TestCase):
-    def test_audit_reclassifies_answer_without_losing_executable_goals(self):
+    def test_review_reclassifies_answer_without_losing_executable_goals(self):
         request='Fetch the records, explain their differences and cite sources.'
-        goals={'g1':'Fetch the records','g2':'Explain differences','g3':'Cite sources'}
-        corrected,ledger,answer=adaptive.reconcile_intent(request,goals,{
-            'objectives':[{'source':'Fetch the records','goal_id':'g1'}],
-            'answer_requirements':[{'source':'explain their differences','goal_id':'g2'},
-                                   {'source':'cite sources','goal_id':'g3'}]})
-        self.assertEqual(corrected,{'g1':'Fetch the records'})
+        prior=plan_payload([objective('g1','Fetch the records'),objective('g2','explain their differences'),
+                            objective('g3','cite sources')])
+        corrected=plan_payload([prior['objectives'][0]],answers=['explain their differences','cite sources'])
+        rows,ledger,answer=adaptive.proposal_parts(request,corrected,prior)
+        self.assertEqual([r['id'] for r in rows['steps']],['g1'])
         self.assertEqual(set(ledger),{'g1'})
         self.assertEqual(answer,['explain their differences','cite sources'])
 
-    def test_audit_cannot_silently_discard_or_double_classify_goal(self):
+    def test_review_cannot_silently_discard_or_double_classify_goal(self):
         request='Fetch the records and explain the findings.'
-        goals={'g1':'Fetch the records','g2':'Explain findings'}
-        external=[{'source':'Fetch the records','goal_id':'g1'}]
-        for answers in ([],[{'source':'made up source','goal_id':'g2'}],
-                        [{'source':'Fetch the records','goal_id':'g1'}],
-                        [{'source':'explain the findings','goal_id':'g1'}]):
+        prior=plan_payload([objective('g1','Fetch the records'),objective('g2','explain the findings')])
+        for answers in ([],['made up source'],['Fetch the records'],['explain the findings','Fetch the records']):
             with self.assertRaises(ValueError):
-                adaptive.reconcile_intent(request,goals,
-                    {'objectives':external,'answer_requirements':answers})
+                adaptive.proposal_parts(request,plan_payload(prior['objectives'][:1],answers),prior)
 
     def test_synthesis_policy_is_connector_independent_and_preserves_receipts(self):
         self.assertTrue(adaptive.requires_synthesis({'steps':[{'risk':'read'}]}, {}))
@@ -377,12 +381,10 @@ class AnswerIntentTests(unittest.TestCase):
 class UnifiedIntentTests(unittest.TestCase):
     def test_noop_audit_has_no_operation_or_literal_binding(self):
         prompt='Do not call publish_changes for workspace_id w123. Explain what the tool does.'
-        goals,ledger,answer=adaptive.reconcile_intent(prompt,{'g1':'Explain what the tool does'},{
-            'objectives':[],'answer_requirements':[{'source':'Explain what the tool does','goal_id':'g1'}]})
-        self.assertEqual((goals,ledger),({},{}))
+        rows,ledger,answer=adaptive.proposal_parts(prompt,plan_payload(answers=['Explain what the tool does']))
+        self.assertEqual((rows,ledger),({'steps':[]},{}))
         self.assertEqual(adaptive.named_objectives(ledger,[]),{})
         self.assertEqual(answer,['Explain what the tool does'])
-        self.assertEqual(adaptive.intents({'goals':[]}),{})
 
     def test_release_noun_does_not_create_a_write_obligation(self):
         prompt='Use Exa MCP to find the latest stable Python release and explain changes.'
@@ -435,3 +437,39 @@ class UnifiedIntentTests(unittest.TestCase):
         self.assertEqual(accepted['steps'][0]['risk'],'approval_required')
         with self.assertRaises(ValueError):
             adaptive.validate({'steps':[{**row,'id':'g2'}]},catalog,named_by_goal=names,scope=scope)
+
+
+class CanonicalOutcomeTests(unittest.TestCase):
+    def test_denial_is_a_backend_terminal_outcome_not_success(self):
+        step={'id':'g1','goal':'Publish','server':'s','name':'publish','operation_id':'op',
+              'fingerprint':'fp','risk':'approval_required','depends_on':[]}
+        plan={'state':'active','steps':[step]}
+        pending={'operation_waiting':{'operation_id':'op','fingerprint':'fp','server_id':'s',
+                  'tool_name':'publish','operation_state':'awaiting_approval'}}
+        self.assertEqual(adaptive.statuses(plan,pending)['g1']['operation_state'],'awaiting_approval')
+        self.assertFalse(adaptive.summary(plan,pending)['complete'])
+        denied={'external_attempts':[{'operation_id':'op','fingerprint':'fp','server_id':'s',
+                'tool_name':'publish','operation_state':'denied','status':'blocked','reason':'User rejected this operation'}]}
+        self.assertEqual(adaptive.statuses(plan,denied)['g1']['state'],'denied')
+        self.assertIsNone(adaptive.next_step(plan,denied))
+        self.assertEqual(operations.objective_outcome(step,denied),'denied')
+        self.assertFalse(adaptive.summary(plan,denied)['complete'])
+        self.assertIn('User rejected',adaptive.report(plan,denied))
+        denied['external_attempts'][0]['operation_id']='unrelated'
+        self.assertNotEqual(adaptive.statuses(plan,denied)['g1']['state'],'denied')
+
+    @unittest.skipIf(schema_validator is None,"Requires reviewed schema SDK")
+    def test_reference_resolves_only_verified_dependency(self):
+        catalog={n:AdaptivePlanTests().tool(n) for n in ('inspect','verify')}
+        rows={'steps':[
+            {'id':'a','goal':'Inspect','alias':'inspect','arguments':{'resource_id':'w'},'depends_on':[]},
+            {'id':'b','goal':'Verify','alias':'verify','arguments':{'resource_id':{'$objective':'a','path':['id']}},'depends_on':['a']}]}
+        plan=adaptive.validate(rows,catalog)
+        a,b=plan['steps'];a['operation_id']='op'
+        self.assertIsNone(adaptive.resolve_arguments(b,plan,{}))
+        receipt={'kind':'mcp','status':'returned','server_id':'generic','tool_name':'inspect',
+            'operation_id':'op','fingerprint':a['fingerprint'],'label':'M1','result':{'structuredContent':{'id':'verified'}}}
+        self.assertEqual(adaptive.resolve_arguments(b,plan,{'tool_receipts':[receipt]}),{'resource_id':'verified'})
+        self.assertIsNone(adaptive.resolve_arguments(b,plan,{'tool_receipts':[{**receipt,'operation_id':'other'}]}))
+        rows['steps'][1]['depends_on']=[]
+        with self.assertRaises(ValueError):adaptive.validate(rows,catalog)

@@ -56,7 +56,7 @@ def build(ports, saver):
         call, *remaining = state['pending']
         result = await ports.dispatch(state, call)
         if result.get('waiting'):
-            return {'waiting': result['waiting']}
+            return {'waiting': result['waiting'],'evidence':result.get('evidence',state['evidence'])}
         update={'waiting': None, 'pending': remaining,
                 'messages': state['messages']+[result['message']],
                 'evidence': result.get('evidence', state['evidence']),
