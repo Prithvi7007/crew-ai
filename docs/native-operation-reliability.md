@@ -153,3 +153,27 @@ evidence presentation failures are isolated from that identity check:
 the client retains literal answer text, reports degraded presentation without
 inventing an execution receipt. The server's durable execution,
 approval and receipt semantics are unchanged.
+
+### Independent objective coverage
+
+The adaptive planner now performs a second structured pass over the original
+current user request before mapping any tools. The auditor identifies distinct
+external operations, quotes their exact source clauses, and associates them with
+existing extracted goal IDs or identifies missing goals. The backend reconciles
+these into its ordered objective ledger and validates every required goal ID in
+the tool mapping. Invalid, ungrounded, or incomplete audit output is retried
+only on a new validator diagnostic; it cannot release a partial plan.
+
+During execution the ledger remains checkpointable; repair prerequisites do
+not replace independently requested objectives. Completion requires exact
+current-run receipt and terminal-job evidence for every audited objective, not
+just the last tool call. The audit is model-based and not a proof of human intent;
+actual Qwen4 acceptance in both thinking modes is required, including a
+multi-objective request with no literal tool names. There is no connector-specific
+workflow, forced thinking mode, or new permission bypass.
+
+The chat shell also displays receipt-derived operation progress independently
+of answer text, retains full provider evidence, and uses a restrained
+Liquid Glass-inspired web material on navigation and composer controls only.
+The project settings dialog includes a browser-local opaque mode; the existing
+dark theme and native dialog, disclosure and approval semantics are preserved.

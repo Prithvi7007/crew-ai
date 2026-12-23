@@ -499,3 +499,46 @@ def test_slow_history_list_cannot_block_next_saved_chat(browser_page,ollama_cont
         assert len(runs)==2 and len({run['conversation_id'] for run in runs})==1
     finally:
         if held:held[0].continue_()
+
+
+@pytest.mark.parametrize('width',[320,390,1440])
+def test_glass_chrome_opaque_preference_and_verified_operation_display(browser_page,width):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.set_viewport_size({'width':width,'height':844})
+    page.goto(base)
+    expect(page.locator('#send')).to_be_enabled()
+    for menu in ('#generation-settings','#tool-menu'):
+        page.locator(menu+' > summary').click()
+        popover=page.locator(menu+' .popover')
+        expect(popover).to_be_visible()
+        bounds=popover.bounding_box()
+        assert bounds['x']>=-1 and bounds['x']+bounds['width']<=width+1
+        assert bounds['y']>=-1 and bounds['y']+bounds['height']<=845
+        page.keyboard.press('Escape')
+        expect(popover).not_to_be_visible()
+    if width<=800:page.locator('#sidebar-toggle').click()
+    page.locator('#project-settings').click()
+    expect(page.locator('#reduce-transparency')).to_be_visible()
+    page.locator('#reduce-transparency').check()
+    assert page.locator('html').get_attribute('data-transparency')=='solid'
+    assert page.locator('.composer-surface').evaluate("el => getComputedStyle(el,'::before').display")=='none'
+    page.locator('[data-close="project-dialog"]').click()
+    page.reload()
+    expect(page.locator('html')).to_have_attribute('data-transparency','solid')
+    page.evaluate('''() => {
+      const target=document.createElement('div');target.className='turn assistant';
+      document.getElementById('messages').append(target);
+      CrewResearch.render(target,{adaptive_plan:{state:'complete',complete:true,steps:[
+        {id:'g1',goal:'Inspect <b>literal</b>',tool:'inspect',state:'complete',label:'M1'},
+        {id:'g2',goal:'Verify',tool:'verify',state:'complete',label:'M2'}
+      ]},sources:[],tool_receipts:[]});
+    }''')
+    expect(page.locator('.operation-overview summary')).to_have_text('Operations verified · 2/2')
+    page.locator('.operation-overview summary').click()
+    expect(page.locator('.operation-state[data-state="complete"]')).to_have_count(2)
+    expect(page.locator('.operation-name').first).to_contain_text('Inspect <b>literal</b>')
+    expect(page.locator('.operation-name b')).to_have_count(0)
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.emulate_media(reduced_motion='reduce',forced_colors='active')
+    assert page.locator('.composer-surface').evaluate("el => getComputedStyle(el,'::before').display")=='none'

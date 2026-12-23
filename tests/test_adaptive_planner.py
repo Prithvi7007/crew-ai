@@ -215,3 +215,39 @@ class AdaptiveRetryTests(unittest.TestCase):
             'external_attempts':[{'fingerprint':'fp','status':'blocked','reason':'User rejected this operation'}]}))
 
 if __name__=='__main__':unittest.main()
+
+class IndependentCoverageTests(unittest.TestCase):
+    def test_audit_recovers_missing_earlier_goal_and_preserves_source_order(self):
+        request='Inspect the resource and check its current build. Do not deploy.'
+        goals={'g1':'Check current build'}
+        corrected,ledger=adaptive.reconcile_coverage(request,goals,{'objectives':[
+            {'source':'check its current build','goal_id':'g1'},
+            {'source':'Inspect the resource','goal_id':''}]})
+        self.assertEqual(list(corrected.values()),['Inspect the resource','Check current build'])
+        self.assertEqual(set(corrected),set(ledger))
+        self.assertEqual(ledger['g1']['source'],'check its current build')
+
+    def test_audit_rejects_unanchored_omitted_or_duplicate_extracted_goals(self):
+        request='Read the record and examine its history.'
+        goals={'g1':'Read record','g2':'History'}
+        for rows in [
+            [],
+            [{'source':'Read the record','goal_id':'g1'}],
+            [{'source':'invented action','goal_id':'g1'},{'source':'examine its history','goal_id':'g2'}],
+            [{'source':'Read the record','goal_id':'g1'},{'source':'Read the record','goal_id':'g2'}],
+            [{'source':'Read the record','goal_id':'g1'},{'source':'examine its history','goal_id':'g3'}]]:
+            with self.assertRaises(ValueError):
+                adaptive.reconcile_coverage(request,goals,{'objectives':rows})
+
+    def test_missing_audited_goal_cannot_be_complete_even_with_real_receipt(self):
+        step={'id':'g1','goal':'Read record','name':'record','server':'fixture',
+              'fingerprint':'fp','operation_id':'op','depends_on':[]}
+        ledger={'g1':{'goal':'Read record','source':'Read record'},
+                'g2':{'goal':'Inspect history','source':'Inspect history'}}
+        plan={'state':'active','steps':[step],'coverage_required':True,'objective_coverage':ledger}
+        evidence={'tool_receipts':[{'kind':'mcp','status':'returned','server_id':'fixture',
+            'tool_name':'record','fingerprint':'fp','operation_id':'op','label':'M1','result':{'structuredContent':{'value':'actual'}}}]}
+        result=adaptive.summary(plan,evidence)
+        self.assertEqual(result['steps'][0]['state'],'complete')
+        self.assertEqual(result['coverage_missing'],['Inspect history'])
+        self.assertFalse(result['complete'])

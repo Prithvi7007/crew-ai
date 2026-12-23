@@ -4,6 +4,19 @@
   const layout = document.querySelector('.layout');
   const sidebar = $('sidebar'), dialog = $('navigation-dialog'), toggle = $('sidebar-toggle');
   const mobile = matchMedia('(max-width: 800px)');
+  // Browser-local display preference; never modifies project or account settings.
+  const transparency = $('reduce-transparency');
+  if (transparency) {
+    try { transparency.checked = localStorage.getItem('crew.reduceTransparency') === 'true'; } catch {}
+    const syncMaterial = () => {
+      document.documentElement.dataset.transparency = transparency.checked ? 'solid' : 'glass';
+    };
+    syncMaterial();
+    transparency.addEventListener('change', () => {
+      syncMaterial();
+      try { localStorage.setItem('crew.reduceTransparency', String(transparency.checked)); } catch {}
+    });
+  }
   let collapsed = false;
   try { collapsed = localStorage.getItem('crew.sidebarCollapsed') === 'true'; } catch {}
   function closeNavigation() { if (dialog.open) dialog.close(); }

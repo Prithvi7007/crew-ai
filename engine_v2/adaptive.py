@@ -28,6 +28,59 @@ def intents(payload):
     return goals
 
 
+
+def coverage_schema(goals):
+    """Independent semantic enumeration anchored to the current user text."""
+    return {'type':'object','properties':{'objectives':{'type':'array','minItems':1,'items':{
+        'type':'object','properties':{'source':{'type':'string','minLength':1},
+            'goal_id':{'enum':['',*goals]}},
+        'required':['source','goal_id'],'additionalProperties':False}}},
+        'required':['objectives'],'additionalProperties':False}
+
+
+def reconcile_coverage(request,goals,payload):
+    """Audit the extractor, not just its plan. Bind additions to verbatim text.
+
+    Goal identity is assigned by the backend. The model can recover missing
+    objectives only by quoting the current request, never by inventing work.
+    An ambiguous/unmatched extraction is retried rather than dispatched.
+    """
+    rows=payload.get('objectives') if isinstance(payload,dict) else None
+    if not isinstance(rows,list) or not rows:raise ValueError('No independently audited external objectives')
+    found={};order=[];used=set();spans=set();next_id=len(goals)+1
+    for row in rows:
+        if type(row) is not dict or set(row)!={'source','goal_id'}:raise ValueError('Invalid objective coverage member')
+        source=row['source'];identity=row['goal_id']
+        if not isinstance(source,str) or not source.strip() or source not in request:
+            raise ValueError('Every audited objective must quote the CURRENT request verbatim')
+        if source in spans:raise ValueError('Duplicate objective source; enumerate distinct requested operations')
+        spans.add(source)
+        if not isinstance(identity,str) or identity and (identity not in goals or identity in used):
+            raise ValueError('Audited objective must map to one distinct existing goal or an empty goal ID')
+        if identity:used.add(identity)
+        else:
+            identity='g'+str(next_id)
+            while identity in goals or identity in found:
+                next_id+=1;identity='g'+str(next_id)
+            next_id+=1
+        found[identity]={'goal':goals.get(identity,source.strip()),'source':source}
+        order.append((request.index(source),identity))
+    if set(goals)!=used:raise ValueError('Account for every extracted objective against its exact current-request clause')
+    ledger={identity:found[identity] for _,identity in sorted(order,key=lambda pair:pair[0])}
+    return {identity:row['goal'] for identity,row in ledger.items()},ledger
+
+
+def coverage_missing(plan,states):
+    """Receipt completion must include every independently audited goal."""
+    if not plan.get('coverage_required'):return []
+    ledger=plan.get('objective_coverage')
+    if not isinstance(ledger,dict) or not ledger:return ['independent request coverage']
+    steps={s['id']:s for s in plan.get('steps',[])}
+    return [row['goal'] for identity,row in ledger.items()
+            if identity not in steps or steps[identity]['goal']!=row['goal']
+            or states.get(identity,{}).get('state')!='complete']
+
+
 def plan_schema(aliases,goals):
     """Backend-assigned keys make omissions/extra IDs structurally invalid."""
     properties={}
@@ -311,7 +364,9 @@ def next_step(plan,evidence):
 
 def summary(plan,evidence):
     states=statuses(plan,evidence)
-    return {'state':plan.get('state'),'complete':plan.get('state')!='blocked' and bool(states) and all(v['state']=='complete' for v in states.values()),
+    missing=coverage_missing(plan,states)
+    return {'state':plan.get('state'),'complete':plan.get('state')!='blocked' and bool(states) and not missing and all(v['state']=='complete' for v in states.values()),
+            'coverage_missing':missing,
             'steps':[{'id':s['id'],'goal':s['goal'],'tool':s.get('name'),'depends_on':s['depends_on'],**states[s['id']],
                       **({'shared_receipt_from':s['shared_receipt_from']} if s.get('shared_receipt_from') else {})}
                      for s in plan.get('steps',[])]}
