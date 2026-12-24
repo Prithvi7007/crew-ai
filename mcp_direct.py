@@ -1,6 +1,7 @@
 """Direct, user-reviewed Streamable HTTP MCP connectors. No relay per connector.
 
-Only reviewed public HTTPS and supported isolated package connectors are allowed.
+Reviewed public HTTPS, supported isolated package connectors, and exact operator-
+allowlisted loopback MCP endpoints for Engine V2 are allowed.
 Development Bridge endpoints and operations are not product connectors.
 Discovery never invokes tools; everything starts disabled. Credentials stay in
 service-owned files. The model cannot register connectors or grant permissions.
@@ -23,6 +24,8 @@ import mcp_transport as transport
 import plugin_registry
 
 LOCAL='http://127.0.0.1:8777/mcp'
+_PRIVATE_URL=re.compile(r'http://127\.0\.0\.1:([1-9][0-9]{3,4})/mcp')
+_RESERVED_PORTS={8091,8092,8777,18080,18181}
 VERSIONS=('2025-11-25','2025-06-18','2025-03-26',transport.PROTOCOL)
 ID=re.compile(r'direct-[0-9a-f]{16}')
 NAME=re.compile(r'[A-Za-z0-9_.-]{1,80}')
@@ -43,6 +46,27 @@ def bridge_tool(name):
 def package_endpoint(value):
     return isinstance(value,str) and value.startswith('package:')
 
+def _private_url(value):
+    m=_PRIVATE_URL.fullmatch(value) if isinstance(value,str) else None
+    return bool(m and 1024<=int(m.group(1))<=65535 and int(m.group(1)) not in _RESERVED_PORTS)
+
+def private_endpoint(value):
+    """Only the service operator can provision exact local MCP URLs.
+
+    This is not general access to local/private IPs. The operator must bind the
+    remote connector via an authenticated private tunnel on this exact port.
+    """
+    if not _private_url(value):return False
+    raw=os.getenv('CREW_MCP_PRIVATE_ENDPOINTS_JSON','')
+    if not raw:return False
+    try:
+        if len(raw.encode())>8192:raise ValueError()
+        items=transport.strict_json(raw)
+        if (not isinstance(items,list) or len(items)>8 or any(not _private_url(x) for x in items)
+                or len(set(items))!=len(items)):raise ValueError()
+        return value in items
+    except (TypeError,ValueError,OverflowError,RecursionError):raise Unavailable('Invalid operator private MCP allowlist') from None
+
 def endpoint(value):
     if package_endpoint(value):
         try:
@@ -51,25 +75,28 @@ def endpoint(value):
             return value
         except (ImportError,ValueError):raise Unavailable('Unsupported MCP package endpoint') from None
     if not isinstance(value,str) or not value.isascii() or len(value)>2048:raise Unavailable('Invalid MCP endpoint')
+    if private_endpoint(value):return value
     try:p=urlsplit(value)
     except ValueError:raise Unavailable('Invalid MCP endpoint') from None
     host=p.hostname
     if (p.scheme!='https' or not host or p.netloc!=host or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*',host)
             or not re.fullmatch(r'/[A-Za-z0-9_./~-]+',p.path) or any(x in ('.','..') for x in p.path.split('/'))
             or p.query or p.fragment or value!='https://'+host+p.path):
-        raise Unavailable('Use a public HTTPS MCP endpoint')
+        raise Unavailable('Use public HTTPS or an operator-approved private MCP endpoint')
     return value
 
 def valid_credential(url,token):
     # Absence of a bearer is allowed only for validated direct HTTPS servers.
     # Keep managed/relay and isolated package credentials mandatory; do not
     # weaken the shared service credential validator or accept whitespace/null.
+    if _private_url(url):return private_endpoint(url) and mcp_connections.valid_token(token) and len(token)>=32
     return (isinstance(token,str) and token=='' and url.startswith('https://')
             or mcp_connections.valid_token(token))
 
 async def target(value):
     value=endpoint(value)
     if package_endpoint(value):raise Unavailable('Package connectors cannot use HTTP transport')
+    if private_endpoint(value):return value,None
     p=urlsplit(value)
     try:
         rows=await asyncio.wait_for(asyncio.to_thread(socket.getaddrinfo,p.hostname,443,socket.AF_INET,socket.SOCK_STREAM),5)
@@ -175,6 +202,7 @@ async def _request_session(s,record,method,params,expected):
     return await s.exchange(method,params)
 
 async def request(record,method,params,*,expected=None):
+    if method=='tools/call' and _private_url(record['endpoint']):raise Unavailable('Private MCP invocation requires Engine V2')
     if method=='tools/call' and (not isinstance(expected,str) or not re.fullmatch('[0-9a-f]{64}',expected)):
         raise Unavailable('An exact reviewed tool contract is required')
     try:
@@ -323,7 +351,7 @@ async def _connect(url,token):
 async def review(identifier,name,mode,project,fingerprint,repository=None):
     async with LOCK:
         r=load(identifier)
-        if not r or package_endpoint(r['endpoint']) or mode not in ('off','read','approval'):raise Unavailable('Invalid MCP review')
+        if not r or package_endpoint(r['endpoint']) or _private_url(r['endpoint']) or mode not in ('off','read','approval'):raise Unavailable('Invalid MCP review')
         if mode=='off':
             r['reviews'].pop(name,None);save(r);return view(r)
         fresh=await discover(r)
@@ -353,7 +381,7 @@ async def disconnect(identifier):
         if p is not None:p.unlink(missing_ok=True)
 
 def reviewed(r,mode):
-    if package_endpoint(r['endpoint']):return
+    if package_endpoint(r['endpoint']) or _private_url(r['endpoint']):return
     for t in r['tools']:
         if bridge_tool(t['name']) or t.get('v2_only') or secret_bearing(t,r['token']):continue
         review=r['reviews'].get(t['name'])

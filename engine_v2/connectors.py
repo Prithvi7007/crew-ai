@@ -131,7 +131,11 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
     """Only this exact pinned URL may ever reach the underlying HTTP transport."""
     def __init__(self, url, hostname, token, *, inner=None):
         self._url = httpx.URL(url)
-        if self._url.scheme != "https" or hostname is None:
+        self._private = self._url.scheme == "http" and hostname is None
+        if self._private:
+            if not self._private_allowed(url, token):
+                raise ConnectorUnavailable("Private MCP endpoint is not operator approved")
+        elif self._url.scheme != "https" or hostname is None:
             raise ConnectorUnavailable("Unsupported MCP HTTP transport")
         self._hostname = hostname
         self._token = token
@@ -142,7 +146,17 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
             limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
         )
 
+    @staticmethod
+    def _private_allowed(url, token):
+        import mcp_direct
+        try:
+            return mcp_direct.private_endpoint(str(url)) and mcp_direct.valid_credential(str(url), token)
+        except ValueError:
+            return False
+
     async def handle_async_request(self, request):
+        if self._private and not self._private_allowed(self._url, self._token):
+            raise ConnectorUnavailable("Private MCP policy changed or revoked")
         if request.url != self._url or request.method not in ("GET", "POST", "DELETE"):
             raise ConnectorUnavailable("unexpected MCP transport destination")
         # Server-controlled cookies/redirects and ambient auth never propagate.
@@ -202,8 +216,8 @@ class _BoundedSession:
 
 @asynccontextmanager
 async def _open_session(binding):
-    # The old direct endpoint validator accepts only HTTPS public DNS names
-    # (resolve all IPv4 answers, refuse any non-global address, pin one).
+    # Public targets retain pinned public IPv4/TLS. Private targets require an
+    # exact operator allowlist, strong bearer and loopback-only tunnel.
     import mcp_direct
 
     if binding.endpoint == LOCAL:
