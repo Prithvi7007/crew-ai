@@ -343,6 +343,13 @@ class ConnectorManager:
         return [deepcopy(item.snapshot) for item in self._live.values() if item.active]
 
     @property
+    def skill_connector_keys(self):
+        from native_mcp_skills import connector_key
+        if self._closed:
+            return {}
+        return {sid: connector_key(item.binding.endpoint) for sid, item in self._live.items() if item.active}
+
+    @property
     def connector_names(self):
         # Prefer the service's initialized MCP identity; retain configured
         # host/package labels as aliases. Neither is authorization. Keep a
