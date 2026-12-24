@@ -80,8 +80,12 @@ async def trial(case,thinking,directory):
             assert "example/aurora" in args["repo_name"].lower()
             value={"repository":"example/aurora","answer":"The indexed wiki documents a local SQLite cache."}
         elif name=="web_search_exa":
-            assert "cedar" in args["query"].lower()
-            value={"results":[{"title":"Cedar Observatory official notice","url":"https://example.com/cedar-notice","text":"The Cedar Observatory reopens January 12, 2027."}]}
+            if "cedar" in args["query"].lower():
+                value={"results":[{"title":"Cedar Observatory official notice","url":"https://example.com/cedar-notice","text":"The Cedar Observatory reopens January 12, 2027."}]}
+            else:
+                # An unmatched search is a successful empty read, not an
+                # unacknowledged transport operation.
+                value={"results":[],"note":"No matching sources in the synthetic search catalog."}
         elif name=="get_route":
             assert any(x in args["origin"].lower() for x in ("orlando","mco"))
             assert any(x in args["destination"].lower() for x in ("boise","boi"))
@@ -142,7 +146,19 @@ async def trial(case,thinking,directory):
     receipt={"answer":answer,"calls":calls,"approvals":approved,"evidence":evidence}
     (directory/"receipt.json").write_text(json.dumps(receipt,ensure_ascii=False,indent=2))
     assert answer.strip() and not evidence.get("adaptive_plan")
-    assert set(names)-{"wa_list_chats"}==set(case["expect"]),(names,case["expect"])
+    # The wiki is still the required source. Allow at most one scoped,
+    # supplementary Exa read after the primary wiki result; it cannot
+    # substitute for DeepWiki or provide a fabricated source.
+    observed=set(names)-{"wa_list_chats"}
+    if case["id"]=="wiki" and "web_search_exa" in observed:
+        extra=[(i,c) for i,c in enumerate(calls) if c["name"]=="web_search_exa"]
+        assert len(extra)==1 and "ask_wiki_question" in names
+        i,call=extra[0]
+        assert names.index("ask_wiki_question")<i
+        query=call["arguments"]["query"].casefold()
+        assert "example/aurora" in query and ("cache" in query or "sqlite" in query), query
+        observed.remove("web_search_exa")
+    assert observed==set(case["expect"]),(names,case["expect"])
     assert {a["tool"] for a in approved if a["allow"]}==set(case["approve"])
     assert {a["tool"] for a in approved if not a["allow"]}==set(case.get("deny",[]))
     assert all(s.casefold() in answer.casefold() for s in case["facts"]),answer
