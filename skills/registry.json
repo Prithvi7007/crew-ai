@@ -27,6 +27,114 @@
       "projects": [
         "*"
       ]
+    },
+    {
+      "name": "developer-box",
+      "version": "1.0.0",
+      "sha256": "392af2f6217ebdf7f30d018669a3374a73be8b1a0b6a0bd09f00a00ca171bc2e",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "presenton",
+      "version": "1.0.0",
+      "sha256": "f39a337d8c8a3a3c04f483444bbb924c6de7528e5a3201d1883db56ca8e523b0",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "whatsapp",
+      "version": "1.0.0",
+      "sha256": "4c940d5bbd9ac9e89c1d708b49ad9ca88d53c4681627218dc0b7870c21d45cb9",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "deepwiki",
+      "version": "1.0.0",
+      "sha256": "16202974b5bbf7a50f28576419a58536d128692a222b87666a4afc001e7a33e8",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "exa-search",
+      "version": "1.0.0",
+      "sha256": "313ad8f2cd5029ba7cc9202f7c7c18ad03e5b44a8e043884285e8f41a3f1f26e",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "flightmapworld",
+      "version": "1.0.0",
+      "sha256": "6e54d35f46bcd20384139a1ebc357e10d2be51e98d53e0b42c9c2755d745804a",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "bat-analytics",
+      "version": "1.0.0",
+      "sha256": "27cf5eaf11e41b2f44cdc076a0fe0ff7692399ec917772a84dfd4d3fe2f74119",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "docling",
+      "version": "1.0.0",
+      "sha256": "1fc182cd5ac9bc6dd05a3852efae8c39a6bf4743aaa17ac2c38d560978843cd2",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "google-maps",
+      "version": "1.0.0",
+      "sha256": "48cdf8a6fb11cfda4552001462eb2903acc05d11bebfc8f9266d9672f2314dc1",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "microsoft-learn",
+      "version": "1.0.0",
+      "sha256": "2dc9534679e2bb845294fd90b01da8ac00c7b6f5507d95c4f56557e36ad1abc6",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "crew-development-bridge",
+      "version": "1.0.0",
+      "sha256": "3afcd10ddeac83013b8125125974f65e0b06691668005629fa66aeb135173def",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "rea-investigation",
+      "version": "1.0.0",
+      "sha256": "383fa262cca5cc62277b8e903bc24313330e02f93cdb743d71b3d7b317c42162",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
     }
   ]
 }

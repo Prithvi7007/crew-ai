@@ -29,6 +29,7 @@ class Exposure:
     search_available: bool
     serialized_bytes: int
     diagnostic: str | None = None
+    hinted_aliases: tuple[str, ...] = ()
 
 
 def context_schema_budget(remaining_input_tokens: int, *, fraction: float, bytes_per_token: int) -> int:
@@ -101,9 +102,28 @@ def _select(view: RegistryView, query: str, budget_bytes: int,
     return Exposure(tuple(selected), tuple(aliases), hidden, meta, used, diagnostic)
 
 
+def _with_hints(selection, budget_bytes, skill_hints):
+    from dataclasses import replace
+    schemas = list(selection.schemas)
+    hinted = []
+    for i, schema in enumerate(schemas):
+        alias = schema["function"]["name"]
+        hint = (skill_hints or {}).get(alias)
+        if not hint or alias not in selection.selected_aliases:
+            continue
+        decorated = deepcopy(schema)
+        decorated["function"]["description"] += "\nInstalled skill guidance: " + hint
+        trial = schemas[:i] + [decorated] + schemas[i+1:]
+        if schema_bytes(trial) <= budget_bytes:
+            schemas = trial
+            hinted.append(alias)
+    return replace(selection, schemas=tuple(schemas), serialized_bytes=schema_bytes(schemas),
+                   hinted_aliases=tuple(hinted))
+
+
 def select(view: RegistryView, query: str, budget_bytes: int, *,
-           semantic_scores: Mapping[str, float] | None = None) -> Exposure:
-    return _select(view, query, budget_bytes, semantic_scores, allow_meta=True)
+           semantic_scores: Mapping[str, float] | None = None, skill_hints=None) -> Exposure:
+    return _with_hints(_select(view, query, budget_bytes, semantic_scores, allow_meta=True), budget_bytes, skill_hints)
 
 
 def search(view: RegistryView, query: str, budget_bytes: int, *,

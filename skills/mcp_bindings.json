@@ -1,0 +1,201 @@
+{
+  "schema": 1,
+  "bindings": [
+    {
+      "name": "developer-box",
+      "version": "1.0.0",
+      "sha256": "392af2f6217ebdf7f30d018669a3374a73be8b1a0b6a0bd09f00a00ca171bc2e",
+      "connector": "https://developer-box.cadacrew.fun:443",
+      "tools": [
+        "runtime_list",
+        "repository_list",
+        "repository_open",
+        "infrastructure_list",
+        "deployment_target",
+        "project_list",
+        "project_create",
+        "project_open",
+        "workspace_list",
+        "workspace_create",
+        "workspace_status",
+        "workspace_inspect",
+        "workspace_select_runtime",
+        "dependency_fetch",
+        "execute_command",
+        "workspace_check",
+        "publish_changes",
+        "verify_pull_request_ci",
+        "merge_pull_request",
+        "reconcile_merge",
+        "reconcile_release",
+        "release_execute",
+        "release_verify_external",
+        "release_rollback",
+        "cycle_report",
+        "job_status",
+        "job_cancel",
+        "workspace_retire_failed_import",
+        "workspace_finish"
+      ],
+      "hint": "Inspect actual workspace state; use native check, publish, CI and release receipts; distinguish queued from successful.",
+      "observed_reviewed_risk": {
+        "runtime_list": "read",
+        "repository_list": "read",
+        "repository_open": "approval_required",
+        "infrastructure_list": "read",
+        "deployment_target": "read",
+        "project_list": "read",
+        "project_create": "approval_required",
+        "project_open": "approval_required",
+        "workspace_list": "read",
+        "workspace_create": "approval_required",
+        "workspace_status": "read",
+        "workspace_inspect": "approval_required",
+        "workspace_select_runtime": "approval_required",
+        "dependency_fetch": "approval_required",
+        "execute_command": "approval_required",
+        "workspace_check": "approval_required",
+        "publish_changes": "approval_required",
+        "verify_pull_request_ci": "read",
+        "merge_pull_request": "approval_required",
+        "reconcile_merge": "approval_required",
+        "reconcile_release": "approval_required",
+        "release_execute": "approval_required",
+        "release_verify_external": "approval_required",
+        "release_rollback": "approval_required",
+        "cycle_report": "read",
+        "job_status": "read",
+        "job_cancel": "approval_required",
+        "workspace_retire_failed_import": "approval_required",
+        "workspace_finish": "approval_required"
+      }
+    },
+    {
+      "name": "presenton",
+      "version": "1.0.0",
+      "sha256": "f39a337d8c8a3a3c04f483444bbb924c6de7528e5a3201d1883db56ca8e523b0",
+      "connector": "https://slides.cadacrew.fun:443",
+      "tools": [
+        "upload_files",
+        "start_standard_presentation",
+        "list_templates",
+        "upload_template_assets",
+        "start_template_generation",
+        "get_job_status"
+      ],
+      "hint": "Choose standard or reviewed template generation; retain upload/job IDs, poll actual status, return verified files.",
+      "observed_reviewed_risk": {
+        "upload_files": "approval_required",
+        "start_standard_presentation": "approval_required",
+        "list_templates": "approval_required",
+        "upload_template_assets": "approval_required",
+        "start_template_generation": "approval_required",
+        "get_job_status": "approval_required"
+      }
+    },
+    {
+      "name": "whatsapp",
+      "version": "1.0.0",
+      "sha256": "4c940d5bbd9ac9e89c1d708b49ad9ca88d53c4681627218dc0b7870c21d45cb9",
+      "connector": "http://127.0.0.1:18942",
+      "tools": [
+        "wa_status",
+        "wa_list_chats",
+        "wa_list_messages",
+        "wa_get_message",
+        "wa_search_messages",
+        "wa_message_context",
+        "wa_search_across_chats",
+        "wa_send_text",
+        "wa_reply",
+        "wa_list_assets",
+        "wa_send_document",
+        "wa_send_image",
+        "wa_mark_seen",
+        "wa_schedule_message",
+        "wa_cancel_scheduled",
+        "wa_list_scheduled",
+        "wa_operation_status"
+      ],
+      "hint": "Resolve chat/message IDs with reads; keep search scope and timestamps; never equate accepted send with delivery.",
+      "observed_reviewed_risk": {
+        "wa_status": "read",
+        "wa_list_chats": "read",
+        "wa_list_messages": "read",
+        "wa_get_message": "read",
+        "wa_search_messages": "read",
+        "wa_message_context": "read",
+        "wa_search_across_chats": "read",
+        "wa_send_text": "approval_required",
+        "wa_reply": "approval_required",
+        "wa_list_assets": "read",
+        "wa_send_document": "approval_required",
+        "wa_send_image": "approval_required",
+        "wa_mark_seen": "approval_required",
+        "wa_schedule_message": "approval_required",
+        "wa_cancel_scheduled": "approval_required",
+        "wa_list_scheduled": "read",
+        "wa_operation_status": "read"
+      }
+    },
+    {
+      "name": "deepwiki",
+      "version": "1.0.0",
+      "sha256": "16202974b5bbf7a50f28576419a58536d128692a222b87666a4afc001e7a33e8",
+      "connector": "https://mcp.deepwiki.com:443",
+      "tools": [
+        "ask_wiki_question",
+        "read_wiki_contents",
+        "read_wiki_structure"
+      ],
+      "hint": "Identify exact repository and use structure/content or focused question; docs are not proof of a live revision.",
+      "observed_reviewed_risk": {
+        "ask_wiki_question": "approval_required",
+        "read_wiki_contents": "approval_required",
+        "read_wiki_structure": "approval_required"
+      }
+    },
+    {
+      "name": "exa-search",
+      "version": "1.0.0",
+      "sha256": "313ad8f2cd5029ba7cc9202f7c7c18ad03e5b44a8e043884285e8f41a3f1f26e",
+      "connector": "https://mcp.exa.ai:443",
+      "tools": [
+        "web_search_exa",
+        "web_fetch_exa"
+      ],
+      "hint": "Search for exact scope; fetch relevant sources; distinguish current source facts from snippets and unavailable evidence.",
+      "observed_reviewed_risk": {
+        "web_search_exa": "read",
+        "web_fetch_exa": "read"
+      }
+    },
+    {
+      "name": "flightmapworld",
+      "version": "1.0.0",
+      "sha256": "6e54d35f46bcd20384139a1ebc357e10d2be51e98d53e0b42c9c2755d745804a",
+      "connector": "https://flightmapworld.com:443",
+      "tools": [
+        "search_airports",
+        "get_route",
+        "list_destinations",
+        "find_connections"
+      ],
+      "hint": "Resolve airport IDs, distinguish route discovery and date-specific fares, report null or mismatched dates accurately.",
+      "observed_reviewed_risk": {
+        "search_airports": "read",
+        "get_route": "read",
+        "list_destinations": "read",
+        "find_connections": "read"
+      }
+    }
+  ],
+  "deferred": [
+    "bat-analytics",
+    "docling",
+    "google-maps",
+    "microsoft-learn",
+    "crew-development-bridge",
+    "rea-investigation"
+  ]
+}

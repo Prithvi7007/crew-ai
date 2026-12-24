@@ -53,7 +53,7 @@ SYNTHESIS_GUIDANCE = (
     "repeat an identical call, or broaden the task. Return only sections and next_read."
 )
 
-def skill_context(registry, budget):
+def skill_context(registry, budget, *, exclude_names=()):
     """Expose a compact trusted catalog; defer large packages to native activation.
 
     Metadata remains available independently. Prefetch is exposure, not evidence
@@ -63,12 +63,23 @@ def skill_context(registry, budget):
     prefetched = []
     remaining = max(0, budget)
     for row in metadata:
+        if row["name"] in exclude_names:
+            continue
         skill = registry.get(row["name"]).activate()
         size = len(json.dumps(skill, ensure_ascii=False).encode("utf-8"))
         if size <= remaining:
             prefetched.append(skill)
             remaining -= size
     return metadata, prefetched
+
+
+def compact_skill_metadata(metadata, budget, *, preferred=()):
+    """Metadata is independently bounded; skill_search can enumerate the rest."""
+    ready = []
+    for row in sorted(metadata, key=lambda item: (item["name"] not in preferred, item["name"])):
+        if len(json.dumps([*ready,row], ensure_ascii=False).encode("utf-8")) <= max(0,budget):
+            ready.append(row)
+    return ready
 
 
 def active_skill_context(registry, evidence, budget):
@@ -88,7 +99,8 @@ def active_skill_context(registry, evidence, budget):
         return len(json.dumps(items, ensure_ascii=False).encode("utf-8")) <= max(0, budget)
     def same(left, right):
         return all(left.get(k) == right.get(k) for k in ("name", "version", "sha256"))
-    for row in activated + exposed:
+    used = [r for r in evidence.get("mcp_skill_activity", []) if isinstance(r, dict)]
+    for row in activated + used + exposed:
         name = row.get("name")
         if not isinstance(name, str) or name in seen:
             continue

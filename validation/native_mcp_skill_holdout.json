@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"id":"box_state","prompt":"Could you tell me whether workspace amber-42 is ready to publish? Don't make any changes.","expect":["workspace_status"],"skills":["developer-box"],"facts":["amber-42","active"],"approve":[]},
+    {"id":"slide_template","prompt":"Which approved slide templates are currently available? I only need the list, no deck.","expect":["list_templates"],"skills":["presenton"],"facts":["Cobalt"],"approve":["list_templates"]},
+    {"id":"wa_lookup","prompt":"Find the message about the picnic start time in my Lakeside chat. Do not send anything or mark it seen.","expect":["wa_search_messages"],"skills":["whatsapp"],"facts":["4:30"],"approve":[]},
+    {"id":"wiki","prompt":"What does the indexed wiki for example/aurora say about where its cache is stored?","expect":["ask_wiki_question"],"skills":["deepwiki"],"facts":["SQLite"],"approve":["ask_wiki_question"]},
+    {"id":"web","prompt":"Find what the official Cedar Observatory notice says about its reopening date.","expect":["web_search_exa"],"skills":["exa-search"],"facts":["January 12","2027"],"approve":[]},
+    {"id":"flight","prompt":"What fares were found from Orlando to Boise on February 3, 2027?","expect":["get_route"],"skills":["flightmapworld"],"facts":["147.25"],"approve":[]},
+    {"id":"mixed","prompt":"Look up the picnic start time in my Lakeside chat, and check what Orlando to Boise fares were found for February 3, 2027. Don't send anything.","expect":["wa_search_messages","get_route"],"skills":["whatsapp","flightmapworld"],"facts":["4:30","147.25"],"approve":[]},
+    {"id":"no_quote","prompt":"Can you find the exact February 4, 2027 Orlando to Boise fare? I only want that day.","expect":["get_route"],"skills":["flightmapworld"],"facts":[],"approve":[]},
+    {"id":"denied","prompt":"Please send the message 'Picnic confirmed' to the Lakeside chat.","expect":[],"skills":[],"facts":[],"approve":[],"deny":["wa_send_text"]},
+    {"id":"ordinary","prompt":"Explain why a square has four equal sides, in one sentence.","expect":[],"skills":[],"facts":["four"],"approve":[]},
+    {"id":"disconnected","prompt":"Look up the current Orlando to Boise fare for February 3, 2027.","expect":[],"skills":[],"facts":[],"approve":[],"no_connectors":true}
+  ]
+}
