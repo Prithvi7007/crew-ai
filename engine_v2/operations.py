@@ -1,6 +1,6 @@
 """Exact call binding, catalog discovery hints, and actual provider receipts.
 
-Natural language objectives and their completion belong to the adaptive plan.
+Natural language objectives belong to the native model loop.
 These helpers never infer obligations or permissions from prose.
 """
 import hashlib
@@ -10,6 +10,24 @@ import re
 ACTIVE=frozenset(('queued','pending','running','in_progress','starting','initializing'))
 TERMINAL=frozenset(('succeeded','success','failed','error','interrupted','cancelled','canceled','completed','timed_out'))
 IDENTITY=re.compile(r'^[A-Za-z0-9_-]{1,128}$')
+READ_BINDING=('schema_digest','connector_revision','grant_revision')
+
+def changed_since_read(evidence, server, fingerprint):
+    """Expire a cached read after an acknowledged same-connector change.
+    This uses receipts, not the phrasing of the user request.
+    """
+    found=False
+    for row in reversed(evidence.get('tool_receipts',[])):
+        if row.get('server_id')!=server:continue
+        if row.get('fingerprint')==fingerprint and row.get('risk')=='read':
+            return found
+        if row.get('status')=='provider_acknowledged':
+            found=True
+        job=job_snapshot(row.get('result'))
+        if row.get('status') in ('returned','provider_acknowledged') and job and job['state'] in TERMINAL:
+            found=True
+    return False
+
 def _named(text,name):
     return bool(name and re.search(r'(?<![\w])'+re.escape(name)+r'(?![\w])',text,re.I))
 

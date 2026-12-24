@@ -20,8 +20,8 @@
 .engine-v2-card h4 { font-size:14px; line-height:1.5; color:var(--text); margin:0; font-weight:650; }
 .engine-v2-card p { margin:6px 0; }
 .engine-v2-card .engine-v2-subtitle { margin:2px 0 0; }
-.engine-v2-state { display:inline-block; border:1px solid #47534f; color:var(--muted); border-radius:6px; padding:2px 7px; font-size:12px; line-height:1.5; white-space:normal; text-transform:capitalize; }
-.engine-v2-state[data-state="reviewed"],.engine-v2-state[data-state="granted"],.engine-v2-state[data-state="approved"],.engine-v2-state[data-state="active"],.engine-v2-state[data-state="completed"] { color:var(--accent); border-color:#406758; }
+.engine-v2-state { display:inline-block; border:1px solid #48536f; color:var(--muted); border-radius:6px; padding:2px 7px; font-size:12px; line-height:1.5; white-space:normal; text-transform:capitalize; }
+.engine-v2-state[data-state="reviewed"],.engine-v2-state[data-state="granted"],.engine-v2-state[data-state="approved"],.engine-v2-state[data-state="active"],.engine-v2-state[data-state="completed"] { color:var(--accent); border-color:#586b9a; }
 .engine-v2-state[data-state="pending"],.engine-v2-state[data-state="review_required"],.engine-v2-state[data-state="stale"],.engine-v2-state[data-state="unknown"] { color:#eac996; border-color:#725a38; }
 .engine-v2-state[data-state="rejected"],.engine-v2-state[data-state="revoked"],.engine-v2-state[data-state="unavailable"] { color:var(--error); border-color:#8b504a; }
 .engine-v2-card .engine-v2-risk { color:var(--text); font-weight:600; }
@@ -34,9 +34,9 @@
 .engine-v2-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:12px; }
 .engine-v2-actions button { min-height:42px; font-size:12px; white-space:normal; }
 .engine-v2-actions .engine-v2-primary { background:var(--accent); color:var(--accent-text); font-weight:650; border-color:transparent; }
-.engine-v2-actions .engine-v2-primary:not(:disabled):hover { background:#a8eed3; }
+.engine-v2-actions .engine-v2-primary:not(:disabled):hover { background:#c2ceff; }
 .engine-v2-diagnostics { color:var(--muted); font-size:12px; padding-left:20px; margin:6px 0; }
-#engine-v2-notice { min-height:40px; margin:0 0 8px; color:var(--accent); font-size:12px; padding:7px 12px; text-align:left; border-color:#406758; background:var(--panel); }
+#engine-v2-notice { min-height:40px; margin:0 0 8px; color:var(--accent); font-size:12px; padding:7px 12px; text-align:left; border-color:#586b9a; background:var(--panel); }
 #engine-v2-notice.has-pending { color:#eac996; border-color:#725a38; }
 .engine-v2-dialog :focus-visible,#engine-v2-notice:focus-visible,#engine-v2-open:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 @media(max-width:540px) {

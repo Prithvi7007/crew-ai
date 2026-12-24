@@ -161,28 +161,7 @@ class AutonomousReadJobTests(unittest.TestCase):
         cached['result']['structuredContent']['state']='succeeded'
         self.assertFalse(operations.fresh_status_read(cached,{'job_id':'j123'},status,[status]))
 
-    @unittest.skipUnless(SDK,'Run on complete V2 SDK')
-    def test_natural_named_status_uses_literal_job_identity(self):
-        status=self.status()
-        request='Call the native Developer BOX job_status tool for job ID j123. Return the current receipt.'
-        plan=operations.catalog_mentions(request,[status])
-        from engine_v2 import adaptive
-        catalog={status.tool.alias:status}
-        args=adaptive.current_arguments(request,catalog,plan['tools'])
-        self.assertEqual(args,{status.tool.alias:{'job_id':'j123'}})
-        row={'id':'g1','source':request,'goal':'Read job status','alias':status.tool.alias,
-             'arguments':{'job_id':'wrong'},'depends_on':[]}
-        payload={'objectives':[row],'answer_requirements':[],
-                 'scope':{'servers':[],'read_only':True,'wait_for_jobs':True}}
-        accepted=adaptive.admit_proposal(request,payload,catalog,[status],[],[status.tool.server_id])
-        self.assertEqual(accepted['steps'][0]['arguments'],{'job_id':'j123'})
-        self.assertFalse(adaptive.current_arguments('Call job_status without specifying job ID.',catalog,plan['tools']))
 
-    def test_directed_read_repair_scope_and_risk(self):
-        a=self.status();b=self.status('other');w=tool()
-        from engine_v2 import adaptive
-        plan={'read_only':True,'servers':['box']}
-        self.assertEqual(adaptive.scoped_tools(plan,[a,b,w]),(a,))
 
     def test_receipt_rendering_preserves_json_and_fence_boundaries(self):
         raw={'content':[{'type':'text','text':json.dumps({'head_sha':'abc','base_sha':'def'})}]}

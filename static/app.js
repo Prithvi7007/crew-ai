@@ -241,6 +241,45 @@ function renderTurnEvidence(row,evidence) {
   }
   updatePresentationNotice(row);
 }
+// Public execution milestones only. No hidden thinking text, tool arguments,
+// model output fragments, or provider credentials are added to this timeline.
+function renderWorkActivity(output,run) {
+  const live=['queued','running','awaiting_approval'].includes(run.state);
+  const events=Array.isArray(run.activity)?run.activity.filter(e=>Number.isInteger(e.seq)&&typeof e.step==='string'):[];
+  if(!live&&!events.length)return;
+  let details=output.element.querySelector(':scope > .work-activity');
+  if(!details){
+    details=document.createElement('details');details.className='work-activity';details.open=live;
+    const summary=document.createElement('summary');
+    const indicator=document.createElement('span');indicator.className='work-indicator';indicator.setAttribute('aria-hidden','true');
+    const label=document.createElement('span');label.className='work-label';
+    summary.append(indicator,label);
+    const list=document.createElement('ol');list.className='work-steps';
+    details.append(summary,list);output.element.insertBefore(details,output.body);
+  }
+  const p=run.model_progress;
+  const phase=run.state==='awaiting_approval'?'Waiting for your approval':
+    run.state==='queued'?'Waiting for inference slot':
+    run.state==='running'?(p?.thinking_chars>0 && !p?.visible_chars?'Thinking…':run.progress||'Working…'):
+    run.state==='completed'?'Work activity':run.state==='cancelled'?'Work stopped':'Work activity · '+run.state;
+  const label=details.querySelector('.work-label');
+  const visible=live?phase+(p?.elapsed_s>=15?' · '+Math.floor(p.elapsed_s)+'s':''):phase+(events.length?' · '+events.length+' steps':'');
+  if(label.textContent!==visible)label.textContent=visible;
+  const wasLive=details.dataset.live==='true';
+  details.dataset.live=String(live);
+  details.dataset.state=run.state;
+  if(wasLive&&!live)details.open=false;
+  const list=details.querySelector('.work-steps');
+  const signature=JSON.stringify(events);
+  if(list.dataset.signature!==signature){
+    const items=events.map(e=>{
+      const li=document.createElement('li');li.textContent=e.step;return li;
+    });
+    list.replaceChildren(...items);
+    list.dataset.signature=signature;
+    if(live&&details.open)list.scrollTop=list.scrollHeight;
+  }
+}
 function turn(role, text = '') {
   const element = document.createElement('article');
   element.className = `turn ${role}`;
@@ -339,6 +378,12 @@ $('new').onclick = () => {
 $('messages').addEventListener('click', event => {
   if (event.target.dataset.prompt) $('prompt').value = event.target.dataset.prompt;
 });
+// Public product names are presentation-only; API payloads retain exact provider IDs.
+const publicModelNames=new Map([['qwen4:latest','M3'],['qwen4','M3']]);
+function modelDisplayName(id) {
+  return publicModelNames.get(String(id||'').toLowerCase()) || 'Other model';
+}
+globalThis.CrewModelLabel=modelDisplayName;
 function populateModels(models) {
   const list = [...models].sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity));
   const selected = $('model').value;
@@ -347,7 +392,7 @@ function populateModels(models) {
   for (const model of list) {
     const option = document.createElement('option');
     option.value = model.name;
-    option.textContent = model.name;
+    option.textContent = modelDisplayName(model.name);
     $('model').append(option);
   }
   if (list.some(model => model.name === selected)) $('model').value = selected;
@@ -376,7 +421,7 @@ function renderActivity(inference) {
   for (const request of requests) {
     const row = document.createElement('li');
     const label = document.createElement('span');
-    label.textContent = `${request.kind === 'development' ? 'Coding task' : 'Chat'} · ${request.model} · ${request.state}`;
+    label.textContent = `${request.kind === 'development' ? 'Coding task' : 'Chat'} · ${modelDisplayName(request.model)} · ${request.state}`;
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.textContent = request.state === 'cancelling' ? 'Cancelling…' : 'Cancel';
@@ -711,13 +756,14 @@ globalThis.CrewChatUI = {
     }
     const evidenceKey=JSON.stringify(run.evidence || {});
     if(durableView.evidenceKey!==evidenceKey){
-      for(const child of [...output.element.children].slice(2))if(!child.classList.contains('write-proposal-evidence'))child.remove();
+      for(const child of [...output.element.children].slice(1))if(child!==output.body && !child.classList.contains('write-proposal-evidence') && !child.classList.contains('work-activity'))child.remove();
       renderTurnEvidence(output,run.evidence || {});durableView.evidenceKey=evidenceKey;
     } else {
       try{globalThis.CrewResearch?.refreshApprovals(output.element);}
       catch{output.evidenceWarning=true;}
       updatePresentationNotice(output);
     }
+    renderWorkActivity(output,run);
     if(finished) {
       cid=run.conversation_id;globalThis.CrewWorkspace?.rememberChat?.(cid);updateToolbar();
       const m=run.metrics || {};
@@ -751,6 +797,7 @@ globalThis.CrewChatUI = {
     turn('user',run.request.content);
     const output=turn('assistant',run.response || 'Waiting for the inference slot…');
     globalThis.CrewResearch?.render(output.element,run.evidence);
+    renderWorkActivity(output,run);
     const details=document.createElement('details');details.append(Object.assign(document.createElement('summary'),{textContent:'Run settings and versions'}));
     const pre=document.createElement('pre');pre.textContent=JSON.stringify({id:run.id,state:run.state,settings:run.request,plan:run.plan,metrics:run.metrics,submitted_revision:run.submitted_revision,application_revision:run.application_revision},null,2);details.append(pre);output.element.append(details);
     status(`${run.state}${run.progress && ['queued','running'].includes(run.state) ? ' · '+run.progress : ''}${run.error ? ' · '+run.error : ''}${run.metrics?.done_reason==='length' ? ' · output limit reached' : ''}`);
