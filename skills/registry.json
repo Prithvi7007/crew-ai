@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "skills": [
+    {
+      "name": "data-analysis",
+      "version": "1.0.0",
+      "sha256": "4b071a2d3f5bc35d9a29d16a5fc5ae9e99df698b33879a219b22fe69ab27488c",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "evidence-research",
+      "version": "1.0.0",
+      "sha256": "c3b21f86861c8275b91c1e81248799c0966a4809d0e6714c93a531d1ad11361f",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "software-delivery",
+      "version": "1.0.0",
+      "sha256": "5b3dac057754a3e052d0e593bca475052bd9acc79550b32fe1865ff0b3e342e9",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import json
 import unittest
 from types import SimpleNamespace
-from engine_v2 import operations, adaptive
+from engine_v2 import operations
 
 
 def reviewed(name,risk='read',server='s',schema=None):
@@ -33,10 +33,7 @@ class OperationContractTests(unittest.TestCase):
         prompt='Explain how release_execute works without calling it.'
         view=[reviewed('release_execute','approval_required')]
         self.assertTrue(operations.discovery_needed(operations.catalog_mentions(prompt,view)))
-        rows,coverage,_=adaptive.proposal_parts(prompt,{'objectives':[],
-            'answer_requirements':[prompt],'scope':{'servers':[],'read_only':True,'wait_for_jobs':True}})
-        self.assertEqual(rows,{'steps':[]})
-        self.assertEqual(adaptive.named_objectives(coverage,view),{})
+        self.assertNotIn('allows_action',operations.catalog_mentions(prompt,view))
 
     def test_explicit_write_not_satisfied_by_read(self):
         step={'id':'g1','goal':'Release','server':'s','name':'release_execute','risk':'approval_required',
@@ -44,7 +41,6 @@ class OperationContractTests(unittest.TestCase):
         plan={'state':'active','steps':[step]}
         unrelated={**receipt('job_status',{'id':'abc','kind':'release','state':'succeeded'}),
                    'operation_id':'op','fingerprint':'fp'}
-        self.assertFalse(adaptive.summary(plan,{'tool_receipts':[unrelated]})['complete'])
         self.assertFalse(operations.exact_outcome(step,{'tool_receipts':[unrelated]})[0])
 
     def test_actual_terminal_status_supersedes_queued_receipt(self):
@@ -90,10 +86,8 @@ class OperationContractTests(unittest.TestCase):
         invalid=bound(receipt('job_status',{'ok':True}))
         wrong=bound(receipt('job_status',{'id':'other','kind':'release','state':'succeeded'}))
         for r in [unrelated,invalid,wrong]:
-            self.assertFalse(adaptive.summary(plan,{'tool_receipts':[r]})['complete'])
             self.assertFalse(operations.exact_outcome(step,{'tool_receipts':[r]})[0])
         good=bound(receipt('job_status',{'id':'abc','kind':'release','state':'succeeded'}))
-        self.assertTrue(adaptive.summary(plan,{'tool_receipts':[good,unrelated]})['complete'])
         self.assertIn('abc',operations.explicit_report(step,{'tool_receipts':[good,unrelated]}))
 
     def test_monitoring_releases_inference_slot(self):

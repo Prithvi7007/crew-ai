@@ -57,42 +57,28 @@ class TestWorkflow(unittest.IsolatedAsyncioTestCase):
 
 
 @unittest.skipIf(build is None,'LangGraph unavailable in SDK-only contract environment')
-class AdaptiveWorkflowTest(unittest.IsolatedAsyncioTestCase):
-    async def test_new_planner_checkpoint_precedes_dispatch_and_resumes_after_tools(self):
+class NativeWorkflowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_native_model_decides_next_step_from_tool_receipt(self):
         class Ports(FakePorts):
-            async def prepare(self):
-                return {'messages':[{'role':'user','content':'two dependent operations'}],
-                        'evidence':{},'generation':0,'adaptive_enabled':True}
+            async def model(self,state):
+                self.models+=1
+                if not self.dispatches:
+                    return {'generation':1,'pending':[{'call':'read','operation_id':'1'}]}
+                if self.dispatches==['1']:
+                    assert state['messages'][-1]['content']=='read'
+                    return {'generation':2,'pending':[{'call':'write','operation_id':'2'}]}
+                return {'answer':'verified','pending':[]}
+            def initial_adaptive_plan(self,state):
+                raise AssertionError('Retired planner must never run')
             def needs_adaptive_plan(self,state):
-                return not state.get('adaptive_plan') and bool(state.get('pending'))
-            async def plan_adaptive(self,state):
-                if not state.get('adaptive_plan'):
-                    return {'adaptive_plan':{'state':'active'},'pending':[{'call':'read','operation_id':'p1'}]}
-                if self.dispatches==['p1']:
-                    return {'pending':[{'call':'write','operation_id':'p2'}]}
-                return {'adaptive_plan':{'state':'complete'},'pending':[],'answer':'verified'}
-        port=Ports();saver=InMemorySaver();config={'configurable':{'thread_id':'adaptive'}}
+                raise AssertionError('Retired planner must never run')
+        port=Ports();saver=InMemorySaver();config={'configurable':{'thread_id':'native'}}
         graph=build(port,saver)
         await graph.ainvoke({},config,durability='sync')
         self.assertEqual((await graph.aget_state(config)).next,('approval',))
-        self.assertEqual(port.dispatches,['p1'])
+        self.assertEqual(port.dispatches,['1'])
         port.approved=True
         await build(port,saver).ainvoke(Command(resume=True),config,durability='sync')
-        self.assertEqual(port.dispatches,['p1','p2'])
-        self.assertEqual(port.finalized,['verified'])
-
-    async def test_recognized_request_enters_same_plan_before_model_selection(self):
-        class Ports(FakePorts):
-            async def prepare(self):
-                return {'messages':[{'role':'user','content':'one reviewed operation'}],
-                        'evidence':{},'generation':0,'adaptive_enabled':True}
-            def initial_adaptive_plan(self,state):return True
-            async def plan_adaptive(self,state):
-                if not self.dispatches:
-                    return {'adaptive_plan':{'state':'active'},'pending':[{'call':'read','operation_id':'p1'}]}
-                return {'adaptive_plan':{'state':'complete'},'pending':[],'answer':'verified'}
-        port=Ports();graph=build(port,InMemorySaver())
-        await graph.ainvoke({}, {'configurable':{'thread_id':'directed'}},durability='sync')
-        self.assertEqual(port.models,0)
-        self.assertEqual(port.dispatches,['p1'])
+        self.assertEqual(port.dispatches,['1','2'])
+        self.assertEqual(port.models,3)
         self.assertEqual(port.finalized,['verified'])

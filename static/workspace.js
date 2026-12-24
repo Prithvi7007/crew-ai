@@ -362,7 +362,7 @@
       const choose=node('input');choose.type='checkbox';choose.checked=compared.has(run.id);choose.setAttribute('aria-label','Compare '+run.title);
       choose.onchange=()=>{if(!current())return;choose.checked?compared.add(run.id):compared.delete(run.id);};
       const open=node('button',run.title+' · '+run.state);open.type='button';open.onclick=()=>{if(current())openRun(run.id);};
-      row.append(choose,open,node('small',run.model+' · '+new Date(run.created*1000).toLocaleString()));
+      row.append(choose,open,node('small',(globalThis.CrewModelLabel?.(run.model)||'Other model')+' · '+new Date(run.created*1000).toLocaleString()));
       if(['queued','running','awaiting_approval'].includes(run.state)) {
         const cancel=node('button','Cancel run');cancel.type='button';cancel.onclick=async()=>{
           if(!current())return;cancel.disabled=true;try{await ui.api(url('/api/runs/'+run.id+'/cancel',pid),{method:'POST'});await poll(true);}catch(e){error('runs-error',e);cancel.disabled=false;}
@@ -416,7 +416,7 @@
       for(const run of result.runs) {
         const section=node('section');section.append(node('h3',run.request.content),node('p',run.state+' · '+run.id));
         const facts=node('dl');
-        for(const [label,value] of Object.entries({Model:run.request.model,Context:run.request.context+' tokens',Output:run.request.output_tokens+' tokens',Think:run.request.think?'On':'Off',Files:run.plan.files.map(f=>f.name).join(', ')||'None',Plugins:run.plan.plugins.map(p=>p.name+' '+p.version).join(', ')||'None'})){facts.append(node('dt',label),node('dd',String(value)));}
+        for(const [label,value] of Object.entries({Model:globalThis.CrewModelLabel?.(run.request.model)||'Other model',Context:run.request.context+' tokens',Output:run.request.output_tokens+' tokens',Think:run.request.think?'On':'Off',Files:run.plan.files.map(f=>f.name).join(', ')||'None',Plugins:run.plan.plugins.map(p=>p.name+' '+p.version).join(', ')||'None'})){facts.append(node('dt',label),node('dd',String(value)));}
         section.append(facts);
         if(run.plan.instructions)section.append(node('p',run.plan.instructions));
         const details=node('details');details.append(node('summary','Inspect recorded settings and versions'),node('pre',JSON.stringify({settings:run.request,files:run.plan.files,plugins:run.plan.plugins.map(p=>({key:p.key,digest:p.digest})),context:run.evidence.context,metrics:run.metrics,error:run.error},null,2)));section.append(details);

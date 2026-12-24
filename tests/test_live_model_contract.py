@@ -18,8 +18,20 @@ MODEL = 'actual-model.gguf'
 
 def plan_payload(thinking, review=False):
     aliases = ['read_alias', 'write_alias']
-    from engine_v2.adaptive import proposal_schema
-    plan = proposal_schema(aliases, ['fixture'])
+    # Historical v0.22 payload fixture. Keep negative observer tests without
+    # importing the retired runtime planner or reintroducing it in production.
+    row={'type':'object','properties':{
+        'id':{'type':'string'},'source':{'type':'string'},'goal':{'type':'string'},
+        'alias':{'enum':['',*aliases]},'arguments':{'type':['object','null']},
+        'depends_on':{'type':'array','items':{'type':'string'}}},
+        'required':['id','source','goal','alias','arguments','depends_on'],'additionalProperties':False}
+    plan={'type':'object','properties':{
+        'objectives':{'type':'array','items':row},
+        'answer_requirements':{'type':'array','items':{'type':'string'}},
+        'scope':{'type':'object','properties':{'servers':{'type':'array','items':{'enum':['fixture']}},
+            'read_only':{'type':'boolean'},'wait_for_jobs':{'type':'boolean'}},
+            'required':['servers','read_only','wait_for_jobs'],'additionalProperties':False}},
+        'required':['objectives','answer_requirements','scope'],'additionalProperties':False}
     data = {'reviewed_tools': [
         {'alias': a, 'name': a, 'server': 'fixture', 'description': 'synthetic',
          'input_schema': {'type': 'object', 'properties': {}}} for a in aliases],

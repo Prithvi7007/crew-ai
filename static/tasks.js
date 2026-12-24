@@ -43,7 +43,7 @@
     if(saved && !models.includes(saved))models.unshift(saved);
     if(!models.length && current)models.push(current);
     const choices=$('task-model');choices.replaceChildren();
-    for(const model of models){const option=node('option',model);option.value=model;choices.append(option);}
+    for(const model of models){const option=node('option',globalThis.CrewModelLabel?.(model)||'Other model');option.value=model;choices.append(option);}
     if(!models.length){const option=node('option','No model available');option.value='';choices.append(option);}
     choices.value=saved || current || models[0] || '';
     $('task-save').disabled=busy || !choices.value;
@@ -123,7 +123,7 @@
       head.append(node('h3',task.title),badge);card.append(head);
       card.append(node('p',scheduleText(task.schedule)),node('p',task.next_run_at?'Next run: '+dateString(task.next_run_at):'No future occurrence scheduled.'));
       if(task.last_run)card.append(node('p','Latest run: '+stateName(task.last_run.status)+' · '+dateString(task.last_run.due_at)));
-      const details=node('details');details.append(node('summary','Instructions'),node('p',task.prompt),node('small',task.model));
+      const details=node('details');details.append(node('summary','Instructions'),node('p',task.prompt),node('small',globalThis.CrewModelLabel?.(task.model)||'Other model'));
       card.append(details);
       const actions=node('div',undefined,'tool-actions');
       actions.append(button('Edit',()=>fillForm(task)), button(task.enabled?'Pause':'Resume',()=>{

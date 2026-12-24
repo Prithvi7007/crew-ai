@@ -36,7 +36,7 @@ class OperatorTests(unittest.TestCase):
             c.execute("""INSERT INTO analysis_runs
                 (id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated)
                 VALUES ('run','req','finger','personal','{}',?,'awaiting_approval',1,1)""",
-                (json.dumps({'engine':'v2','workflow_version':2}),))
+                (json.dumps({'engine':'v2','workflow_version':runtime.workflow.VERSION}),))
             self.record=approval_store.ensure_pending(c,run_id='run',project_id='personal',operation_id='v2-1-0',
                 server_id='direct',tool_name='write',schema_digest='c'*64,grant_revision='grant',
                 arguments={'large':9007199254740993,'value':'exact'},connector_revision='connector')
