@@ -102,6 +102,76 @@ def admit_proposal(request,payload,catalog,tools,diagnostics,servers,*,prior=Non
             'answer_requirements':answers,'coverage_required':True}
 
 
+
+def reconciliation_basis(plan,evidence,boundary):
+    """A repeated model response is not new progress."""
+    return repair_basis({'id':'reconcile-'+boundary},evidence)
+
+
+def admit_additions(request,payload,plan,catalog,tools,diagnostics,servers,*,research=False):
+    """A delta cannot remove or change an admitted objective or its binding."""
+    proposal_parts(request,payload)
+    previous={r['source'] for r in plan.get('objective_coverage',{}).values()}
+    previous_answers=set(plan.get('answer_requirements',[]))
+    repeated={row['id'] for row in payload['objectives'] if row['source'] in previous}
+    # Tolerate echoing an unchanged anchor, but never use its new values.
+    # Accepted objectives remain authoritative. New references are resolved
+    # from actual current receipts, not unspecified old delta-local IDs.
+    filtered={**payload,'objectives':[row for row in payload['objectives']
+                if row['source'] not in previous],
+              'answer_requirements':[source for source in payload['answer_requirements']
+                if source not in previous and source not in previous_answers]}
+    if any(set(row['depends_on'])&repeated for row in filtered['objectives']):
+        raise ValueError('A reconciliation delta must not depend on an echoed accepted objective')
+    # The accepted scope is controller state, not a field the delta can rewrite.
+    filtered['scope']=plan.get('scope') or payload['scope']
+    extension=admit_proposal(request,filtered,catalog,tools,diagnostics,servers,
+                             prior_scope=plan.get('scope'),research=research)
+    prior_effects=[s for s in plan.get('steps',[]) if s.get('risk')=='approval_required']
+    # Independent reads may share broad natural-language clauses. A second
+    # effect must have its own unambiguous source, never a rewritten anchor
+    # for a previously admitted effect. Exact repeated fingerprints are also
+    # blocked at the attempt boundary, after any deferred argument binding.
+    for step in extension['steps']:
+        if step.get('risk')!='approval_required':continue
+        source=extension['objective_coverage'][step['id']]['source']
+        start=request.index(source)
+        for earlier in prior_effects:
+            other=plan.get('objective_coverage',{}).get(earlier['id'],{}).get('source')
+            if other:
+                pos=request.index(other)
+                if start<pos+len(other) and pos<start+len(source):
+                    raise ValueError('A new approval-required goal needs a distinct non-overlapping request span')
+    return extension
+
+
+def append_additions(plan,extension,basis,request,effect=None):
+    """Append validated goals without changing accepted arguments or receipts."""
+    import copy
+    incoming=copy.deepcopy(extension)
+    prefix='reconcile-'+basis[:16]+'-'
+    steps=incoming['steps']
+    for step in steps:
+        step['id']=prefix+step['id']
+        step['depends_on']=[prefix+d for d in step['depends_on']]
+        for ref in result_references(step.get('deferred_arguments')):ref['$objective']=prefix+ref['$objective']
+    ledger={prefix+k:v for k,v in incoming['objective_coverage'].items()}
+    previous=plan.get('objective_coverage',{})
+    all_ledger={**previous,**ledger}
+    if incoming['scope']!=plan.get('scope'):
+        raise ValueError('Reconciliation cannot change accepted scope')
+    if effect:
+        # At this boundary the model proposes only missing pre-effect
+        # prerequisites. Do not infer their order from clause position:
+        # "Update X, but first inspect X" is an explicit prior dependency.
+        effect['depends_on']=list(dict.fromkeys([*effect['depends_on'],*(s['id'] for s in steps)]))
+    plan['objective_coverage']=all_ledger
+    new_sources={row['source'] for row in ledger.values()}
+    plan['answer_requirements']=list(dict.fromkeys([*(a for a in plan.get('answer_requirements',[]) if a not in new_sources),
+                                                   *incoming['answer_requirements']]))
+    plan['steps'].extend(steps)
+    return bool(steps)
+
 def requires_synthesis(plan,evidence):
     """Default natural content reads to synthesis, not receipt-only output.
 
@@ -598,6 +668,12 @@ def eligible_attempt(step,plan,evidence):
     ever become eligible; dispatch still requires a new approval.
     """
     fp=step.get('fingerprint')
+    if step.get('risk')=='approval_required' and fp and any(
+            a['goal']!=step['id'] and a['fingerprint']==fp for a in plan.get('attempts',[])):
+        # An added/reworded objective cannot obtain another approval for the
+        # same attempted effect. Only the original goal can repair a known
+        # failed effect under the existing fresh-approval policy.
+        return False
     previous=[a for a in plan.get('attempts',[]) if a['goal']==step['id'] and a['fingerprint']==fp]
     if not previous:return True
     if step.get('risk')!='approval_required':return False

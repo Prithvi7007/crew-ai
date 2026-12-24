@@ -395,9 +395,39 @@ def run_browser(profile,stage,port,previous,sid,check_row):
                 check(any(unpack(r['result']).get('id')==identity and unpack(r['result']).get('state')=='succeeded' for r in receipts(status_run,'job_status')),'Natural named status request failed')
                 check(not receipts(status_run,'verify_pull_request_ci') and not rows(status_rid),'Status request initiated new work')
                 check(status_run['evidence'].get('adaptive_plan',{}).get('complete') is True,'Natural job status bypassed unified planning')
-                expect(page.locator('.turn.assistant .body code').last).to_contain_text('head_sha',timeout=30000)
-                result['natural_status_'+str(thinking).lower()]={'run':status_rid,'model_contract':evidence_since(TRACE,offset,thinking)}
-                print('PASS literal JSON receipt and natural job ID status thinking='+str(thinking),flush=True)
+                status_receipts=receipts(status_run,'job_status')
+                check(len(status_receipts)==1,'Natural status missing or duplicate read receipt')
+                status_data=unpack(status_receipts[0]['result'])
+                status_output=json.loads(status_data['output'])
+                check(status_output==json.loads(stage.wait(identity)['output']) and
+                      status_output['head_sha']==pub['head_sha'],'Natural status provider revision mismatch')
+                import re
+                outcome=re.compile(r'\b(succeeded|success|successful|passing|passed)\b',re.I)
+                response=status_run['response']
+                check(identity in response and pub['head_sha'] in response and outcome.search(response),'Natural answer omitted verified job, outcome or revision')
+                expect(page.locator('#send')).to_be_enabled(timeout=90000)
+                natural_body=page.locator('.turn.assistant .body').last
+                expect(natural_body).to_contain_text(identity,timeout=30000)
+                expect(natural_body).to_contain_text(pub['head_sha'],timeout=30000)
+                expect(natural_body).to_contain_text(outcome,timeout=30000)
+                result['natural_status_'+str(thinking).lower()]={'run':status_rid,'model_contract':evidence_since(TRACE,offset,thinking,require_catalog=True)}
+                exact_rid=exact('job_status',{'job_id':identity},thinking)
+                exact_run=wait(exact_rid)
+                exact_receipts=receipts(exact_run,'job_status')
+                check(len(exact_receipts)==1,'Missing or duplicate exact status receipt')
+                exact_data=unpack(exact_receipts[0]['result'])
+                check(exact_data.get('id')==identity and exact_data.get('state')=='succeeded','Exact status terminal outcome mismatch')
+                check(not rows(exact_rid) and all(r.get('tool_name')=='job_status' and r.get('server_id')==sid for r in exact_run['evidence'].get('tool_receipts',[]) if r.get('status') in ('returned','provider_acknowledged')),'Exact status initiated unexpected operation')
+                exact_output=json.loads(exact_data['output'])
+                check(exact_output==status_output,'Exact receipt output changed from provider')
+                expect(page.locator('#send')).to_be_enabled(timeout=90000)
+                exact_body=page.locator('.turn.assistant .body').last
+                expect(exact_body).to_contain_text(identity,timeout=30000)
+                literal=exact_body.locator('pre code').filter(has_text=pub['head_sha'])
+                expect(literal).to_have_count(1,timeout=30000)
+                check(json.loads(literal.inner_text())==exact_output,'Literal UI JSON differs from exact provider output')
+                result['exact_status_'+str(thinking).lower()]={'run':exact_rid,'provider_job':identity,'head_sha':pub['head_sha'],'literal_provider_json_verified':True}
+                print('PASS natural status and exact literal provider JSON thinking='+str(thinking),flush=True)
             # Provider lifecycle safeguards remain intact. A published source is
             # immutable; a new trusted check is not a way to bypass that state.
             rid=exact('workspace_check',{'workspace_id':w,'command':CHECK})

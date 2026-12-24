@@ -25,7 +25,11 @@ def plan_payload(thinking, review=False):
          'input_schema': {'type': 'object', 'properties': {}}} for a in aliases],
         'request': 'secret prompt must not appear in trace'}
     if review:
-        data['draft_plan'] = {'objectives': [], 'answer_requirements': [], 'scope': {}}
+        data.update(reconciliation_boundary='completion',
+                    accepted_objectives=[{'id':'g1','source':'secret prompt','goal':'Read'}],
+                    observed_plan={'steps':[{'id':'g1','state':'complete'}]},
+                    current_receipts=[{'tool':'read','status':'returned','result':{'value':'fixture'}}],
+                    next_effect=None)
     return {'model': '/model/' + MODEL, 'chat_template_kwargs': {'enable_thinking': thinking},
             'response_format': {'type': 'json_schema', 'schema': plan},
             'messages': [{'role': 'user', 'content': json.dumps(data)}]}

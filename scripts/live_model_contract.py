@@ -42,14 +42,19 @@ def _catalog_contract(payload):
 
 
 def _review_request(payload):
+    """Recognize actual progressive reconciliation, never a draft rewrite."""
     try:
-        draft = json.loads(payload['messages'][-1]['content'])['draft_plan']
-        return (isinstance(draft, dict) and set(draft) ==
-                {'objectives', 'answer_requirements', 'scope'} and
-                isinstance(draft['objectives'], list))
+        data=json.loads(payload['messages'][-1]['content'])
+        boundary=data['reconciliation_boundary']
+        ledger=data['accepted_objectives']
+        observed=data['observed_plan']
+        receipts=data['current_receipts']
+        return (boundary in ('effect','completion') and isinstance(ledger,list)
+                and bool(ledger) and isinstance(observed,dict)
+                and isinstance(observed.get('steps'),list) and isinstance(receipts,list)
+                and (bool(receipts) if boundary=='completion' else isinstance(data['next_effect'],dict)))
     except (KeyError, TypeError, ValueError, IndexError):
         return False
-
 
 def request_metadata(payload, model_filename):
     """Retain only booleans, never prompts, credentials, schemas or output."""
@@ -112,6 +117,6 @@ def evidence_since(trace, offset, thinking, *, require_catalog=False):
     native = sum(row['native_tools'] for row in matching)
     reviews = sum(row['plan_review'] for row in matching)
     if require_catalog and (not reviews or catalog <= reviews):
-        raise ValueError('No completed proposal and review bound to the reviewed catalog in the tested run')
+        raise ValueError('No completed proposal and observation reconciliation bound to the reviewed catalog in the tested run')
     return {'thinking': thinking, 'completed_requests': len(matching),
             'reviewed_catalog_plans': catalog, 'plan_reviews': reviews, 'native_tool_requests': native}

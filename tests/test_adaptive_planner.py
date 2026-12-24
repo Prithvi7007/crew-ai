@@ -473,3 +473,46 @@ class CanonicalOutcomeTests(unittest.TestCase):
         self.assertIsNone(adaptive.resolve_arguments(b,plan,{'tool_receipts':[{**receipt,'operation_id':'other'}]}))
         rows['steps'][1]['depends_on']=[]
         with self.assertRaises(ValueError):adaptive.validate(rows,catalog)
+
+
+class ProgressiveReconciliationTests(unittest.TestCase):
+    def test_delta_preserves_accepted_objectives_and_holds_effect_for_missing_read(self):
+        request='Inspect the resource, then update it.'
+        effect={'id':'write','goal':'Update','alias':'write','arguments':{'value':1},'risk':'approval_required',
+                'depends_on':[],'operation_id':None}
+        plan={'steps':[effect],'scope':{'servers':[],'read_only':False,'wait_for_jobs':True},
+              'objective_coverage':{'write':{'source':'update it','goal':'Update'}},'answer_requirements':[]}
+        read={'id':'read','goal':'Inspect','alias':'read','arguments':{},'risk':'read','depends_on':[]}
+        delta={'steps':[read],'scope':plan['scope'],
+               'objective_coverage':{'read':{'source':'Inspect the resource','goal':'Inspect'}},'answer_requirements':[]}
+        self.assertTrue(adaptive.append_additions(plan,delta,'a'*64,request,effect))
+        added=plan['steps'][1]
+        self.assertEqual(effect['arguments'],{'value':1})
+        self.assertEqual(effect['depends_on'],[added['id']])
+        self.assertEqual(adaptive.next_step(plan,{}),added)
+        self.assertEqual(plan['objective_coverage']['write']['source'],'update it')
+        self.assertEqual(len(plan['objective_coverage']),2)
+
+    def test_reconciliation_is_keyed_to_receipts_not_model_wording(self):
+        plan={'steps':[]}
+        a=adaptive.reconciliation_basis(plan,{},'completion')
+        self.assertEqual(a,adaptive.reconciliation_basis({**plan,'reason':'different model wording'}, {},'completion'))
+        self.assertNotEqual(a,adaptive.reconciliation_basis(plan,{'tool_receipts':[{
+            'server_id':'fixture','tool_name':'read','fingerprint':'fp','status':'returned',
+            'result':{'structuredContent':{'value':1}}}]},'completion'))
+
+    def test_prerequisite_after_effect_phrase_is_still_before_approval(self):
+        request='Update the resource, but first inspect it.'
+        effect={'id':'write','goal':'Update','alias':'write','arguments':{},'risk':'approval_required','depends_on':[]}
+        scope={'servers':[],'read_only':False,'wait_for_jobs':True}
+        plan={'steps':[effect],'scope':scope,'objective_coverage':{'write':{'source':'Update the resource','goal':'Update'}},'answer_requirements':[]}
+        read={'id':'read','goal':'Inspect','alias':'read','arguments':{},'risk':'read','depends_on':[]}
+        extension={'steps':[read],'scope':scope,'objective_coverage':{'read':{'source':'first inspect it','goal':'Inspect'}},'answer_requirements':[]}
+        self.assertTrue(adaptive.append_additions(plan,extension,'b'*64,request,effect))
+        self.assertEqual(adaptive.next_step(plan,{}),plan['steps'][1])
+
+    def test_new_goal_id_cannot_replay_attempted_effect(self):
+        step={'id':'reconcile-new','risk':'approval_required','fingerprint':'same'}
+        plan={'attempts':[{'goal':'original','fingerprint':'same','operation_id':'original-op'}]}
+        self.assertFalse(adaptive.eligible_attempt(step,plan,{}))
+        self.assertTrue(adaptive.eligible_attempt({**step,'fingerprint':'different'},plan,{}))
