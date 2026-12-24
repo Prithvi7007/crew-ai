@@ -87,6 +87,13 @@ def assert_useful_answer(case_id, calls, approved, answer, evidence):
     assert any(s.get("action") == "activate" for s in evidence.get("skill_activity", [])) or evidence.get("skill_exposure"), "No verified skill guidance exposure"
     if case_id == "open_partial":
         assert "boise" in answer.casefold() and re.search(r"(?<!\d)83(?:\.00)?(?!\d)", answer), "Missing exact-date Boise fare"
+        # A known contradictory synthesis passed the original presence check.
+        # This guards that explicit blanket denial, not alternate phrasing or
+        # appropriate uncertainty about other fares. Full semantic review still applies.
+        assert not re.search(
+            r"\b(?:none\s+exactly\s+for|no\s+(?:matching|exact[- ]date)\s+fares?\s+(?:for|on))\s+"
+            r"(?:february\s+4(?:,?\s+2027)?|2027-02-04)\b", answer, re.IGNORECASE
+        ), "Blanket denial contradicts exact-date Boise fare"
     # The retained full answer must also receive semantic review: exact-date
     # vs adjacent-date evidence, null quote vs no flight, and no invented facts.
     # Avoid forcing a particular sentence or model-selected read sequence.

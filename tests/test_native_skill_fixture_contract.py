@@ -49,6 +49,18 @@ class TestTravelFixture(unittest.TestCase):
                     "skill_exposure": ["evidence-research"]}
         assert_useful_answer("open_partial", calls, [], "Boise is $83 on February 4.", evidence)
 
+    def test_partial_answer_must_not_deny_its_own_exact_date_match(self):
+        calls = [call("destination_scan", origin="PDX")]
+        evidence = {"grounding_review": {"presentation": "useful", "sections": [{"text": "Supported"}]},
+                    "skill_exposure": ["evidence-research"]}
+        with self.assertRaisesRegex(AssertionError, "Blanket denial contradicts"):
+            assert_useful_answer("open_partial", calls, [],
+                "Three fares were returned, but none exactly for February 4, 2027. "
+                "Boise on February 4, 2027 is $83.", evidence)
+        assert_useful_answer("open_partial", calls, [],
+            "Boise on February 4, 2027 is $83. None of the other returned fares "
+            "match that date; live availability is unknown.", evidence)
+
     def test_unrelated_or_mutating_calls_rejected(self):
         scan = call("destination_scan", origin="PDX")
         for extra in (call("workspace_inspect", workspace="Cedar"),
