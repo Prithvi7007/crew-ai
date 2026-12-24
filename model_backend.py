@@ -121,7 +121,9 @@ async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format
             except httpx.HTTPError as error:
                 raise ModelFailure(type(error).__name__,stage,time.monotonic()-started) from None
         if not complete:raise ModelFailure('IncompleteModelStream',stage,time.monotonic()-started)
-        if not text and not calls:raise ModelFailure('NoVisibleOutput',stage,time.monotonic()-started,recoverable=False)
+        if not text and not calls:
+            kind=('StructuredOutputBudgetExhausted' if format_schema is not None and data.get('done_reason') in ('length','max_tokens') else 'NoVisibleOutput')
+            raise ModelFailure(kind,stage,time.monotonic()-started,recoverable=False)
     except ModelFailure as error:
         LOG.warning('Model inference failure: %s; chunks=%d visible_chars=%d reasoning_chars=%d tool_events=%d',error,chunks,visible_chars,thinking_chars,tool_events)
         raise
@@ -136,10 +138,45 @@ async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format
 
 async def complete_json(ollama,req,messages,schema,output_tokens,*,think=False):
     """Small memory maintenance calls use the selected model and inherited context."""
+    started=time.monotonic()
     result=None
     async for item in stream_turn(ollama,req,messages,format_schema=schema,output_tokens=output_tokens,think=think):
         if item['type']=='model_result':result=item
     if result is None or result['tool_calls']:raise ValueError('Memory maintenance returned an invalid result')
-    data=json.loads(result['text'])
+    try:data=json.loads(result['text'])
+    except json.JSONDecodeError:
+        if result.get('done_reason') in ('length','max_tokens'):
+            raise ModelFailure('StructuredOutputBudgetExhausted','receiving model output',time.monotonic()-started,recoverable=False) from None
+        raise
     if not isinstance(data,dict):raise ValueError('Structured output must be a JSON object')
     return data,result['metrics']
+
+
+async def planning_json(ollama,req,messages,schema,output_tokens,*,think=False,max_output_tokens=None,on_failure=None):
+    """Recover inference-only calls without replaying validated planning work.
+
+    No external tool can execute here. A transient failure gets one replay at
+    the same budget; verified token exhaustion can advance the internal budget
+    within the caller's remaining context. Never switch model or thinking mode.
+    A persistent or non-recoverable failure propagates with its real cause.
+    """
+    budget=output_tokens
+    ceiling=max(budget,max_output_tokens or budget)
+    replayed=set()
+    while True:
+        try:
+            return await complete_json(ollama,req,messages,schema,budget,think=think)
+        except ModelFailure as error:
+            next_budget=budget
+            if error.kind=='StructuredOutputBudgetExhausted':
+                next_budget=min(ceiling,max(budget+1,budget*2))
+                retry=next_budget>budget
+            elif error.recoverable or error.kind=='NoVisibleOutput':
+                retry=budget not in replayed
+                replayed.add(budget)
+            else:
+                retry=False
+            if on_failure:
+                on_failure(error,budget,next_budget if retry else None)
+            if not retry:raise
+            budget=next_budget

@@ -1,8 +1,7 @@
-"""Live operation contracts and asynchronous job receipts.
+"""Exact call binding, catalog discovery hints, and actual provider receipts.
 
-The contract never dispatches a write. It only prevents a model from turning
-an explicitly requested tool action into unsupported prose. Monitoring may
-use a currently reviewed, uniquely identified read-only status capability.
+Natural language objectives and their completion belong to the adaptive plan.
+These helpers never infer obligations or permissions from prose.
 """
 import hashlib
 import json
@@ -11,39 +10,35 @@ import re
 ACTIVE=frozenset(('queued','pending','running','in_progress','starting','initializing'))
 TERMINAL=frozenset(('succeeded','success','failed','error','interrupted','cancelled','canceled','completed','timed_out'))
 IDENTITY=re.compile(r'^[A-Za-z0-9_-]{1,128}$')
-VERB=re.compile(r'\b(?:invoke|call|run|execute|use|poll|trigger|prepare|check|fetch|read|verify|monitor)\b',re.I)
-NEGATION=re.compile(r"\b(?:do not|don't|never|without|avoid)\s+",re.I)
-DIRECTED=re.compile(r'\b(?:invoke|call|use|using|via|with)\b[^\n.!?]{0,150}\b(?:MCP|connector|native tool|connected tool|tool)\b',re.I)
-MUTATION=re.compile(r'\b(?:create|edit|modify|write|publish|merge|deploy|release|rollback|update|delete|install|submit|send|execute|activate|prepare.*approval)\b',re.I)
-
-
 def _named(text,name):
     return bool(name and re.search(r'(?<![\w])'+re.escape(name)+r'(?![\w])',text,re.I))
 
 
-def contract(request,tools,diagnostics=(),connector_names=()):
-    """Recognize explicit names from actual catalog, not per-app keyword routes."""
-    # Negative instructions are never a reason to call the named tool.
-    clauses=[x for x in re.split(r'[.!?;,\n]|\bbut\b|\band\s+(?=(?:do not|never|avoid|don.t)\b)',request,flags=re.I)
-             if VERB.search(x) and not NEGATION.search(x)]
-    required=[]
-    for tool in tools:
-        row=tool.tool
-        if any(_named(x,row.name) or _named(x,row.alias) for x in clauses):
-            required.append({'server':row.server_id,'name':row.name,'alias':row.alias,'risk':tool.grant.risk})
-    for diagnostic in diagnostics:
-        if diagnostic.name and any(_named(x,diagnostic.name) for x in clauses) and not any(r['name']==diagnostic.name and r['server']==diagnostic.server_id for r in required):
-            required.append({'server':diagnostic.server_id,'name':diagnostic.name,'alias':None,'risk':'unavailable'})
-    matched={name for name in connector_names if name and any(re.search(r'(?<!\w)'+r'[\s_-]+'.join(map(re.escape,name.split('-')))+r'(?!\w)',clause,re.I) for clause in clauses)}
-    servers=sorted({server for name in matched for server in connector_names[name]}) if isinstance(connector_names,dict) else []
-    directed=bool(required or matched or any(DIRECTED.search(x) for x in clauses))
-    broad_action=bool(directed and (not required and any(MUTATION.search(x) for x in clauses) or matched and any(re.search(r'\b(?:to|and|then)\s+(?:create|edit|modify|write|publish|merge|deploy|release|rollback|update|delete|install|submit|send|execute|activate)\b',x,re.I) for x in clauses)))
-    action=any(r['risk']=='approval_required' for r in required) or broad_action
-    job_id=re.search(r'\bjob[ _-]+id\s*(?:[:=]\s*)?[`"\']?([A-Za-z0-9_-]{3,128})',request,re.I)
-    workspace=re.search(r'\bworkspace_id\s*(?:[:=]\s*)?[`"\']?([A-Za-z0-9_-]{3,128})',request,re.I)
-    return {'requires_live':directed,'allows_action':bool(action),'required':required,
-        'servers':servers,'broad_action':broad_action,'job_id':job_id.group(1) if job_id else None,'workspace_id':workspace.group(1) if workspace else None}
+def _service_named(text, name):
+    # Resolve spelling separators in either direction, rather than guessing
+    # a service name from a URL. Match whole labels, not fuzzy substrings.
+    parts = re.split(r'[\s_-]+', name.strip())
+    return bool(parts and all(parts) and re.search(
+        r'(?<!\w)' + r'[\s_-]+'.join(map(re.escape, parts)) + r'(?!\w)', text, re.I))
 
+
+def catalog_mentions(request,tools,diagnostics=(),connector_names=()):
+    """Literal catalog references for discovery only; never classify intent."""
+    named=[]
+    for g in tools:
+        row=g.tool
+        if _named(request,row.name) or _named(request,row.alias):
+            named.append({'server':row.server_id,'name':row.name,'alias':row.alias,'risk':g.grant.risk})
+    for d in diagnostics:
+        if d.name and _named(request,d.name) and not any(n['name']==d.name and n['server']==d.server_id for n in named):
+            named.append({'server':d.server_id,'name':d.name,'alias':None,'risk':'unavailable'})
+    matched={name for name in connector_names if name and _service_named(request,name)}
+    servers=sorted({server for name in matched for server in connector_names[name]}) if isinstance(connector_names,dict) else []
+    return {'tools':named,'servers':servers,'connector_reference':bool(re.search(r'\b(?:MCP|connector)s?\b',request,re.I))}
+
+
+def discovery_needed(hints):
+    return bool(hints.get('tools') or hints.get('servers') or hints.get('connector_reference'))
 
 
 # A deliberately narrow, documented exact-call form. The current user message
@@ -121,35 +116,8 @@ def bind_call(g,args):
         return block("The reviewed input schema or supplied arguments could not be validated. Inspect the current tool schema.")
     binding={'server_id':row.server_id,'tool_name':row.name,'schema_digest':row.schema_digest,
              'connector_revision':g.connection_revision,'grant_revision':g.grant.revision}
-    plan={'requires_live':True,'allows_action':g.grant.risk=='approval_required',
-          'required':[{'server':row.server_id,'name':row.name,'alias':row.alias,'risk':g.grant.risk}],
-          'servers':[row.server_id],'broad_action':False,
-          'workspace_id':args.get('workspace_id') if isinstance(args.get('workspace_id'),str) else None,
-          'job_id':args.get('job_id') if isinstance(args.get('job_id'),str) else None}
-    return {'status':'ready','name':row.name,'binding':binding,'plan':plan,
+    return {'status':'ready','name':row.name,'binding':binding,'expects_job_snapshot':is_job_reader(g),
             'call':{'id':'exact-1','function':{'name':row.alias,'arguments':args}}}
-
-
-def single_requested_tool(request,plan,tools):
-    """A fallback only for an imperative naming exactly one current native tool.
-    Questions, examples, multi-tool contracts and negative requests remain in
-    normal model planning. This function resolves identity, never arguments.
-    """
-    if not re.match(r'^\s*(?:invoke|call|run|execute)\b',request,re.I) or plan.get('broad_action'):
-        return None
-    required=plan.get('required',[])
-    if len(required)!=1 or required[0].get('risk')=='unavailable':return None
-    n=required[0]
-    # The initial imperative must explicitly name the target before a sentence
-    # break; later quoted instructions or examples cannot select another tool.
-    first=re.split(r'[.!?;\n]',request,maxsplit=1)[0]
-    if not any(_named(first,name) for name in (n.get('name'),n.get('alias'))):return None
-    if any(NEGATION.search(c) and any(_named(c,name) for name in (n.get('name'),n.get('alias')))
-           for c in re.split(r'[.!?;\n]',request)):
-        return None
-    candidates=[g for g in tools if (g.tool.server_id,g.tool.name,g.tool.alias)==(n['server'],n['name'],n['alias'])]
-    return candidates[0] if len(candidates)==1 else None
-
 
 
 def arguments_explicit(request,args):
@@ -168,47 +136,6 @@ def arguments_explicit(request,args):
         return False
     try:return type(args) is dict and present(args)
     except (ValueError,TypeError,RecursionError):return False
-
-
-def status_literal(request,plan,tools):
-    """Resolve a named read status with one user-supplied job ID.
-
-    This is not a connector-specific route: only the unique live reviewed
-    status schema qualifies. Never infer a job identity from history.
-    """
-    selected=single_requested_tool(request,plan,tools)
-    identity=plan.get('job_id')
-    if not selected or not identity or not IDENTITY.fullmatch(identity):return None
-    status=monitor_tool(tools,selected.tool.server_id)
-    if status is not selected:return None
-    return bind_call(selected,{'job_id':identity})
-
-
-def scoped_tools(plan,tools):
-    """Restrict a directed operation to its reviewed connector(s) and risk."""
-    servers=set(plan.get('servers',[]))|{r['server'] for r in plan.get('required',[])}
-    return tuple(g for g in tools if (not servers or g.tool.server_id in servers)
-                 and (plan.get('allows_action') or g.grant.risk=='read'))
-
-
-def planning_tools(plan,tools,evidence,*,allow_action=False):
-    """Repair a scoped current operation; never retry a failed/rejected tool.
-
-    Mutations must be explicitly requested and go through the same exact
-    approval gate. A repair cannot repeat an already acknowledged mutation.
-    """
-    if not plan.get('requires_live') or not (plan.get('servers') or plan.get('required')):return ()
-    failed={a.get('tool') for a in evidence.get('external_attempts',[])
-            if a.get('status') in ('blocked','error','unacknowledged')}
-    attempted={(r.get('server_id'),r.get('tool_name')) for r in evidence.get('tool_receipts',[])
-               if r.get('risk')=='approval_required'}
-    return tuple(g for g in scoped_tools(plan,tools) if g.tool.name not in failed and
-                 (g.grant.risk=='read' or (allow_action and plan.get('allows_action')
-                  and (g.tool.server_id,g.tool.name) not in attempted)))
-
-
-def read_planning_tools(plan,tools,evidence):
-    return planning_tools(plan,tools,evidence)
 
 
 def fresh_status_read(cached,args,granted,tools):
@@ -275,6 +202,32 @@ def call_fingerprint(server,name,args):
                                     ensure_ascii=False,allow_nan=False).encode()).hexdigest()
 
 
+def local_disposition(operation,evidence):
+    """Backend identity-bound approval/dispatch events are not provider receipts."""
+    op=operation.get('operation_id');fp=operation.get('fingerprint')
+    if not op or not fp:return None
+    def matches(row):
+        return (row.get('operation_id')==op and row.get('fingerprint')==fp
+            and row.get('server_id')==operation.get('server')
+            and row.get('tool_name')==operation.get('name'))
+    for row in reversed(evidence.get('external_attempts',[])):
+        if matches(row) and row.get('operation_state'):
+            return row['operation_state']
+    waiting=evidence.get('operation_waiting') or {}
+    if matches(waiting):return waiting.get('operation_state')
+    return None
+
+
+def objective_outcome(operation,evidence):
+    """Separate completed conversational response from actual external outcome."""
+    local=local_disposition(operation,evidence)
+    if local in ('denied','cancelled','unknown'):return local
+    complete,job=exact_outcome(operation,evidence)
+    if complete:return 'satisfied'
+    if (job and job['state'] in ACTIVE) or local=='awaiting_approval':return 'pending'
+    return 'unsatisfied'
+
+
 def repeat_blocked(evidence,server,fingerprint):
     """Avoid blindly replaying a failed mutation within one run.
 
@@ -283,7 +236,7 @@ def repeat_blocked(evidence,server,fingerprint):
     success for a different job; it still needs a fresh exact approval.
     """
     if any(a.get('fingerprint')==fingerprint and a.get('status')=='blocked'
-           and 'User rejected this operation' in str(a.get('reason',''))
+           and (a.get('operation_state')=='denied' or 'User rejected this operation' in str(a.get('reason','')))
            for a in evidence.get('external_attempts',[])):
         return True
     failed=False
@@ -304,12 +257,10 @@ def repeat_blocked(evidence,server,fingerprint):
     return failed
 
 
-def failure_details(plan,evidence):
+def failure_details(evidence):
     """Render actual failure/availability, not an unsupported success claim."""
-    required={r['name'] for r in plan.get('required',[])}
     lines=[]
     for attempt in evidence.get('external_attempts',[]):
-        if required and attempt.get('tool') not in required:continue
         if attempt.get('status') in ('blocked','error','unacknowledged','no_result'):
             reason=provider_error({'error':attempt.get('reason','')})
             if reason:
@@ -317,26 +268,43 @@ def failure_details(plan,evidence):
     return '\n\n'.join(dict.fromkeys(lines))
 
 
-def explicit_report(plan,evidence):
-    """One exact call concludes from current receipts, including failures.
-    No second model turn can reinterpret the call or replay a mutation.
-    """
-    actual=report(evidence,plan) if not missing(plan,evidence) else ''
-    if actual:
-        diagnostic=failure_details({},evidence)
-        return actual+('\n\nProvider or access diagnostics:\n'+diagnostic if diagnostic else '')
-    required=plan.get('required',[])
-    for r in evidence.get('tool_receipts',[]):
-        if not missing(plan,evidence) and _actual(r) and any(n['name']==r.get('tool_name') and n['server']==r.get('server_id') for n in required):
-            # Non-job acknowledgements are not proof of an external effect.
-            result=r.get('result',{})
-            if r.get('risk')=='approval_required':
-                title='Provider acknowledged the exact operation'
-            else:title='Provider returned the exact requested result'
-            return title+' ['+r['label']+'].\n\nProvider receipt:\n\n'+literal_output(receipt_payload(result))
-    reason=failure_details(plan,evidence)
+def exact_receipt(operation,evidence):
+    """Locate this exact dispatch, never a different call of the same tool."""
+    return next((r for r in reversed(evidence.get('tool_receipts',[]))
+        if _actual(r) and r.get('operation_id')==operation.get('operation_id')
+        and operation.get('fingerprint') and r.get('fingerprint')==operation['fingerprint']
+        and r.get('server_id')==operation.get('server') and r.get('tool_name')==operation.get('name')),None)
+
+
+def exact_outcome(operation,evidence):
+    receipt=exact_receipt(operation,evidence)
+    if not receipt:return False,None
+    job=job_snapshot(receipt.get('result'))
+    args=operation.get('arguments') or {}
+    if operation.get('expects_job_snapshot') and not job:return False,None
+    if job:
+        if args.get('job_id') and job['id']!=args['job_id']:return False,None
+        if args.get('workspace_id') and job.get('workspace')!=args['workspace_id']:return False,None
+        latest=jobs(evidence).get((operation['server'],job['id']),job)
+        return latest['state'] in ('succeeded','success','completed'),latest
+    return True,None
+
+
+def explicit_report(operation,evidence):
+    """Render only the bound exact receipt and any monitored terminal job."""
+    receipt=exact_receipt(operation,evidence)
+    complete,job=exact_outcome(operation,evidence)
+    if receipt and job:
+        answer=report(evidence,{'servers':[operation['server']],'job_id':job['id']})
+        diagnostic=failure_details(evidence)
+        return answer+('\n\nProvider or access diagnostics:\n'+diagnostic if diagnostic else '')
+    if receipt and complete:
+        title='Provider acknowledged the exact operation' if receipt.get('risk')=='approval_required' else 'Provider returned the exact requested result'
+        return title+' ['+receipt['label']+'].\n\nProvider receipt:\n\n'+literal_output(receipt_payload(receipt.get('result',{})))
+    reason=failure_details(evidence)
     return ('No verified execution receipt was returned for the exact operation.\n\n'+reason
             if reason else 'No verified execution receipt was returned for the exact operation. It will not be automatically retried.')
+
 
 def job_snapshot(result):
     if not isinstance(result,dict) or result.get('isError') or result.get('error'):return None
@@ -359,33 +327,6 @@ def _actual(receipt):
             and isinstance(receipt.get('label'),str))
 
 
-def missing(plan,evidence):
-    receipts=evidence.get('tool_receipts',[])
-    unmet=[]
-    for need in plan.get('required',[]):
-        def matches(r):
-            if not _actual(r) or r.get('server_id')!=need['server'] or r.get('tool_name')!=need['name']:return False
-            if need.get('fingerprint') and r.get('fingerprint')!=need['fingerprint']:return False
-            job=job_snapshot(r.get('result'))
-            if need.get('terminal') and job:
-                latest=jobs(evidence).get((need['server'],job['id']),{})
-                if latest.get('state') not in ('succeeded','success','completed'):return False
-            if plan.get('job_id') and need['risk']=='read' and 'status' in need['name'].lower() and (not job or job['id']!=plan['job_id']):return False
-            if plan.get('workspace_id') and job and job.get('workspace')!=plan['workspace_id']:return False
-            return True
-        if not any(matches(r) for r in receipts):
-            unmet.append(need['name'])
-    if plan.get('requires_live') and not plan.get('required'):
-        scoped=[r for r in receipts if not plan.get('servers') or r.get('server_id') in plan['servers']]
-        if not any(_actual(r) or r.get('kind') in ('github','search') and r.get('status')=='returned' for r in scoped):
-            unmet.append('current authorized external result')
-        elif plan.get('allows_action') and not any(_actual(r) and r.get('risk')=='approval_required' for r in scoped):
-            unmet.append('requested native action')
-    if plan.get('broad_action') and plan.get('required') and not any(_actual(r) and r.get('risk')=='approval_required' and (not plan.get('servers') or r.get('server_id') in plan['servers']) for r in receipts):
-        unmet.append('requested native action')
-    return unmet
-
-
 def jobs(evidence):
     latest={}
     for receipt in evidence.get('tool_receipts',[]):
@@ -404,22 +345,22 @@ def jobs(evidence):
     return latest
 
 
+def is_job_reader(granted):
+    row=granted.tool;schema=row.input_schema
+    props=schema.get('properties',{})
+    return (granted.grant.risk=='read' and 'status' in row.name.casefold()
+            and schema.get('type')=='object' and schema.get('required')==['job_id']
+            and set(props)=={'job_id'} and props['job_id'].get('type')=='string')
+
+
 def monitor_tool(tools,server):
-    matches=[]
-    for granted in tools:
-        row=granted.tool;schema=row.input_schema
-        props=schema.get('properties',{})
-        if (row.server_id==server and granted.grant.risk=='read' and 'status' in row.name.casefold()
-                and schema.get('type')=='object' and schema.get('required')==['job_id']
-                and set(props)=={'job_id'} and props['job_id'].get('type')=='string'):
-            matches.append(granted)
+    matches=[g for g in tools if g.tool.server_id==server and is_job_reader(g)]
     return matches[0] if len(matches)==1 else None
 
 
-def wants_monitor(request,job,explicit=False):
-    if re.search(r"\b(?:do not wait|don't wait|return immediately|do not poll|don't poll|no polling)\b",request,re.I):
-        return False
-    return bool(job.get('monitor') or explicit or re.search(r'\b(?:poll|monitor|wait)\b[^.!?]{0,100}\b(?:terminal|completion|finish|complete)\b',request,re.I))
+def wants_monitor(job,*,wait_for_jobs=True,explicit=False):
+    """Monitoring policy comes from the accepted plan, not keyword intent."""
+    return bool(wait_for_jobs and (job.get('monitor') or explicit))
 
 
 def report(evidence,plan=None):
@@ -461,17 +402,3 @@ class InferenceLease:
 
     async def __aexit__(self,*args):
         self.park()
-
-def active_jobs(plan,evidence):
-    return [j for (sid,jid),j in jobs(evidence).items()
-            if j['state'] in ACTIVE and (not plan.get('servers') or sid in plan['servers'])
-            and (not plan.get('job_id') or jid==plan['job_id'])
-            and (not plan.get('workspace_id') or j.get('workspace')==plan['workspace_id'])]
-
-
-def exact_report(plan,evidence):
-    if not plan or plan.get('broad_action') or not plan.get('required') or missing(plan,evidence):return ''
-    for need in plan['required']:
-        if not any(_actual(r) and r.get('server_id')==need['server'] and r.get('tool_name')==need['name'] and job_snapshot(r.get('result')) for r in evidence.get('tool_receipts',[])):
-            return ''
-    return report(evidence,plan)

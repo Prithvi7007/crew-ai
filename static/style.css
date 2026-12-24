@@ -419,3 +419,119 @@ input[type=file]::file-selector-button {font:inherit;border:1px solid #46554c;bo
 .memory-result li p {margin:.25em 0}
 .memory-result li small {display:block}
 .episode-source {display:block;font:inherit;text-decoration:underline;border:0;background:none;color:var(--text);padding:8px 0;min-height:28px;cursor:pointer}
+
+/* CREW material system — Liquid Glass-inspired web chrome, stable reading surfaces.
+   The default is opaque; supported browsers may add restrained blur. */
+:root {
+  --bg:#111419; --sidebar:#181c22; --panel:#1d222a; --raised:#282f39;
+  --border:#363e49; --text:#f0f3f7; --muted:#abb6c3;
+  --accent:#9fe4cd; --accent-text:#122a22;
+  --chrome-solid:#202630; --chrome-glass:rgb(32 38 48 / 88%);
+  --chrome-edge:rgb(202 219 242 / 19%); --chrome-rim:rgb(225 238 255 / 27%);
+  --chrome-shadow:0 12px 36px rgb(0 0 0 / 22%);
+}
+body {background:var(--bg)}
+.layout {gap:0}
+#sidebar {background:var(--sidebar);border-right-color:var(--border)}
+.brand {letter-spacing:-.45px}
+.brand .mark {border-radius:11px;background:var(--accent);box-shadow:inset 0 1px 0 #ffffff65}
+.new {background:#263b37;border-color:#446559;border-radius:14px}
+.new:hover {background:#304b44}
+.workspace-actions button,#history button {border-radius:12px;color:var(--muted);min-height:44px}
+.workspace-actions button.current-page,#history button.active {background:#2c393c;color:var(--accent)}
+.chat-header {margin:10px 14px 0;padding:10px 16px;min-height:64px;position:relative;z-index:4;border-radius:22px}
+.chat-header,.composer-surface,.popover {background:var(--chrome-solid);border:1px solid var(--chrome-edge);border-top-color:var(--chrome-rim);box-shadow:var(--chrome-shadow)}
+/* The header is a single glass layer; its child popovers remain solid. */
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+  .chat-header,.composer-surface {background:transparent;isolation:isolate}
+  .composer-surface {position:relative}
+  .chat-header::before,.composer-surface::before {
+    content:"";position:absolute;inset:0;border-radius:inherit;z-index:-1;pointer-events:none;
+    background:var(--chrome-glass);
+    -webkit-backdrop-filter:blur(18px) saturate(125%);
+    backdrop-filter:blur(18px) saturate(125%);
+  }
+}
+.controls {gap:5px}
+.icon-button,[data-popover]>summary {border-radius:14px;min-height:44px}
+.model-control select {color:var(--text);border-radius:13px;font-weight:550}
+.model-control select:focus-visible {outline-offset:1px}
+#health-toggle {border-radius:999px}
+.popover {border-radius:20px;padding:20px}
+#conv-toolbar:not([hidden]) {margin:2px 28px 0;border-color:var(--border)}
+#conv-toolbar button {min-height:44px;border-radius:12px}
+#messages {padding-top:28px;scroll-padding:16px}
+.welcome h1 {font-weight:600;letter-spacing:-1.6px}
+.welcome p {max-width:40ch;color:var(--muted)}
+.turn {margin-bottom:30px}
+.turn .role {font-size:12px;font-weight:650;color:var(--muted)}
+.turn.user .body {background:#263b37;border-color:#3f5952;border-radius:20px 20px 6px 20px}
+.turn .body {line-height:1.7}
+.markdown :not(pre)>code {background:#272e38}
+.md-code-block,.md-table-scroll {border-radius:14px;background:var(--panel)}
+.md-code-toolbar button {min-height:40px}
+.composer {padding-bottom:max(16px,env(safe-area-inset-bottom))}
+.composer-surface {border-radius:25px}
+.composer-surface:focus-within {border-color:#84bcb1}
+#form {padding:13px 13px 10px}
+#prompt {line-height:1.55}
+.composer-tools button,.composer-tools summary {min-height:44px;border-radius:14px;color:var(--muted)}
+.composer-tools button:hover,.composer-tools summary:hover {background:var(--raised);color:var(--text)}
+#send,#stop {border-radius:50%;width:46px;height:46px;min-height:46px}
+#jump-to-bottom {border-radius:999px;min-height:44px}
+dialog {border-radius:24px;background:var(--panel);border-color:var(--chrome-edge);box-shadow:0 24px 72px #0009}
+dialog::backdrop {background:#070b12b8;backdrop-filter:none}
+dialog h2 {font-weight:650;letter-spacing:-.5px}
+dialog p,dialog small {font-size:13px}
+.connector-card,.task-card,.engine-v2-card, .research-sources,.python-result {border-radius:16px;background:var(--panel);border-color:var(--border)}
+.appearance-settings {min-width:0;border:1px solid var(--border);border-radius:14px;margin:20px 0 12px;padding:0 12px}
+.appearance-settings legend {font-size:13px;color:var(--text);font-weight:600;padding:0 6px}
+.appearance-settings label.option-row {display:flex;margin:0}
+.appearance-settings input {width:20px;height:20px}
+.source-card {overflow-wrap:anywhere}
+.source-card pre,.research-sources pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto}
+.operation-overview {background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px;margin:12px 0;font-size:13px}
+.operation-overview summary {display:flex;align-items:center;gap:8px;min-height:44px;color:var(--text);font-weight:600;cursor:pointer}
+.operation-overview ul {list-style:none;padding:0;margin:6px 0}
+.operation-overview li {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;padding:10px 0;border-top:1px solid var(--border)}
+.operation-name {min-width:0;overflow-wrap:anywhere;color:var(--text)}
+.operation-name small {display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.operation-state {color:var(--muted);font-size:11px;font-weight:600;border:1px solid var(--border);border-radius:999px;padding:3px 8px;white-space:normal}
+.operation-state[data-state="complete"] {color:var(--accent);border-color:#466a5a}
+.operation-state[data-state="failed"],.operation-state[data-state="blocked"] {color:var(--error);border-color:#85514f}
+.operation-state[data-state="waiting"],.operation-state[data-state="dispatching"] {color:#f0cb91;border-color:#816844}
+@media(max-width:800px) {
+  .chat-header {margin:6px 8px 0;padding:6px 9px;gap:5px;min-height:58px;border-radius:20px}
+  .controls {gap:1px}
+  .workspace-title>span {max-width:80px}
+  .model-control select {max-width:120px}
+  #conv-toolbar:not([hidden]) {margin:0 16px}
+  #messages {padding:22px 17px}
+  .turn .body {font-size:15px}
+  .composer {padding:7px 9px max(10px,env(safe-area-inset-bottom))}
+  .composer-surface {border-radius:23px}
+  #form {padding:11px 10px 8px}
+  .composer-tools {gap:3px}
+  .composer-tools button,.composer-tools summary {padding:7px 9px}
+  #navigation-dialog {border-radius:0 24px 24px 0}
+  .generation-panel,.connection-panel {top:72px}
+  .tools-panel {bottom:150px}
+}
+@media(max-width:370px) {
+  .chat-header {gap:2px;padding-inline:6px}
+  .chat-header .icon-button {width:36px;min-height:44px}
+  .model-control select {max-width:100px}
+  .workspace-title>span {max-width:64px}
+}
+:root[data-transparency="solid"] :is(.chat-header,.composer-surface) {background:var(--chrome-solid)}
+:root[data-transparency="solid"] :is(.chat-header,.composer-surface)::before {display:none}
+@media (prefers-reduced-transparency:reduce),(prefers-contrast:more) {
+  .chat-header,.composer-surface {background:var(--chrome-solid);border-color:var(--muted)}
+  .chat-header::before,.composer-surface::before {display:none}
+}
+@media (forced-colors:active) {
+  .chat-header,.composer-surface,.popover,dialog,.operation-overview,.operation-state {background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+  .chat-header::before,.composer-surface::before {display:none}
+  .workspace-actions button.current-page,#history button.active {outline:2px solid Highlight;color:CanvasText}
+  :focus-visible {outline-color:Highlight}
+}

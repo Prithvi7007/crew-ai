@@ -443,10 +443,23 @@
   }
   function forgetChat(id){if(selection?.project===project.id && selection.id===id)rememberChat(null);}
 
-  let pendingChat=null,chatPolling=false,chatFailures=0,chatPaused=false,nextChatRetry=0;
-  const MAX_CHAT_FAILURES=4;
+  let pendingChat=null,chatPolling=false,chatFailures=0,nextChatRetry=0;
+  const activeRunStates=new Set(['queued','running','awaiting_approval']);
+  const terminalRunStates=new Set(['completed','failed','cancelled','interrupted']);
   function resetChatRetry(){
-    chatFailures=0;chatPaused=false;nextChatRetry=0;$('chat-reconnect').hidden=true;
+    chatFailures=0;nextChatRetry=0;$('chat-reconnect').hidden=true;
+  }
+  function retrySavedChat(phase,error){
+    // The server owns run lifetime. Never abandon an acknowledged request
+    // because a transport failure or display error exceeded a retry count.
+    chatFailures++;
+    const delay=chatFailures===1?0:Math.min(8000,1000*2**Math.min(3,chatFailures-2));
+    nextChatRetry=Date.now()+delay;
+    $('chat-reconnect').hidden=false;
+    const reason=phase==='view'?'Saved request received; recovering conversation display':
+      'Connection interrupted';
+    ui.status(reason+(error.status?' (HTTP '+error.status+')':'')+
+      ' · reconnecting to saved request… Your request key is preserved.');
   }
   $('chat-reconnect').onclick=()=>{resetChatRetry();pollChat();};
   try{const saved=JSON.parse(sessionStorage.getItem(CHAT_KEY)||'null');if(saved && typeof saved.project==='string' && typeof saved.key==='string' && (saved.id || saved.chat))pendingChat=saved;}catch{}
@@ -455,50 +468,55 @@
   }
   function clearChat(){pendingChat=null;resetChatRetry();saveChat();ui.setBusy(false);}
   async function pollChat(){
-    if(chatPolling || chatPaused || Date.now()<nextChatRetry || !pendingChat || !ready || document.hidden || pendingChat.project!==project.id)return;
+    if(chatPolling || Date.now()<nextChatRetry || !pendingChat || !ready || document.hidden || pendingChat.project!==project.id)return;
     chatPolling=true;
-    const active=pendingChat;let fetchedRun=false;
+    const active=pendingChat;let phase='submit';
+    const current=()=>pendingChat===active && active.project===project.id;
     try{
       if(!active.id){
         ui.status('Saving request to server…');
         const run=await json('/api/runs',{...send('POST',{request_key:active.key,chat:active.chat,chat_view:true}),signal:AbortSignal.timeout(15000)});
-        if(pendingChat!==active)return;
+        if(!current())return;
+        if(typeof run.id!=='string' || !run.id || (run.project_id && run.project_id!==active.project))throw Error('Saved request identity does not match.');
         if($('prompt').value.trim()===active.chat.content)$('prompt').value='';
         active.id=run.id;delete active.chat;saveChat();
       }
+      phase='fetch';
+      // A lost cancellation acknowledgement must not prevent reading the run
+      // status. Retry cancellation only while the same run is still active.
+      let cancelError=null;
       if(active.cancel){
-        await json(url('/api/runs/'+encodeURIComponent(active.id)+'/cancel',active.project),{method:'POST',signal:AbortSignal.timeout(15000)});
-        active.cancel=false;saveChat();
+        try{
+          await json(url('/api/runs/'+encodeURIComponent(active.id)+'/cancel',active.project),{method:'POST',signal:AbortSignal.timeout(15000)});
+          if(!current())return;
+          active.cancel=false;saveChat();
+        }catch(e){if(!current())return;cancelError=e;}
       }
       const run=await json(url('/api/runs/'+encodeURIComponent(active.id)+'?compact=true',active.project),{signal:AbortSignal.timeout(15000),cache:'no-store'});
-      if(pendingChat!==active || active.project!==project.id)return;
-      fetchedRun=true;
-      if(run.id!==active.id || (run.project_id && run.project_id!==active.project))throw Error('Saved request identity does not match.');
+      if(!current())return;
+      if(run.id!==active.id || run.project_id!==active.project)throw Error('Saved request identity does not match.');
+      if(!activeRunStates.has(run.state) && !terminalRunStates.has(run.state))throw Error('Unknown saved request state.');
+      phase='view';
       if(await ui.showDurableChat(run)===false)return;
-      if(pendingChat!==active || active.project!==project.id)return;
-      resetChatRetry();
-      if(!['queued','running','awaiting_approval'].includes(run.state)){
+      if(!current())return;
+      if(terminalRunStates.has(run.state)){
         if(run.state==='cancelled' && !$('prompt').value)$('prompt').value=run.request.content;
         clearChat();
-        if(run.state==='completed')try{await ui.history();}catch{}
-      }
+        // Sidebar refresh is presentation work, not part of the polling lock.
+        // A slow history list must not prevent submission of the next draft.
+        if(run.state==='completed')void ui.history().catch(()=>{});
+      }else if(cancelError){
+        retrySavedChat('fetch',cancelError);
+      }else resetChatRetry();
     }catch(e){
-      if(pendingChat!==active)return;
-      if(!fetchedRun && e.status>=400 && e.status<500 && e.status!==408 && e.status!==429){
-        if(!active.id && active.chat && !$('prompt').value)$('prompt').value=active.chat.content;
+      if(!current())return;
+      // Only a definitive rejection before acknowledgement can release the
+      // original draft. With an acknowledged ID, keep polling that ID even
+      // after a 4xx, never create or dispatch another request automatically.
+      if(phase==='submit' && !active.id && e.status>=400 && e.status<500 && ![408,429].includes(e.status)){
+        if(active.chat && !$('prompt').value)$('prompt').value=active.chat.content;
         ui.status(e.message+' · Check activity in Tasks before resubmitting.');clearChat();
-      }else{
-        chatFailures++;
-        if(chatFailures>=MAX_CHAT_FAILURES){
-          chatPaused=true;$('chat-reconnect').hidden=false;
-          ui.status('Could not reach the saved request'+(e.status?' (HTTP '+e.status+')':'')+' · Retry connection or use Stop to request cancellation. Your request key is preserved.');
-        }else{
-          // Preserve the original request key; throttle repeated transport failures.
-          // The first retry is immediate so lost acknowledgements recover promptly.
-          nextChatRetry=Date.now()+(chatFailures===1?0:Math.min(8000,1000*2**(chatFailures-2)));
-          ui.status('Connection interrupted'+(e.status?' (HTTP '+e.status+')':'')+' · reconnecting to saved request… ('+chatFailures+'/'+MAX_CHAT_FAILURES+')');
-        }
-      }
+      }else retrySavedChat(phase,e);
     }finally{chatPolling=false;}
   }
   async function submitChat(chat,frozenSettings=settings()){
@@ -557,7 +575,7 @@
   setInterval(()=>poll(),2000);
   setInterval(()=>pollChat(),750);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollChat();poll();}});
-  window.addEventListener('online',()=>{pollChat();poll();});
+  window.addEventListener('online',()=>{if(pendingChat)resetChatRetry();pollChat();poll();});
   window.addEventListener('pageshow',()=>{pollChat();});
   const oauthReturn=new URLSearchParams(window.location.search);
   listProjects().then(async()=>{

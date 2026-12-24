@@ -48,10 +48,12 @@ def test_web_python_render_safe_code_stdout_download_and_mobile(browser_page, wi
         if route.request.method!='POST':
             return route.continue_()
         captured.append(route.request.post_data_json['chat'])
-        route.fulfill(json={'id':'fixture-run'})
+        assert captured[-1]['project_id'] == 'personal'
+        route.fulfill(json={'id':'fixture-run','project_id':captured[-1]['project_id']})
     page.route('**/api/runs',chat)
     page.route('**/api/runs/fixture-run?*',lambda route:route.fulfill(json={
-        'id':'fixture-run','state':'completed','conversation_id':'fixture','request':captured[0],
+        'id':'fixture-run','project_id':captured[0]['project_id'],'state':'completed',
+        'conversation_id':'fixture','request':captured[0],
         'response':answer,'evidence':evidence,'metrics':{'tps':1,'ttft_s':1,'wall_s':1,'load_s':0}}))
     page.route('**/api/conversations/fixture',lambda route:route.fulfill(json={
         'id':'fixture','title':'Research and calculate','model':'small-test-model',

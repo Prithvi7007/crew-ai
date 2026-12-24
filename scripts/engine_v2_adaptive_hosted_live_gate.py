@@ -4,13 +4,27 @@ Each provider/mode gets an independent loopback profile. Reuse the existing
 strict content/receipt/approval assertions, not mocked tools or model output.
 No production credentials or provider mutations are authorized.
 """
-import json, os, sys
+import json, os, subprocess, sys, types
 from pathlib import Path
 from uuid import uuid4
 
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT.parent))
+from live_model_contract import evidence_since, install_observer
+
+def serve():
+    import betelgeuse_backend as backend
+    import uvicorn
+    trace=Path(os.environ['HOME'])/'provider-completions.jsonl'
+    install_observer(backend,trace,os.environ['BETELGEUSE_MODEL_FILENAME'])
+    sys.argv=['uvicorn','app:app',*sys.argv[2:]]
+    uvicorn.main()
+
+if len(sys.argv)>1 and sys.argv[1]=='--serve':
+    serve()
+    raise SystemExit
+
 import live_release_acceptance as live
 from live_v0185_acceptance import test_exa, verify_synthesis, test_multi_mcp
 from live_v0186_acceptance import test_flights
@@ -30,10 +44,14 @@ class ThinkingProfile(live.Profile):
         live.check(queued['plan']['engine']=='v2','Run did not freeze V2')
         return self.wait_run(queued['id'],project,allow_pending=allow_pending)
 
+def launcher(args,**kwargs):
+    live.check(args[:4]==[sys.executable,'-m','uvicorn','app:app'],'Unexpected hosted profile launch')
+    return subprocess.Popen([sys.executable,str(Path(__file__).resolve()),'--serve',*args[4:]],**kwargs)
+
 def main():
     os.umask(0o077)
     run=Path(sys.argv[1]).resolve()
-    live.check(run.name.startswith('crew-native-validation-') and (ROOT.parent/'VERSION').read_text().strip()=='0.21.0','Wrong isolated candidate')
+    live.check(run.name.startswith('crew-native-validation-') and (ROOT.parent/'VERSION').read_text().strip()=='0.22.0','Wrong isolated candidate')
     live.check(ROOT.parent==run/'source','Wrong candidate source path')
     report=run/'hosted-live-pass.json'
     live.check(not report.exists() and not (run/'hosted').exists(),'Do not replay hosted fixture')
@@ -43,6 +61,7 @@ def main():
         models=c.get(live.PROVIDER+'/v1/models').json()['data']
         live.check(len(models)==1 and Path(models[0]['id'].replace(chr(92),'/')).name==live.MODEL_FILENAME,'Wrong actual Qwen4')
     root=run/'hosted';root.mkdir(mode=0o700)
+    live.subprocess=types.SimpleNamespace(Popen=launcher,DEVNULL=subprocess.DEVNULL,TimeoutExpired=subprocess.TimeoutExpired)
     results=[]
     for thinking in (False,True):
         for name in ('Exa','FlightMapWorld','DeepWiki multi-step','Microsoft Learn'):
@@ -59,10 +78,11 @@ def main():
                     live.check(bool(state.get('connector_runs')),'No acknowledged live connector run')
                     for rid in state['connector_runs']:verify_synthesis(profile.wait_run(rid))
                     profile.verify_read_only(allowed)
-                results.append({'provider':name,'thinking':thinking,'state':'passed'})
+                proof=evidence_since(profile.directory/'provider-completions.jsonl',0,thinking)
+                results.append({'provider':name,'thinking':thinking,'state':'passed','model_contract':proof})
                 print('PASS actual '+name+' thinking='+str(thinking),flush=True)
             finally:profile.stop()
     with report.open('x') as f:json.dump({'crew_revision':(run/'candidate.sha').read_text().strip(),'model':live.MODEL,'results':results},f,indent=2)
-    print('CREW_AI_V0210_HOSTED_MCP_LIVE_GATE_PASSED',flush=True)
+    print('CREW_AI_V0220_HOSTED_MCP_LIVE_GATE_PASSED',flush=True)
 
 if __name__=='__main__':main()

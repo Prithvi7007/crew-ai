@@ -51,7 +51,7 @@ async function client(search='',savedSelection=null){
   lab.showRuns=async()=>{element('runs-open').onclick();await tick();};
   return lab;
 }
-const saved={id:'saved',state:'completed',updated:1,request:{content:'submitted'},plan:{plugins:[],files:[]},response:'done',evidence:{},metrics:{}};
+const saved={id:'saved',project_id:'personal',state:'completed',updated:1,request:{content:'submitted'},plan:{plugins:[],files:[]},response:'done',evidence:{},metrics:{}};
 
 test('project creation/switch label matches the selected workspace and Personal retains legacy URLs',async()=>{
   const lab=await client();await lab.switch('p1');assert.equal(lab.element('project-select').value,'p1');
@@ -131,7 +131,7 @@ test('old built-in tool checkbox is not actionable after a project switch',async
   finish(response([]));await opening;
 });
 
-test('follow-up is visibly pending while prior completed run history refresh still holds the poll',async()=>{
+test('a slow sidebar history refresh never holds the terminal run polling lock',async()=>{
   const lab=await client();lab.saved={...saved,chat_view:true,conversation_id:'conversation'};
   let releaseHistory;lab.historyGate=new Promise(resolve=>{releaseHistory=resolve;});
   lab.element('prompt').value='first';const first=lab.workspace.submitChat({model:'fixture',content:'first'});
@@ -140,14 +140,14 @@ test('follow-up is visibly pending while prior completed run history refresh sti
   lab.element('status').textContent='Saved to history';
   lab.element('prompt').value='follow-up';
   await lab.workspace.submitChat({model:'fixture',content:'follow-up',conversation_id:'conversation'});
-  assert.equal(lab.element('status').textContent,'Saving request to server…');
-  assert.equal(lab.requests.filter(r=>r.path==='/api/runs'&&r.options.method==='POST').length,1);
-  releaseHistory();await first;lab.historyGate=null;
-  await lab.pollChat();
   const posts=lab.requests.filter(r=>r.path==='/api/runs'&&r.options.method==='POST');
   assert.equal(posts.length,2);
   const body=JSON.parse(posts[1].options.body);
   assert.equal(body.chat.conversation_id,'conversation');assert.equal(body.chat.content,'follow-up');
+  assert.equal(lab.session.has('crew.pending-chat.v1'),false);
+  releaseHistory();await first;lab.historyGate=null;
+  await lab.pollChat();
+  assert.equal(lab.requests.filter(r=>r.path==='/api/runs'&&r.options.method==='POST').length,2);
 });
 
 test('durable normal chat retries a lost acknowledgement with the exact same key and preserves a newer draft',async()=>{
@@ -238,7 +238,7 @@ test('disconnected GitHub 409 stops chat retry and retains draft',async()=>{
   assert.equal(lab.requests.filter(r=>r.path==='/api/runs'&&r.options.method==='POST').length,1);
 });
 
-test('persistent server errors pause polling and explicit retry reuses original request key',async()=>{
+test('persistent server errors back off but automatic recovery keeps the original request key',async()=>{
   const lab=await client();
   lab.saved={...saved,chat_view:true,conversation_id:'conversation'};
   const bodies=[];let failed=true;
@@ -254,14 +254,47 @@ test('persistent server errors pause polling and explicit retry reuses original 
   assert.equal(bodies.length,4);
   assert.equal(lab.element('chat-reconnect').hidden,false);
   assert.match(lab.element('status').textContent,/HTTP 503/);
-  lab.now=100000;await lab.pollChat();
-  assert.equal(bodies.length,4);
+  await lab.pollChat();
+  assert.equal(bodies.length,4,'backoff prevents a tight loop');
+  for(let n=4;n<=8;n++){lab.now=n*10000;await lab.pollChat();}
+  assert.equal(bodies.length,9,'no permanent retry cutoff');
   assert.equal(JSON.parse(lab.session.get('crew.pending-chat.v1')).key,bodies[0].request_key);
-  failed=false;lab.element('chat-reconnect').onclick();await tick();
-  assert.equal(bodies.length,5);
-  assert.deepEqual(bodies[4],bodies[0]);
+  failed=false;lab.now=90000;await lab.pollChat();
+  assert.equal(bodies.length,10);
+  for(const body of bodies)assert.deepEqual(body,bodies[0]);
   assert.equal(lab.session.has('crew.pending-chat.v1'),false);
   assert.equal(lab.element('chat-reconnect').hidden,true);
+});
+
+
+test('an acknowledged request retains identity through unknown state, wrong project and transient 404',async()=>{
+  const lab=await client();lab.saved={...saved,chat_view:true,conversation_id:'conversation'};
+  const reads=[];let posts=0;
+  const outcomes=[Object.assign(Error('Temporarily missing'),{status:404}),
+    {...lab.saved,project_id:'p2'},{...lab.saved,state:'unknown'},lab.saved];
+  lab.intercept=(path,opts)=>{
+    if(path==='/api/runs'&&opts.method==='POST'){posts++;return response(lab.saved);}
+    if(path==='/api/runs/saved?compact=true'){
+      reads.push(path);
+      const next=outcomes.shift();
+      return next instanceof Error?Promise.reject(next):response(next);
+    }
+  };
+  lab.element('prompt').value='submitted';
+  await lab.workspace.submitChat({model:'fixture',content:'submitted'});
+  for(let n=1;n<=2;n++){
+    assert.equal(JSON.parse(lab.session.get('crew.pending-chat.v1')).id,'saved');
+    assert.equal(lab.shown,undefined);
+    lab.now=n*10000;await lab.pollChat();
+  }
+  assert.equal(lab.shown,undefined);
+  const pending=JSON.parse(lab.session.get('crew.pending-chat.v1'));
+  assert.equal(pending.id,'saved');
+  assert.equal(lab.element('chat-reconnect').hidden,false);
+  lab.element('chat-reconnect').onclick();await tick();
+  assert.equal(lab.shown.id,'saved');
+  assert.equal(lab.session.has('crew.pending-chat.v1'),false);
+  assert.equal(posts,1);assert.equal(reads.length,4);
 });
 
 
@@ -535,3 +568,4 @@ test('late selected-run polling cannot replace an active or completed foreground
   await polling;
   assert.equal(lab.shown.id,'saved');
 });
+

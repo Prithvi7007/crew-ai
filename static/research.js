@@ -182,6 +182,25 @@
     renderWriteProposals(parent,evidence);
     parent.querySelector('.research-sources')?.remove();
     parent.querySelector('.verification-status')?.remove();
+    parent.querySelector('.operation-overview')?.remove();
+    const plan=evidence.adaptive_plan;
+    if (Array.isArray(plan?.steps) && plan.steps.length) {
+      const overview=node('details',undefined,'operation-overview');
+      const complete=plan.steps.filter(step=>step.state==='complete').length;
+      const label=plan.complete?'Operations verified':plan.state==='blocked'?'Operations incomplete':'Operations in progress';
+      overview.append(node('summary',label+' · '+complete+'/'+plan.steps.length));
+      const list=node('ul');
+      for(const step of plan.steps){
+        const item=node('li'),name=node('span',step.goal,'operation-name');
+        if(step.tool || step.label)name.append(node('small',[step.tool,step.label].filter(Boolean).join(' · ')));
+        const state=node('span',String(step.state||'pending').replaceAll('_',' '),'operation-state');
+        state.dataset.state=step.state||'pending';
+        item.append(name,state);list.append(item);
+      }
+      overview.append(list);
+      if(plan.coverage_missing?.length && plan.state==='blocked')overview.append(node('p','Unverified: '+plan.coverage_missing.join('; '),'tool-warning'));
+      parent.append(overview);
+    }
     const verification=evidence.verification;
     if(verification?.status==='no_result')parent.append(node('p','No external result was returned. This response is not grounded by an external result.','verification-status tool-warning'));
     if (!evidence.sources?.length && !evidence.warnings?.length && !evidence.tool_receipts?.length && !verification) return;
