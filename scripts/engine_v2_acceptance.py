@@ -210,16 +210,16 @@ def main():
                     return
                 rows=request['sources']
                 check(bool(rows),'Synthesis did not receive current sources')
-                choices=schema['properties']['requirements']['items']['properties']['sources']['items']['enum']
+                check(set(schema['properties'])=={'sections','next_read'},'Unexpected synthesis schema')
+                choices=schema['properties']['sections']['items']['properties']['sources']['items']['enum']
                 check(choices==[source['id'] for source in rows],'Schema did not constrain source IDs to current receipts')
-                requirements=[]
+                sections=[]
                 for source in rows:
                     expected={'read_probe':token,'write_probe':write_token}.get(source['name'])
                     check(source['kind']=='mcp' and expected is not None and source['text']==expected,
                           'Synthesis did not receive the actual decoded connector evidence')
-                    requirements.append({'requirement':source['name'],'status':'supported',
-                                         'text':'Fixture result: '+expected,'sources':[source['id']],'gap':''})
-                yield terminal(json.dumps({'requirements':requirements}),[])
+                    sections.append({'text':'Fixture result: '+expected,'sources':[source['id']]})
+                yield terminal(json.dumps({'sections':sections,'next_read':''}),[])
                 return
             if messages[-1]['role']=='tool':
                 content=messages[-1]['content']

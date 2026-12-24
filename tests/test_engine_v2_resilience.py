@@ -266,7 +266,7 @@ def test_approved_operations_are_never_deduplicated(setup):
 
 
 @pytest.mark.parametrize('outcome',['new','same','review_failure','validation_repair'])
-def test_real_coverage_node_routes_read_repair_or_finishes_checked_partial(setup,monkeypatch,outcome):
+def test_useful_synthesis_routes_material_read_or_retains_checked_partial(setup,monkeypatch,outcome):
     from langgraph.checkpoint.memory import InMemorySaver
     import answer_grounding as grounding
     db,manager,port,state,pending,events=setup
@@ -284,16 +284,18 @@ def test_real_coverage_node_routes_read_repair_or_finishes_checked_partial(setup
         {'content':[{'type':'text','text':'actual structure'}],'isError':False},
         {'content':[{'type':'text','text':'actual detail'}],'isError':False},
     ]
-    def supported(requirement,text,label):
-        return {'requirement':requirement,'status':'supported','text':text,'sources':[label],'gap':''}
-    first={'requirements':[supported('Structure','actual structure','M1'),
-        {'requirement':'Details','status':'missing','text':'','sources':[],'gap':'Retrieve actual details'}]}
-    second={'requirements':[supported('Structure','actual structure','M1'),supported('Details','actual detail','M2')]}
+    def section(text,label):
+        return {'text':text,'sources':[label]}
+    first={'sections':[section('actual structure','M1'),
+        section('The returned structure does not include the requested details.','M1')],
+        'next_read':'Retrieve actual details'}
+    second={'sections':[section('actual structure','M1'),section('actual detail','M2')],
+        'next_read':''}
     more_evidence=outcome!='same'
     if outcome=='review_failure':
         replies=[(first,{}),runtime.model_backend.ModelFailure('fixture','review',0)]
     elif outcome=='validation_repair':
-        invalid={'requirements':[supported('Structure','invented version 9.8.7','M1'),first['requirements'][1]]}
+        invalid={'sections':[section('invented version 9.8.7','M1')],'next_read':''}
         replies=[(invalid,{}),(first,{}),(second,{})]
     else:replies=[(first,{}),(second,{})]
     reviewer=AsyncMock(side_effect=replies)
@@ -325,7 +327,8 @@ def test_real_coverage_node_routes_read_repair_or_finishes_checked_partial(setup
     if complete:
         assert 'actual detail [M2]' in finalized[0]['answer']
     else:
-        assert 'Still unverified: Details' in finalized[0]['answer']
+        assert 'does not include the requested details' in finalized[0]['answer']
+        assert 'Still unverified:' not in finalized[0]['answer']
         if outcome=='review_failure':
             assert result['assessment']['stop_reason']=='review_unavailable'
             assert result['evidence']['grounding_review']['unreconciled_sources']==['M2']
@@ -338,13 +341,12 @@ def test_coverage_followup_model_never_offers_write_and_prompt_is_not_checkpoint
     port.b['OLLAMA']='fixture';port.req.content='Find more evidence';port.req.context=8192
     port.req.output_tokens=512;port.capacity=24576;port.current_builtins=lambda c:[]
     state.update(generation=1,messages=[{'role':'user','content':port.req.content}],
-                 metrics={'eval_count':0},assessment={'basis':'fixture','continue':True,'coverage':[
-                     {'requirement':'Details','status':'missing','gap':'more detail'}]})
+                 metrics={'eval_count':0},assessment={'basis':'fixture','continue':True,'next_read':'more detail'})
     with closing(db()) as c:
         allowed={t.tool.alias for t in port.view(c).tools if t.grant.risk=='read'}
     async def stream(_endpoint,_req,messages,*,tools=None,**kw):
         assert {t['function']['name'] for t in tools}==allowed
-        assert 'Coverage gaps' in messages[0]['content']
+        assert 'Potential evidence' in messages[0]['content']
         yield {'type':'model_result','text':'partial','tool_calls':[],'metrics':{},'done_reason':'stop'}
     monkeypatch.setattr(runtime.model_backend,'stream_turn',stream)
     result=asyncio.run(port.model(state))
@@ -591,3 +593,48 @@ def test_same_connector_mutation_invalidates_read_cache(setup):
     fresh=asyncio.run(port.dispatch(state,pending('fresh','structure')))
     assert 'new value' in fresh['message']['content']
     assert manager.invoke.await_count==3
+
+
+@pytest.mark.parametrize('thinking',[False,True])
+def test_same_pinned_skill_guidance_reaches_native_model_and_synthesis(setup,monkeypatch,thinking):
+    db,manager,port,state,pending,events=setup
+    port.b['OLLAMA']='fixture';port.req.content='Use evidence research and explain the result.'
+    port.req.context=32768;port.req.output_tokens=1024;port.req.think=thinking
+    port.capacity=98304;port.current_builtins=lambda c:[]
+    state['offered'].update(skill_activate={'skill':True},skill_read_reference={'skill':True})
+    activation={'operation_id':'skill','call':{'function':{'name':'skill_activate',
+        'arguments':{'name':'evidence-research'}}}}
+    activated=asyncio.run(port.dispatch(state,activation))
+    state['evidence']=activated['evidence']
+    ref={'operation_id':'ref','call':{'function':{'name':'skill_read_reference',
+        'arguments':{'name':'evidence-research','path':'references/quality.md'}}}}
+    loaded=asyncio.run(port.dispatch(state,ref))
+    state['evidence']=loaded['evidence']
+    meta=state['evidence']['skill_activity'][0]
+    with closing(db()) as c:
+        mode=workspace_store.project(c,'personal')['settings']['memory_mode']
+    state['evidence'].update(sources=[{'kind':'mcp','label':'M1','name':'structure','text':'Actual structure'}],
+        memory={'mode':mode,'used':[],'episodes':[]})
+    state.update(generation=1,messages=[{'role':'user','content':port.req.content}],metrics={'eval_count':0})
+    expected=[{**{k:meta[k] for k in ('name','version','sha256')},'references':['references/quality.md']}]
+    def check_prompt(messages):
+        system=' '.join(m['content'] for m in messages if m['role']=='system')
+        assert meta['sha256'] in system
+        assert 'During synthesis' in system and 'Source quality and useful synthesis' in system
+    async def stream(_endpoint,req,messages,*,tools=None,**kw):
+        assert req.think is thinking
+        check_prompt(messages)
+        yield {'type':'model_result','text':'Draft', 'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    async def review(_endpoint,req,messages,schema,tokens,*,think=False):
+        assert think is thinking
+        check_prompt(messages)
+        return {'sections':[{'text':'Actual structure','sources':['M1']}],'next_read':''},{}
+    monkeypatch.setattr(runtime.model_backend,'stream_turn',stream)
+    monkeypatch.setattr(runtime.model_backend,'complete_json',review)
+    model=asyncio.run(port.model(state))
+    assert model['messages']==state['messages']  # guidance was ephemeral, not duplicate history
+    assert model['evidence']['skill_model_exposure']==expected
+    result=asyncio.run(port.assess({**state,**model}))
+    assert result['evidence']['skill_synthesis_exposure']==expected
+    assert 'Actual structure [M1]' in result['answer']
+    manager.invoke.assert_not_awaited()

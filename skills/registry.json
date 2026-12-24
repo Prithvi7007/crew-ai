@@ -3,8 +3,8 @@
   "skills": [
     {
       "name": "data-analysis",
-      "version": "1.0.0",
-      "sha256": "4b071a2d3f5bc35d9a29d16a5fc5ae9e99df698b33879a219b22fe69ab27488c",
+      "version": "1.1.0",
+      "sha256": "c5d072022e6e0e394b8d085e8c6488f82d98fd3c9d8a4e6b1223106f73cb7c0b",
       "enabled": true,
       "projects": [
         "*"
@@ -12,8 +12,8 @@
     },
     {
       "name": "evidence-research",
-      "version": "1.0.0",
-      "sha256": "c3b21f86861c8275b91c1e81248799c0966a4809d0e6714c93a531d1ad11361f",
+      "version": "1.1.0",
+      "sha256": "4afbee784d2f1297d0ebe4423ef0ceb949a5a92ea4e51de29cadf84665dc744e",
       "enabled": true,
       "projects": [
         "*"
@@ -21,8 +21,8 @@
     },
     {
       "name": "software-delivery",
-      "version": "1.0.0",
-      "sha256": "5b3dac057754a3e052d0e593bca475052bd9acc79550b32fe1865ff0b3e342e9",
+      "version": "1.1.0",
+      "sha256": "d6bbbb097d08701f570b1bd7e7820fa70bc35a4184db69dee0d4ce54c914d5b8",
       "enabled": true,
       "projects": [
         "*"

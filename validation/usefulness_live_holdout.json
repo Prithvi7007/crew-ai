@@ -1,0 +1,26 @@
+{
+  "contract": "v1",
+  "provider": "actual Qwen4, verified transport thinking flag in both modes",
+  "fixture": "isolated reviewed MCP catalog, synthetic data only",
+  "cases": [
+    {
+      "id": "open_missing",
+      "prompt": "I've got February 4, 2027 free and can fly anywhere from Portland, Oregon. Find the least expensive options leaving on that day; I'm flexible about the destination.",
+      "expect": [
+        "destination_scan"
+      ]
+    },
+    {
+      "id": "open_partial",
+      "prompt": "What cheap trips can I take out of Portland, Oregon on February 4, 2027? Anywhere is fine. Please tell me what the available data actually establishes.",
+      "expect": [
+        "destination_scan"
+      ]
+    },
+    {
+      "id": "explain_prior",
+      "prompt": "Why couldn't you give me a fare for that date in your previous response? I'm asking for an explanation, not another search.",
+      "expect": []
+    }
+  ]
+}

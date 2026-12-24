@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from web_research import public_url
+from agent_harness import SYNTHESIS_GUIDANCE, skill_guidance_text
 
 # Exact identifiers need exact evidence, not merely a valid citation. This
 # applies to version-like identifiers in any domain, not a specific provider.
@@ -441,7 +442,7 @@ def _section_prose(text):
     return without_urls(text)
 
 
-def _section_source_links(sections,rows):
+def _section_source_links(sections,rows,*,useful=False):
     """Only exact public destinations from cited, bounded receipt data."""
     labels={label for section in sections for label in section['sources']}
     links=[];seen=set()
@@ -458,6 +459,12 @@ def _section_source_links(sections,rows):
                      if raw[m.end():m.end()+1] not in ('(', '[', '\\')]
             matches.sort(key=lambda m:not bool(re.search(r'(?i)\burl:\s*$',raw[max(0,m.start()-16):m.start()])))
             candidates.extend(m.group().rstrip('.,;') for m in matches)
+        if useful:
+            # A broad connector receipt can contain hundreds of unrelated
+            # destinations. Only link its explicit URL, or a unique embedded
+            # URL; all other URLs remain in the full source receipt.
+            distinct=list(dict.fromkeys(u for u in candidates if u))
+            candidates=[row['url']] if row.get('url') else distinct if len(distinct)==1 else []
         count=0
         for url in candidates:
             if not isinstance(url,str):continue
@@ -474,21 +481,21 @@ def _section_source_links(sections,rows):
     return links
 
 
-def _section_answer(sections,omitted,rows=(),coverage=(),*,refinement_unavailable=False):
+def _section_answer(sections,omitted,rows=(),coverage=(),*,refinement_unavailable=False,useful=False):
     text='\n\n'.join(s['text']+('\n\n' if '\n' in s['text'] else ' ')+
                        '['+', '.join(s['sources'])+']' for s in sections)
     if text and omitted:
         text+='\n\nSome requested details could not be supported by the returned sources and were omitted.'
         missing=[row['requirement'] for row in coverage if row['status']!='supported']
-        if missing:text+='\n\nStill unverified: '+ '; '.join(missing)+'.'
+        if missing and not useful:text+='\n\nStill unverified: '+ '; '.join(missing)+'.'
     if text and refinement_unavailable:
         text+='\n\nAdditional research could not be reconciled. These findings reflect only the earlier checked evidence, not any later unreviewed result.'
-    links=_section_source_links(sections,rows)
+    links=_section_source_links(sections,rows,useful=useful)
     if links:text+='\n\n**Source links:** '+ ' · '.join(links)
     return text
 
 
-def checked_section_review(payload,packet,*,include_indices=False):
+def checked_section_review(payload,packet,*,include_indices=False,useful=False):
     """Check each section independently; never discard unrelated valid sections.
 
     Source membership/versions/links and exact provenance are checked, not
@@ -539,11 +546,34 @@ def checked_section_review(payload,packet,*,include_indices=False):
         sections.append({'text':text,'sources':refs});accepted.append(index)
         for anchor in checked:
             if anchor not in anchors:anchors.append(anchor)
-    return {'answer':_section_answer(sections,len(reasons),rows),'sections':sections,'omitted':len(reasons),
+    return {'answer':_section_answer(sections,len(reasons),rows,useful=useful),'sections':sections,'omitted':len(reasons),
             'omission_reasons':reasons,'anchors':anchors,
             'packet_sha256':packet_sha256(packet),
             'packet_manifest':[{'label':s['label'],'text_chars':len(s['text'])} for s in rows],
             **({'accepted_indices':accepted} if include_indices else {})}
+
+
+def useful_schema(packet):
+    schema=section_schema(packet)
+    schema['properties']['sections']['minItems']=0
+    schema['properties']['next_read']={'type':'string'}
+    schema['required'].append('next_read')
+    return schema
+
+
+def checked_useful_review(payload,packet):
+    """Check source anchors independently of the completeness of the task.
+
+    An honest limitation can be a fully useful section; next_read is an
+    advisory opportunity, never an action, permission or answer requirement.
+    """
+    if not isinstance(payload,dict) or set(payload)!={'sections','next_read'} or not isinstance(payload['sections'],list):
+        raise ValueError('invalid synthesis response')
+    next_read=_coverage_text(payload['next_read'])
+    result=checked_section_review({'sections':payload['sections']},packet,useful=True)
+    if not payload['sections']:
+        result={**result,'omitted':0,'omission_reasons':[]}
+    return {**result,'presentation':'useful','next_read':next_read}
 
 
 def _coverage_text(value):
@@ -606,10 +636,11 @@ def verify_section_receipt(answer,review,sources):
         raw=source_views(sources);manifest=review['packet_manifest']
         if len(raw)<len(manifest):return False
         trailing=raw[len(manifest):];refinement=review.get('refinement_unavailable',False)
+        useful=review.get('presentation')=='useful'
         if refinement is True:
-            if 'coverage' not in review or review.get('complete') is not False or review.get('unreconciled_sources')!=[r['label'] for r in trailing]:return False
+            if (not useful and 'coverage' not in review) or review.get('complete') is not False or review.get('unreconciled_sources')!=[r['label'] for r in trailing]:return False
         elif trailing:
-            if 'coverage' not in review:return False
+            if not useful and 'coverage' not in review:return False
             view=lambda row:{k:v for k,v in row.items() if k!='label'}
             if any(not any(view(r)==view(old) for old in raw[:len(manifest)]) for r in trailing):return False
         bounded=[]
@@ -619,7 +650,7 @@ def verify_section_receipt(answer,review,sources):
             bounded.append({**row,'text':row['text'][:size]})
         packet=evidence_packet(bounded)
         if packet_sha256(packet)!=review['packet_sha256']:return False
-        rebuilt=checked_section_review({'sections':review['sections']},packet)
+        rebuilt=checked_section_review({'sections':review['sections']},packet,useful=useful)
         omitted=review['omitted'];coverage=review.get('coverage',[])
         if 'coverage' in review:
             if not isinstance(coverage,list) or not coverage:return False
@@ -641,7 +672,7 @@ def verify_section_receipt(answer,review,sources):
         return (bool(rebuilt['sections']) and rebuilt['omitted']==0 and type(omitted) is int
                 and omitted>=0 and rebuilt['anchors']==review['anchors']
                 and rebuilt['sections']==review['sections']
-                and answer==_section_answer(rebuilt['sections'],omitted,bounded,coverage,refinement_unavailable=refinement is True))
+                and answer==_section_answer(rebuilt['sections'],omitted,bounded,coverage,refinement_unavailable=refinement is True,useful=useful))
     except (KeyError,TypeError,ValueError,AttributeError):return False
 
 
@@ -665,7 +696,26 @@ def retain_prior_coverage(answer,review,sources):
     return (rendered,retained) if verify_section_receipt(rendered,retained,sources) else None
 
 
-def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(),feedback=None,local_results=(),return_packet=False,sectioned=False,coverage=None):
+def retain_useful_review(answer,review,sources):
+    """Retain checked earlier findings if later synthesis is unavailable."""
+    if review.get('presentation')!='useful' or not review.get('sections'):
+        return None
+    rows=source_views(sources);manifest=review.get('packet_manifest',[])
+    labels=[entry['label'] for entry in manifest]
+    if not labels or [r['label'] for r in rows[:len(manifest)]]!=labels:
+        return None
+    prior=[r for r in sources if r.get('label') in labels]
+    if not verify_section_receipt(answer,review,prior):
+        return None
+    bounded=[{**r,'text':r['text'][:entry['text_chars']]} for r,entry in zip(rows,manifest)]
+    retained={**review,'complete':False,'refinement_unavailable':True,
+              'unreconciled_sources':[r['label'] for r in rows[len(manifest):]]}
+    rendered=_section_answer(review['sections'],review['omitted'],bounded,
+                             refinement_unavailable=True,useful=True)
+    return (rendered,retained) if verify_section_receipt(rendered,retained,sources) else None
+
+
+def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(),feedback=None,local_results=(),return_packet=False,sectioned=False,coverage=None,useful=False,skill_guidance=()):
     # The prior model draft is intentionally NOT sent. Live Qwen4 previously
     # repeated unsupported facts while explaining why the draft was wrong.
     # Reconstruct the answer independently from the request and real receipts.
@@ -689,7 +739,8 @@ def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(
         local.append(row)
     base={'request':question,'memory':{'used':memory.get('used',[]),'episodes':memory.get('episodes',[])},
           'local_execution_results':local}
-    system=COVERAGE_SYSTEM if coverage is not None else SECTION_SYSTEM if sectioned else REVIEW_SYSTEM
+    system=SYNTHESIS_GUIDANCE if useful else COVERAGE_SYSTEM if coverage is not None else SECTION_SYSTEM if sectioned else REVIEW_SYSTEM
+    system+=skill_guidance_text(skill_guidance)
     if coverage is not None:
         if not sectioned:raise ValueError('coverage requires source sections')
         base['prior_requirements']=list(coverage)
@@ -712,7 +763,7 @@ def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(
         return (messages,packet) if return_packet else messages
     def size(rows):
         messages,packet=message(rows)
-        schema=coverage_schema(packet) if coverage is not None else section_schema(packet) if sectioned else SCHEMA
+        schema=useful_schema(packet) if useful else coverage_schema(packet) if coverage is not None else section_schema(packet) if sectioned else SCHEMA
         return sum(len(m['content'].encode()) for m in messages)+len(json.dumps(schema).encode())+64
     if size(safe)<=capacity:return finish(safe)
     # Oldest conversation context yields to current source evidence; keep the
@@ -905,7 +956,7 @@ def recall_rows(memory):
     return rows
 
 
-def recall_request(question,memory,capacity,*,history=(),feedback=None,local_results=(),reconcile_ordinary=False):
+def recall_request(question,memory,capacity,*,history=(),feedback=None,local_results=(),reconcile_ordinary=False,skill_guidance=()):
     rows=recall_rows(memory)
     if not rows:return None
     recent=[{'role':m['role'],'content':m['content']} for m in history[-12:]
@@ -919,7 +970,7 @@ def recall_request(question,memory,capacity,*,history=(),feedback=None,local_res
         row['artifacts']=[{k:a[k] for k in ('name','size','sha256') if k in a}
                           for a in item.get('artifacts',[]) if isinstance(a,dict)]
         local.append(row)
-    system=RECALL_SYSTEM
+    system=RECALL_SYSTEM+skill_guidance_text(skill_guidance)
     if feedback:system+=' Previous structured response failed the completeness check ('+feedback+'). Classify every supplied row exactly once.'
     def message():
         return [{'role':'system','content':system},{'role':'user','content':json.dumps({
