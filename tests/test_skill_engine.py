@@ -42,3 +42,14 @@ def test_bundled_registry():
     registry=Registry([Path(__file__).resolve().parents[1]/'skills'],'personal')
     assert registry.get('evidence-research').activate()['sha256']
     assert len(registry.metadata())==3
+
+def test_compact_skill_context_respects_budget_and_scope(tmp_path):
+    from agent_harness import skill_context
+    install(tmp_path)
+    registry=Registry([tmp_path],'personal')
+    metadata,ready=skill_context(registry,0)
+    assert metadata==registry.metadata() and not ready
+    metadata,ready=skill_context(registry,4096)
+    assert ready[0]['instructions']=='Helpful instructions.'
+    assert ready[0]['sha256']==metadata[0]['sha256']
+    assert skill_context(Registry([tmp_path],'other'),4096)==([],[])
