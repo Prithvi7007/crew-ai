@@ -593,3 +593,48 @@ def test_same_connector_mutation_invalidates_read_cache(setup):
     fresh=asyncio.run(port.dispatch(state,pending('fresh','structure')))
     assert 'new value' in fresh['message']['content']
     assert manager.invoke.await_count==3
+
+
+@pytest.mark.parametrize('thinking',[False,True])
+def test_same_pinned_skill_guidance_reaches_native_model_and_synthesis(setup,monkeypatch,thinking):
+    db,manager,port,state,pending,events=setup
+    port.b['OLLAMA']='fixture';port.req.content='Use evidence research and explain the result.'
+    port.req.context=32768;port.req.output_tokens=1024;port.req.think=thinking
+    port.capacity=98304;port.current_builtins=lambda c:[]
+    state['offered'].update(skill_activate={'skill':True},skill_read_reference={'skill':True})
+    activation={'operation_id':'skill','call':{'function':{'name':'skill_activate',
+        'arguments':{'name':'evidence-research'}}}}
+    activated=asyncio.run(port.dispatch(state,activation))
+    state['evidence']=activated['evidence']
+    ref={'operation_id':'ref','call':{'function':{'name':'skill_read_reference',
+        'arguments':{'name':'evidence-research','path':'references/quality.md'}}}}
+    loaded=asyncio.run(port.dispatch(state,ref))
+    state['evidence']=loaded['evidence']
+    meta=state['evidence']['skill_activity'][0]
+    with closing(db()) as c:
+        mode=workspace_store.project(c,'personal')['settings']['memory_mode']
+    state['evidence'].update(sources=[{'kind':'mcp','label':'M1','name':'structure','text':'Actual structure'}],
+        memory={'mode':mode,'used':[],'episodes':[]})
+    state.update(generation=1,messages=[{'role':'user','content':port.req.content}],metrics={'eval_count':0})
+    expected=[{**{k:meta[k] for k in ('name','version','sha256')},'references':['references/quality.md']}]
+    def check_prompt(messages):
+        system=' '.join(m['content'] for m in messages if m['role']=='system')
+        assert meta['sha256'] in system
+        assert 'During synthesis' in system and 'Source quality and useful synthesis' in system
+    async def stream(_endpoint,req,messages,*,tools=None,**kw):
+        assert req.think is thinking
+        check_prompt(messages)
+        yield {'type':'model_result','text':'Draft', 'tool_calls':[],'metrics':{},'done_reason':'stop'}
+    async def review(_endpoint,req,messages,schema,tokens,*,think=False):
+        assert think is thinking
+        check_prompt(messages)
+        return {'sections':[{'text':'Actual structure','sources':['M1']}],'next_read':''},{}
+    monkeypatch.setattr(runtime.model_backend,'stream_turn',stream)
+    monkeypatch.setattr(runtime.model_backend,'complete_json',review)
+    model=asyncio.run(port.model(state))
+    assert model['messages']==state['messages']  # guidance was ephemeral, not duplicate history
+    assert model['evidence']['skill_model_exposure']==expected
+    result=asyncio.run(port.assess({**state,**model}))
+    assert result['evidence']['skill_synthesis_exposure']==expected
+    assert 'Actual structure [M1]' in result['answer']
+    manager.invoke.assert_not_awaited()

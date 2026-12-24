@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from web_research import public_url
-from agent_harness import SYNTHESIS_GUIDANCE
+from agent_harness import SYNTHESIS_GUIDANCE, skill_guidance_text
 
 # Exact identifiers need exact evidence, not merely a valid citation. This
 # applies to version-like identifiers in any domain, not a specific provider.
@@ -715,7 +715,7 @@ def retain_useful_review(answer,review,sources):
     return (rendered,retained) if verify_section_receipt(rendered,retained,sources) else None
 
 
-def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(),feedback=None,local_results=(),return_packet=False,sectioned=False,coverage=None,useful=False):
+def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(),feedback=None,local_results=(),return_packet=False,sectioned=False,coverage=None,useful=False,skill_guidance=()):
     # The prior model draft is intentionally NOT sent. Live Qwen4 previously
     # repeated unsupported facts while explaining why the draft was wrong.
     # Reconstruct the answer independently from the request and real receipts.
@@ -740,6 +740,7 @@ def review_request(question,_untrusted_draft,sources,memory,capacity,*,history=(
     base={'request':question,'memory':{'used':memory.get('used',[]),'episodes':memory.get('episodes',[])},
           'local_execution_results':local}
     system=SYNTHESIS_GUIDANCE if useful else COVERAGE_SYSTEM if coverage is not None else SECTION_SYSTEM if sectioned else REVIEW_SYSTEM
+    system+=skill_guidance_text(skill_guidance)
     if coverage is not None:
         if not sectioned:raise ValueError('coverage requires source sections')
         base['prior_requirements']=list(coverage)
@@ -955,7 +956,7 @@ def recall_rows(memory):
     return rows
 
 
-def recall_request(question,memory,capacity,*,history=(),feedback=None,local_results=(),reconcile_ordinary=False):
+def recall_request(question,memory,capacity,*,history=(),feedback=None,local_results=(),reconcile_ordinary=False,skill_guidance=()):
     rows=recall_rows(memory)
     if not rows:return None
     recent=[{'role':m['role'],'content':m['content']} for m in history[-12:]
@@ -969,7 +970,7 @@ def recall_request(question,memory,capacity,*,history=(),feedback=None,local_res
         row['artifacts']=[{k:a[k] for k in ('name','size','sha256') if k in a}
                           for a in item.get('artifacts',[]) if isinstance(a,dict)]
         local.append(row)
-    system=RECALL_SYSTEM
+    system=RECALL_SYSTEM+skill_guidance_text(skill_guidance)
     if feedback:system+=' Previous structured response failed the completeness check ('+feedback+'). Classify every supplied row exactly once.'
     def message():
         return [{'role':'system','content':system},{'role':'user','content':json.dumps({
