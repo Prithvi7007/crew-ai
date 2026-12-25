@@ -31,6 +31,7 @@ import tool_routing
 import workspace_store
 import skill_engine
 import agent_harness
+import task_state
 from pathlib import Path
 from . import approval_store, grant_store, workflow, sufficiency, operations, progress as execution_progress
 
@@ -303,7 +304,9 @@ class Ports:
         from v1_migrations import accepted_ref
         with closing(self.b['db']()) as c:
             scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
-            run_ref=accepted_ref(c,scope,self.run_id) or RunRef(run_id=self.run_id,scope=scope)
+            accepted=accepted_ref(c,scope,self.run_id)
+            run_ref=accepted or RunRef(run_id=self.run_id,scope=scope)
+            objective=task_state.active_objective(c,scope,self.req.conversation_id) if accepted and self.req.conversation_id else None
             if self.req.file_ids and 'files' not in workspace_store.project(c,self.project)['settings']['plugins']:
                 raise HTTPException(403,'Selected file access was revoked.')
             evidence,_,messages=await research_chat.prepare(context_req,c,previous)
@@ -337,6 +340,8 @@ class Ports:
             'When a connector acknowledges a queued job, including jobs started by a reviewed read, the backend monitors it using a unique reviewed read status capability. Use the terminal receipt to plan the next step. '
             'Never repeat the mutation or claim it succeeded while the job is pending.'})
         messages[0]['content']+=' '+agent_harness.MODEL_GUIDANCE
+        history_note=task_state.objective_prompt(objective,min(4096,max(0,self.capacity//16)))
+        if history_note:messages.insert(1,{'role':'system','content':history_note})
         prefetched=[]
         if self.req.tool_mode=='auto':
             try:
@@ -371,6 +376,8 @@ class Ports:
         writer({'type':'context','allocation':allocation})
         writer({'type':'sources','evidence':evidence})
         return {'run_ref_v1':run_ref.model_dump(mode='json'),
+                'task_context_enabled':bool(accepted),
+                'task_objective':{'objective_id':objective.objective_id,'version':objective.version} if objective else None,
                 'messages':messages,'evidence':evidence,'memory_revision':meta['revision'],
                 'started':time.time(),'metrics':{'eval_count':0,'eval_duration':0,'load_duration':0},
                 'generation':0,'query':self.req.content,'pending':[],'job_monitors':{}}
@@ -446,6 +453,9 @@ class Ports:
         schemas=[t.schema for t in builtins]
         skill_tools=skill_engine.tool_schemas() if self.req.tool_mode=='auto' and not repairing and not progress['stop'] and self.skill_metadata() else []
         schemas+=skill_tools
+        task_tool=bool(state.get('task_context_enabled') and not state.get('task_delta') and
+            self.req.tool_mode=='auto' and not repairing and not progress['stop'])
+        if task_tool:schemas.append(task_state.proposal_schema())
         # Context-derived exposure, not a fixed tool count. No private routing
         # depends on words or categories in the user prompt.
         messages,report=tool_context.fit(prompt,schemas,self.capacity,self.req.content,adaptive=True)
@@ -464,6 +474,7 @@ class Ports:
         if report['compacted_messages']:writer({'type':'context_compaction','report':report})
         offered={t.name:{'builtin':True} for t in builtins}
         offered.update({t['function']['name']:{'skill':True} for t in skill_tools})
+        if task_tool:offered['task_context_update']={'task_context':True}
         for item in view.tools:
             if item.tool.alias in selection.selected_aliases:
                 offered[item.tool.alias]={'server_id':item.tool.server_id,'tool_name':item.tool.name,
@@ -547,6 +558,12 @@ class Ports:
             if memory_store.epoch(c,self.project)!=state['memory_revision']:
                 raise HTTPException(409,'Project memory changed; retry with current memory.')
         validate_files(self.b,self.req,self.plan)
+        if binding.get('task_context'):
+            if not state.get('task_context_enabled') or state.get('task_delta') or self.req.tool_mode!='auto':
+                return message({'error':'Task context update is unavailable.'})
+            try:proposal=task_state.model_proposal(args,state.get('task_objective'))
+            except ValueError:return message({'error':'Invalid task context proposal.'})
+            return {**message({'status':'proposed; committed with the response only'}),'task_delta':proposal}
         if binding.get('meta'):
             writer({'type':'workflow','step':'Finding additional reviewed tools'})
             if set(args)!={'query'} or not isinstance(args['query'],str) or not args['query'].strip():
@@ -1121,6 +1138,15 @@ class Ports:
             workspace_store.attach(c,'conversation',cid,self.project)
             user_mid=c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)',(cid,'user',self.req.content)).lastrowid
             mid=c.execute('INSERT INTO messages(conversation_id,role,content) VALUES (?,?,?)',(cid,'assistant',answer)).lastrowid
+            if state.get('task_delta') and state.get('task_context_enabled'):
+                scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
+                from v1_migrations import accepted_ref
+                accepted=accepted_ref(c,scope,self.run_id)
+                if accepted and accepted.scope==scope:
+                    objective=task_state.publish_proposal(c,scope,self.run_id,cid,user_mid,state['task_delta'],state.get('task_objective'))
+                    evidence['objective']={'objective_id':objective.objective_id,'version':objective.version,'status':objective.status}
+                else:
+                    evidence['objective_update']='skipped_scope_changed'
             if deferred:
                 memory_queue.enqueue(c,self.req,cid,user_mid,mid,self.run_id,state['memory_revision'])
                 evidence['memory'].update(capture_status='queued',capture_ref={'conversation_id':cid,'message_id':mid},saved=[],capture_s=0,capture_metrics={})

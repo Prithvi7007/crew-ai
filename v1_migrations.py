@@ -34,7 +34,18 @@ _MIGRATIONS = {
             seq INTEGER NOT NULL CHECK(seq>0), event_id TEXT NOT NULL,
             event_digest TEXT NOT NULL, event_json TEXT NOT NULL,
             PRIMARY KEY(run_id, seq), UNIQUE(run_id, event_id))""",
-    )
+    ),
+    2: (
+        """CREATE TABLE bai_objectives (
+            objective_id TEXT PRIMARY KEY,
+            profile_id TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            actor_id TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL CHECK(version>0),
+            status TEXT NOT NULL CHECK(status IN ('active','paused','complete','superseded')),
+            objective_json TEXT NOT NULL)""",
+        """CREATE UNIQUE INDEX bai_active_objective ON bai_objectives
+            (profile_id, project_id, actor_id, conversation_id) WHERE status='active'""",
+    ),
 }
 
 
@@ -87,7 +98,7 @@ def migrate(conn: sqlite3.Connection) -> int:
             conn.execute("INSERT INTO bai_schema_migrations VALUES (?,?,?)", (i, expected[i], _now()))
         # At minimum detect removed tables after an earlier incomplete/manual migration.
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"bai_turn_requests", "bai_run_events"}.issubset(names):
+        if not {"bai_turn_requests", "bai_run_events", "bai_objectives"}.issubset(names):
             raise MigrationError("migration recorded but required tables are missing")
     return max(_MIGRATIONS)
 

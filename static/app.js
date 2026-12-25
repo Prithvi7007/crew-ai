@@ -543,6 +543,7 @@ function setBusy(value) {
   $('stop').hidden = !value;
   $('history-search').disabled = value;
   for (const name of ['new', 'model', 'context', 'think', 'retry']) $(name).disabled = value;
+  globalThis.CrewShell?.syncMode();
   updateToolbar();
 }
 let submitting = false;

@@ -86,3 +86,37 @@ def test_bai_native_file_control_contrast_and_memory_labels(browser_page,mode):
     expect(page.locator("#memory-dialog")).to_be_visible()
     assert page.locator("#memory-search").evaluate("""el =>
       el.getBoundingClientRect().width >= el.parentElement.getBoundingClientRect().width-2""")
+
+
+def test_bai_home_actions_and_real_reasoning_mode(browser_page,ollama_control):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.goto(base)
+    expect(page.locator("#send")).to_be_enabled()
+    expect(page.locator("#mode-standard")).to_have_attribute("aria-pressed","true")
+    from pathlib import Path
+    review=Path(__file__).resolve().parents[1]/"output"/"ui-review"
+    review.mkdir(parents=True,exist_ok=True)
+    for theme in ("light","dark"):
+        page.emulate_media(color_scheme=theme)
+        expect(page.locator("html")).to_have_attribute("data-theme",theme)
+        page.screenshot(path=str(review/f"bai-redesign-{theme}-1440.png"))
+    page.locator("#mode-smart").click()
+    expect(page.locator("#think")).to_be_checked()
+    expect(page.locator("#mode-smart")).to_have_attribute("aria-pressed","true")
+    page.locator("#generation-settings>summary").click()
+    page.locator("#think").uncheck()
+    page.keyboard.press("Escape")
+    expect(page.locator("#mode-standard")).to_have_attribute("aria-pressed","true")
+    page.locator("#home-research").click()
+    expect(page.locator("#prompt")).to_have_value("Research ")
+    page.locator("#prompt").fill("Preserve draft")
+    page.locator("#home-create").click()
+    expect(page.locator("#prompt")).to_have_value("Preserve draft")
+    page.locator("#home-files").click()
+    expect(page.locator("#files-dialog")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.locator("#mode-smart").click()
+    page.locator("#send").click()
+    expect(page.locator(".turn.assistant")).to_contain_text("Hello from the simulated local model",timeout=30000)
+    assert ollama_control['calls'][-1].get('think') is True

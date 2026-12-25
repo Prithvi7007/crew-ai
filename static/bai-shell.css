@@ -91,3 +91,74 @@ input[type=file]:disabled::file-selector-button {color:var(--muted);cursor:not-a
 @media(forced-colors:active) {
   input[type=file]::file-selector-button {color:ButtonText;background:ButtonFace;border-color:ButtonText}
 }
+
+/* Chat-first workspace: the first message is the focal point, not dashboard
+   chrome. Existing chat, files, tools and run surfaces remain reachable. */
+:root {--chat-width: 780px}
+body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+#sidebar {padding:24px 15px 16px}
+.brand {gap:12px;margin-bottom:25px;font-size:23px;letter-spacing:-1.2px}
+.brand .mark {width:36px;height:36px;border-radius:12px;font-size:19px;font-weight:750}
+.new {min-height:45px;justify-content:flex-start;gap:10px;padding-inline:13px}
+.workspace-actions {gap:2px;padding-bottom:14px}
+.workspace-actions button {font-size:13px;font-weight:500}
+.workspace-actions button.current-page {font-weight:650}
+:root[data-theme] .chat-header {background:var(--bg);border-bottom:1px solid var(--border)}
+.chat-header .icon-button,.model-control select {background:transparent;border-color:var(--border)}
+.workspace-title>span {font-size:14px;font-weight:650}
+#messages:has(>.welcome) {flex:0 1 auto;margin-top:auto;padding-top:20px;padding-bottom:15px}
+#chat-main:has(.welcome) .composer {margin-bottom:auto;padding-bottom:42px}
+.welcome {margin:0 auto;max-width:100%;text-align:center;padding:0 0 6px}
+.welcome-mark {display:inline-flex;width:54px;height:54px;align-items:center;justify-content:center;
+  border-radius:18px;background:var(--accent);color:var(--accent-text);font-size:28px;font-weight:750;
+  letter-spacing:-2px;box-shadow:0 7px 20px rgb(0 0 0 / 10%);margin-bottom:20px}
+.welcome h1 {font-size:clamp(29px,3.1vw,43px);letter-spacing:-1.9px;line-height:1.2;max-width:none;
+  margin:0 auto 24px;font-weight:590}
+.home-actions {display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.home-actions button {display:inline-flex;align-items:center;gap:8px;min-height:42px;padding:9px 12px;
+  border:1px solid var(--functional-border);background:transparent;color:var(--text);border-radius:12px;
+  font-size:13px;font-weight:500;box-shadow:none}
+.home-actions button:hover {background:var(--raised)}
+.home-actions .icon {height:17px;width:17px;color:var(--accent)}
+.home-action-icon {font-size:25px;line-height:19px;color:var(--accent)}
+:root[data-theme] .composer-surface {border-radius:22px;box-shadow:0 8px 22px rgb(0 0 0 / 6%)}
+#form {padding:14px 16px}
+#prompt {font-size:16px;line-height:1.6;min-height:58px}
+.composer-toolbar {gap:8px}
+.composer-tools {gap:2px}
+.send-actions {gap:10px}
+.reasoning-mode {display:flex;align-items:center;gap:2px;padding:3px;border:1px solid var(--functional-border);
+  border-radius:11px;background:var(--bg);flex-shrink:0}
+.reasoning-mode button {padding:7px 10px;min-height:35px;border:1px solid transparent;border-radius:8px;
+  background:transparent;color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap}
+.reasoning-mode button[aria-pressed=true] {color:var(--accent-text);background:var(--accent);border-color:var(--accent)}
+.reasoning-mode button:not([aria-pressed=true]):hover {color:var(--text);background:var(--raised)}
+.reasoning-mode button:disabled {opacity:.6}
+#send,#stop {width:43px;height:43px;border-radius:13px;flex-shrink:0}
+.turn {margin-bottom:28px}
+.turn.assistant .role {color:var(--text);font-weight:650}
+@media(max-width:800px) {
+  #chat-main:has(.welcome) .composer {padding-bottom:max(20px,env(safe-area-inset-bottom))}
+  .welcome-mark {width:46px;height:46px;border-radius:15px;margin-bottom:15px}
+  .welcome h1 {letter-spacing:-1.1px;margin-bottom:18px}
+  .home-actions {gap:6px}
+  .home-actions button {font-size:12px;padding:7px 10px;min-height:40px}
+  #form {padding:10px}
+  .composer-tools button,.composer-tools summary {padding-inline:8px;gap:4px}
+  .send-actions {gap:5px}
+  .reasoning-mode {gap:1px;padding:2px}
+  .reasoning-mode button {padding-inline:6px;min-height:38px}
+  #send,#stop {width:40px;height:40px}
+}
+@media(max-width:380px) {
+  .composer-toolbar {flex-wrap:wrap;justify-content:space-between}
+  .composer-tools {flex:1}
+  .send-actions {margin-left:auto}
+}
+@media(max-height:560px) {
+  #messages:has(>.welcome) {flex:1 1 auto;margin-top:0}
+  #chat-main:has(.welcome) .composer {margin-bottom:0;padding-bottom:10px}
+}
+@media(forced-colors:active) {
+  .reasoning-mode button[aria-pressed=true] {background:Highlight;color:HighlightText}
+}
