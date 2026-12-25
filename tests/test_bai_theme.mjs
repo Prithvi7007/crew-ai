@@ -56,3 +56,10 @@ test('both palettes meet intended text and control contrast on solid surfaces',(
     assert.ok(contrast(t['--accent-text'],t['--accent'])>=4.5);
   }
 });
+test('native file chooser uses theme foreground and raised surface rather than the legacy dark palette',()=>{
+  const shell=readFileSync(new URL('bai-shell.css',dir),'utf8');
+  const rule=shell.match(/input\[type=file\]::file-selector-button\s*\{([^}]+)\}/);
+  assert.ok(rule,'theme override is required for the native file selector');
+  assert.match(rule[1],/color:\s*var\(--text\)/);
+  assert.match(rule[1],/background:\s*var\(--raised\)/);
+});

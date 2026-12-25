@@ -46,3 +46,43 @@ def test_bai_shell_reflow(browser_page,width):
         expect(page.locator("#activity-open")).to_be_visible()
         page.keyboard.press("Escape")
         expect(page.locator("#sidebar-toggle")).to_be_focused()
+
+
+@pytest.mark.parametrize("mode",["light","dark"])
+def test_bai_native_file_control_contrast_and_memory_labels(browser_page,mode):
+    """Catch real computed style regressions, not just intended token values."""
+    import re
+    from pathlib import Path
+    from playwright.sync_api import expect
+
+    page,base=browser_page
+    page.set_viewport_size({"width":390,"height":844})
+    page.emulate_media(color_scheme=mode)
+    page.goto(base)
+    expect(page.locator("html")).to_have_attribute("data-theme",mode)
+    expect(page.locator("#send")).to_be_enabled()
+
+    def luminance(color):
+        values=[int(v)/255 for v in re.findall(r"\d+",color)[:3]]
+        assert len(values)==3,color
+        rgb=[v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4 for v in values]
+        return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]
+
+    review=Path(__file__).resolve().parents[1]/"output"/"ui-review"
+    review.mkdir(parents=True,exist_ok=True)
+    page.screenshot(path=str(review/f"bai-shell-{mode}-390.png"))
+    page.locator("#files-open").click()
+    expect(page.locator("#file-picker")).to_be_enabled()
+    colors=page.locator("#file-picker").evaluate("""el => {
+      const s=getComputedStyle(el,'::file-selector-button');
+      return [s.color,s.backgroundColor];
+    }""")
+    a,b=sorted(luminance(c) for c in colors)
+    assert (b+.05)/(a+.05)>=4.5,colors
+    page.screenshot(path=str(review/f"bai-files-{mode}-390.png"))
+    page.keyboard.press("Escape")
+    page.locator("#sidebar-toggle").click()
+    page.locator("#memory-open").click()
+    expect(page.locator("#memory-dialog")).to_be_visible()
+    assert page.locator("#memory-search").evaluate("""el =>
+      el.getBoundingClientRect().width >= el.parentElement.getBoundingClientRect().width-2""")

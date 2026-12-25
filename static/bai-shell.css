@@ -75,3 +75,19 @@ dialog::backdrop {background:rgb(0 0 0 / 45%)}
     background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}
   :focus-visible {outline-color:Highlight}
 }
+
+/* Real browser review: keep native upload controls legible in either theme. */
+input[type=file]::file-selector-button {
+  color:var(--text);background:var(--raised);border:1px solid var(--functional-border);
+  border-radius:9px;min-height:44px;padding:8px 12px;font:inherit;
+}
+input[type=file]:focus-visible::file-selector-button {outline:2px solid var(--accent);outline-offset:2px}
+input[type=file]:disabled::file-selector-button {color:var(--muted);cursor:not-allowed}
+#files-dialog .file-actions {align-items:flex-end;gap:12px}
+#files-dialog .file-button {display:grid;gap:6px;min-width:0}
+#files-dialog #file-picker {width:100%;max-width:100%;font-size:13px}
+#memory-dialog>label,#memory-form>label {display:grid;gap:6px;margin:12px 0;font-size:14px}
+#memory-dialog>label>input,#memory-form>label>:is(input,select,textarea) {width:100%;min-height:44px}
+@media(forced-colors:active) {
+  input[type=file]::file-selector-button {color:ButtonText;background:ButtonFace;border-color:ButtonText}
+}

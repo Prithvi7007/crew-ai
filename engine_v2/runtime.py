@@ -99,12 +99,20 @@ def v2(plan):
     return plan.get('engine')=='v2' and plan.get('workflow_version')==workflow.VERSION
 
 
+def assert_current_conversation(c,req,plan):
+    # Historical V2 checkpoints without the frozen version stay readable.
+    if getattr(req,'conversation_id',None) and 'history_through' in plan:
+        from task_state import assert_conversation_version
+        assert_conversation_version(c,req.project_id,req.conversation_id,plan['history_through'])
+
+
 def validate_files(gateway,req,plan):
     agent_workflow.validate_files(gateway,req,plan)
-    if req.file_ids:
+    if req.file_ids or (getattr(req,'conversation_id',None) and 'history_through' in plan):
         with closing(gateway['db']()) as c:
-            if 'files' not in workspace_store.project(c,req.project_id)['settings']['plugins']:
+            if req.file_ids and 'files' not in workspace_store.project(c,req.project_id)['settings']['plugins']:
                 raise HTTPException(403,'Selected file access was revoked; retry with current permissions.')
+            assert_current_conversation(c,req,plan)
 
 
 def retrieval_progress(state):
@@ -578,6 +586,7 @@ class Ports:
         except ConnectorUnavailable:return message({'error':'Connector, arguments or tool contract unavailable; no call was made.'})
         with closing(self.b['db']()) as c,c:
             c.execute('BEGIN IMMEDIATE')
+            assert_current_conversation(c,self.req,self.plan)
             if self.req.file_ids and 'files' not in workspace_store.project(c,self.project)['settings']['plugins']:
                 return message({'error':'Selected file access was revoked.'})
             match=next((x for x in self.view(c).tools if x.tool.alias==name),None)
@@ -704,6 +713,7 @@ class Ports:
         writer=get_stream_writer()
         with closing(self.b['db']()) as c,c:
             c.execute('BEGIN IMMEDIATE')
+            assert_current_conversation(c,self.req,self.plan)
             tool=next((t for t in self.current_builtins(c) if t.name==name),None)
             if not tool:return message({'error':'Builtin permission was revoked.'})
             try:schema_validator(tool.schema['function']['parameters']).validate(args)
@@ -1103,7 +1113,9 @@ class Ports:
             # memory may have been corrected or disabled while inference ran.
             if has_recall and (memory_store.epoch(c,self.project)!=state['memory_revision'] or memory_context.policy(c,self.project)!=memory.get('mode')):
                 raise HTTPException(409,'Workspace memory changed during answer generation. Please retry.')
-            if self.req.conversation_id:workspace_store.owns(c,'conversation',cid,self.project)
+            if self.req.conversation_id:
+                workspace_store.owns(c,'conversation',cid,self.project)
+                assert_current_conversation(c,self.req,self.plan)
             c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated',
                       (cid,self.req.content.strip()[:65],self.req.model,time.time()))
             workspace_store.attach(c,'conversation',cid,self.project)

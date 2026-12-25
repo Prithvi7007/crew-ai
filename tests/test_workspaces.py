@@ -402,3 +402,25 @@ def test_v1_turn_acceptance_binds_existing_v2_run_and_is_idempotent(client,monke
         events=v1_migrations.read_events(db,accepted.scope,run)
         assert [(e.seq,e.type) for e in events]==[(1,'run.accepted')]
         assert all('Forecast synthetic attendance' not in e.safe_summary for e in events)
+
+
+def test_v1_stale_conversation_ref_fails_runtime_preflight_without_provider(client):
+    from fastapi import HTTPException
+    from engine_v2 import runtime
+    from task_state import conversation_version
+    c,calls=client
+    p=project(c,'Versioned context fixture')
+    with closing(a.db()) as db,db:
+        db.execute("INSERT INTO conversations VALUES ('versioned','Fixture','fixture',1)")
+        a.workspace_store.attach(db,'conversation','versioned',p)
+        db.execute("INSERT INTO messages(conversation_id,role,content) VALUES ('versioned','user','Initial')")
+        expected=conversation_version(db,p,'versioned')
+    req=a.Chat.model_validate(chat(p,conversation_id='versioned',execution_engine='v2'))
+    plan={'files':[],'history_through':expected}
+    runtime.validate_files(vars(a),req,plan)
+    with closing(a.db()) as db,db:
+        db.execute("INSERT INTO messages(conversation_id,role,content) VALUES ('versioned','user','Correction')")
+    with pytest.raises(HTTPException) as exc:
+        runtime.validate_files(vars(a),req,plan)
+    assert exc.value.status_code==409
+    assert calls==[]
