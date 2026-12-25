@@ -95,8 +95,8 @@
     },
     {
       "name": "whatsapp",
-      "version": "1.0.0",
-      "sha256": "4c940d5bbd9ac9e89c1d708b49ad9ca88d53c4681627218dc0b7870c21d45cb9",
+      "version": "1.1.0",
+      "sha256": "026f4365e50e9be4f4f278e0f1d019f875ac3e76bae0da7f1a140f789ad2c3d8",
       "connector": "http://127.0.0.1:18942",
       "tools": [
         "wa_status",
@@ -115,9 +115,16 @@
         "wa_schedule_message",
         "wa_cancel_scheduled",
         "wa_list_scheduled",
-        "wa_operation_status"
+        "wa_operation_status",
+        "wa_list_group_members",
+        "wa_search_contacts",
+        "wa_resolve_contact",
+        "wa_participant_messages",
+        "wa_group_activity",
+        "wa_find_mentions",
+        "wa_conversation_evidence"
       ],
-      "hint": "Resolve chat/message IDs with reads; keep search scope and timestamps; never equate accepted send with delivery.",
+      "hint": "Resolve authorized chat and participant IDs; verify aliases; cite attributed message IDs/timestamps and bounded coverage; require exact write approval.",
       "observed_reviewed_risk": {
         "wa_status": "read",
         "wa_list_chats": "read",
@@ -135,7 +142,14 @@
         "wa_schedule_message": "approval_required",
         "wa_cancel_scheduled": "approval_required",
         "wa_list_scheduled": "read",
-        "wa_operation_status": "read"
+        "wa_operation_status": "read",
+        "wa_list_group_members": "read",
+        "wa_search_contacts": "read",
+        "wa_resolve_contact": "read",
+        "wa_participant_messages": "read",
+        "wa_group_activity": "read",
+        "wa_find_mentions": "read",
+        "wa_conversation_evidence": "read"
       }
     },
     {

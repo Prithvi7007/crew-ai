@@ -48,8 +48,8 @@
     },
     {
       "name": "whatsapp",
-      "version": "1.0.0",
-      "sha256": "4c940d5bbd9ac9e89c1d708b49ad9ca88d53c4681627218dc0b7870c21d45cb9",
+      "version": "1.1.0",
+      "sha256": "026f4365e50e9be4f4f278e0f1d019f875ac3e76bae0da7f1a140f789ad2c3d8",
       "enabled": true,
       "projects": [
         "*"
