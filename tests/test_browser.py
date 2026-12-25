@@ -526,6 +526,10 @@ def test_glass_chrome_opaque_preference_and_verified_operation_display(browser_p
     page.locator('[data-close="project-dialog"]').click()
     page.reload()
     expect(page.locator('html')).to_have_attribute('data-transparency','solid')
+    # The preference is synchronous; project bootstrap is not. Its reset can
+    # clear synthetic DOM appended before loading the workspace.
+    expect(page.locator('#send')).to_be_enabled()
+    assert page.evaluate('CrewWorkspace.ready === true')
     page.evaluate('''() => {
       const target=document.createElement('div');target.className='turn assistant';
       document.getElementById('messages').append(target);

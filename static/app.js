@@ -285,7 +285,7 @@ function turn(role, text = '') {
   element.className = `turn ${role}`;
   const label = document.createElement('div');
   label.className = 'role';
-  label.textContent = role === 'user' ? 'You' : 'CREW AI';
+  label.textContent = role === 'user' ? 'You' : 'BAI';
   const body = document.createElement('div');
   body.className = 'body';
   element.append(label,body);
@@ -481,7 +481,7 @@ async function pollHealth() {
     connected = false;
     $('connection').textContent = 'Gateway unavailable';
     $('health-summary').textContent = 'Gateway unavailable · connection status unknown';
-    $('health-detail').textContent = 'Cannot reach CREW AI. Your draft and displayed history are kept. Automatic checks will retry.';
+    $('health-detail').textContent = 'Cannot reach BAI. Your draft and displayed history are kept. Automatic checks will retry.';
     $('activity-count').textContent = 'Activity unknown';$('health-activity').hidden=true;
     connectionControls();
   } finally {

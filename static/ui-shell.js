@@ -4,6 +4,12 @@
   const layout = document.querySelector('.layout');
   const sidebar = $('sidebar'), dialog = $('navigation-dialog'), toggle = $('sidebar-toggle');
   const mobile = matchMedia('(max-width: 800px)');
+  let appearanceStorage;
+  try { appearanceStorage=localStorage; } catch {}
+  globalThis.BaiTheme?.mount({document,control:$('appearance-theme'),
+    media:matchMedia('(prefers-color-scheme: dark)'),storage:appearanceStorage});
+  $('activity-open')?.addEventListener('click',()=>{closeNavigation();$('runs-open').click();});
+
   // Browser-local display preference; never modifies project or account settings.
   const transparency = $('reduce-transparency');
   if (transparency) {

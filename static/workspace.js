@@ -13,6 +13,7 @@
   const error = (id,e) => { $(id).textContent=e.message; };
   function controls() {
     for (const id of ['project-select','project-new','project-settings','plugins-open','tasks-open','memory-open','background-run','output-tokens','generation-mode']) $(id).disabled=busy || uploading || mutating || !ready;
+    if($('activity-open'))$('activity-open').disabled=busy || uploading || mutating || !ready;
     ui.connectionControls();
   }
   function mutation(value){

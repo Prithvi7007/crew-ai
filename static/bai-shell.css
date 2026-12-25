@@ -1,0 +1,77 @@
+/* First BAI product shell slice, extending rather than replacing legacy flows. */
+:root {font-size:16px;line-height:1.6}
+body {background:var(--bg);background-image:none;color:var(--text)}
+body button,body input,body textarea,body select {color:var(--text)}
+#sidebar {margin:0;padding:20px 14px 14px;border:0;border-right:1px solid var(--border);
+  border-radius:0;background:var(--sidebar);box-shadow:none;backdrop-filter:none}
+.brand {font-size:21px;letter-spacing:-.6px;margin-bottom:20px}
+.brand .mark {background:var(--accent);color:var(--accent-text);border-radius:9px;box-shadow:none}
+.brand>div>span {color:var(--accent);font-weight:700}
+.new,#send {background:var(--accent);color:var(--accent-text);
+  border-color:var(--accent);box-shadow:none;border-radius:10px}
+.new:hover,#send:hover {background:var(--accent);color:var(--accent-text);border-color:var(--accent);filter:brightness(.97)}
+.new:disabled,#send:disabled {opacity:.55}
+.workspace-actions button,#history button {border-radius:9px;color:var(--muted)}
+.workspace-actions button.current-page,#history button.active {background:var(--raised);color:var(--text)}
+.workspace-actions button:hover,#history button:hover {background:var(--raised);color:var(--text)}
+.project-picker select,#history-search {background:var(--panel);border-color:var(--functional-border)}
+:root[data-theme] .chat-header {margin:0;padding:10px 18px;min-height:64px;border:0;
+  border-bottom:1px solid var(--border);border-radius:0;background:var(--chrome-glass);box-shadow:none}
+.chat-header::before,.composer-surface::before {display:none!important}
+.chat-header .icon-button,.model-control select,[data-popover]>summary {border-radius:9px}
+.chat-header .icon-button,.model-control select {background:var(--panel);border:1px solid var(--functional-border);color:var(--text)}
+.chat-header .icon-button:hover,.chat-header [data-popover][open]>summary,.model-control select:hover {background:var(--raised)}
+.health-indicator,.dot:not(.online) {background:var(--warn);box-shadow:none}
+.dot.online,.is-connected .health-indicator {background:var(--ok);box-shadow:none}
+#health-activity,.count-badge {background:var(--raised);color:var(--text)}
+#messages {margin-bottom:0;padding-bottom:32px}
+.welcome {margin:clamp(36px,14vh,150px) auto 24px;max-width:680px}
+.welcome h1 {font-size:clamp(28px,3vw,38px);font-weight:650;letter-spacing:-1px}
+.welcome p {max-width:55ch;font-size:16px;color:var(--muted)}
+.turn .body {font-size:16px;line-height:1.65}
+.turn.user .body {background:var(--raised);border-color:var(--border);border-radius:16px 16px 5px 16px;color:var(--text)}
+.turn .role {font-size:13px;color:var(--muted)}
+:root[data-theme] .composer-surface {border-radius:16px;background:var(--panel);border:1px solid var(--functional-border);box-shadow:none}
+:root[data-theme] .composer-surface:focus-within {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+#prompt::placeholder {color:var(--muted)}
+#form {padding:12px}
+.composer-tools button,.composer-tools summary {color:var(--muted);border-radius:9px}
+.composer-tools button:hover,.composer-tools summary:hover {background:var(--raised);color:var(--text)}
+.popover,dialog {background:var(--panel);color:var(--text);border-color:var(--functional-border);
+  border-radius:16px;box-shadow:var(--chrome-shadow)}
+dialog .dlg-actions button,#jump-to-bottom {border-radius:9px}
+dialog::backdrop {background:rgb(0 0 0 / 45%)}
+.markdown :not(pre)>code,.markdown pre,.md-code-block,.md-table-scroll {background:var(--raised);color:var(--text)}
+:root[data-theme] .operation-state[data-state="complete"] {color:var(--ok);border-color:var(--functional-border)}
+:root[data-theme] .operation-state[data-state="waiting"],:root[data-theme] .operation-state[data-state="dispatching"] {color:var(--warn);border-color:var(--functional-border)}
+:root[data-theme] .work-activity[data-state="awaiting_approval"] .work-indicator {border-color:var(--warn)}
+:focus-visible {outline-color:var(--accent)}
+.appearance-settings .appearance-theme-label {display:grid;gap:6px;padding:12px 0;color:var(--text)}
+.appearance-settings .appearance-theme-label select {width:100%;background:var(--panel);border-color:var(--functional-border)}
+@media(max-width:800px) {
+  #sidebar {border:0}
+  :root[data-theme] .chat-header {padding:8px 10px;gap:5px;min-height:58px}
+  .header-start {gap:5px}
+  .workspace-title>span {max-width:105px}
+  .model-control select {max-width:132px}
+  .composer {padding:6px 10px max(10px,env(safe-area-inset-bottom))}
+  #messages {padding:22px 16px 24px}
+  .popover {max-width:calc(100vw - 20px)}
+}
+@media(max-width:380px) {
+  :root[data-theme] .chat-header {flex-wrap:wrap;gap:5px}
+  .header-start {flex:1 1 100%;min-width:0}
+  .workspace-title>span {max-width:calc(100vw - 85px)}
+  .controls {flex:1 1 100%;justify-content:flex-end;min-width:0}
+  .model-control {flex:1;min-width:0}
+  .model-control select {width:100%;max-width:none}
+  .generation-panel,.connection-panel {top:110px}
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more) {
+  :root[data-theme] .chat-header {background:var(--panel);border-color:var(--functional-border)}
+}
+@media(forced-colors:active) {
+  :root[data-theme] :is(.chat-header,.composer-surface,#sidebar,.popover,dialog,.new,#send) {
+    background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  :focus-visible {outline-color:Highlight}
+}
