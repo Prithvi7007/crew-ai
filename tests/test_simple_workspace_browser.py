@@ -138,7 +138,7 @@ def test_simple_workspace_review_and_tasks(width):
                 "tool_name": row["tool_name"], "schema_digest": DIGEST,
                 "connector_revision": "connection-revision", "expected_risk": "approval_required",
                 "expected_revision": None}]}
-            page.get_by_label("Close tools").click()
+            page.get_by_label("Close skills and tools").click()
             expect(page.locator("#engine-v2-notice")).to_contain_text("Review 1 pending operation")
             page.locator("#engine-v2-notice").click()
             expect(page.get_by_role("region", name="Exact operation arguments")).to_contain_text("exact fixture")
