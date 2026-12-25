@@ -19,7 +19,7 @@ class NativeMCPSkills(unittest.TestCase):
         self.bindings = load_bindings(ROOT / "mcp_bindings.json")
 
     def test_inventory(self):
-        expected = {"developer-box":29, "presenton":6, "whatsapp":17,
+        expected = {"developer-box":29, "presenton":6, "whatsapp":24,
                     "deepwiki":3, "exa-search":2, "flightmapworld":4}
         self.assertEqual({x["name"]:len(x["tools"]) for x in self.bindings["bindings"]}, expected)
         self.assertEqual(len(self.registry.metadata()), 15)
@@ -31,13 +31,38 @@ class NativeMCPSkills(unittest.TestCase):
         expected = {
             "developer-box": "runtime_list repository_list repository_open infrastructure_list deployment_target project_list project_create project_open workspace_list workspace_create workspace_status workspace_inspect workspace_select_runtime dependency_fetch execute_command workspace_check publish_changes verify_pull_request_ci merge_pull_request reconcile_merge reconcile_release release_execute release_verify_external release_rollback cycle_report job_status job_cancel workspace_retire_failed_import workspace_finish",
             "presenton": "upload_files start_standard_presentation list_templates upload_template_assets start_template_generation get_job_status",
-            "whatsapp": "wa_status wa_list_chats wa_list_messages wa_get_message wa_search_messages wa_message_context wa_search_across_chats wa_send_text wa_reply wa_list_assets wa_send_document wa_send_image wa_mark_seen wa_schedule_message wa_cancel_scheduled wa_list_scheduled wa_operation_status",
+            "whatsapp": "wa_status wa_list_chats wa_list_messages wa_get_message wa_search_messages wa_message_context wa_search_across_chats wa_send_text wa_reply wa_list_assets wa_send_document wa_send_image wa_mark_seen wa_schedule_message wa_cancel_scheduled wa_list_scheduled wa_operation_status wa_list_group_members wa_search_contacts wa_resolve_contact wa_participant_messages wa_group_activity wa_find_mentions wa_conversation_evidence",
             "deepwiki": "ask_wiki_question read_wiki_contents read_wiki_structure",
             "exa-search": "web_search_exa web_fetch_exa",
             "flightmapworld": "search_airports get_route list_destinations find_connections",
         }
         self.assertEqual({r["name"]:set(r["tools"]) for r in self.bindings["bindings"]},
                          {name:set(names.split()) for name,names in expected.items()})
+
+    def test_whatsapp_v030_skill_and_reviewed_risk(self):
+        row = next(r for r in self.bindings["bindings"] if r["name"] == "whatsapp")
+        read = set(("wa_status wa_list_chats wa_list_messages wa_get_message wa_search_messages "
+                    "wa_message_context wa_search_across_chats wa_list_assets wa_list_scheduled "
+                    "wa_operation_status wa_list_group_members wa_search_contacts wa_resolve_contact "
+                    "wa_participant_messages wa_group_activity wa_find_mentions wa_conversation_evidence").split())
+        write = set(("wa_send_text wa_reply wa_send_document wa_send_image wa_mark_seen "
+                     "wa_schedule_message wa_cancel_scheduled").split())
+        self.assertEqual(row["version"], "1.1.0")
+        self.assertEqual(row["observed_reviewed_risk"],
+                         {**dict.fromkeys(read, "read"), **dict.fromkeys(write, "approval_required")})
+        skill = self.registry.get("whatsapp")
+        self.assertEqual(skill.version, "1.1.0")
+        self.assertEqual(skill.digest, row["sha256"])
+        tools = [granted("primary-wa", name, name) for name in read | write]
+        tools.append(granted("wrong-endpoint", "wa_list_group_members", "spoofed"))
+        linked = associations(self.bindings, self.registry, tools,
+                              {"primary-wa": connector_key("http://127.0.0.1:18942/mcp"),
+                               "wrong-endpoint": "https://example.invalid:443"})
+        self.assertEqual(set(linked), read | write)
+        self.assertTrue(all(item["name"] == "whatsapp" and item["version"] == "1.1.0"
+                            and item["sha256"] == skill.digest for item in linked.values()))
+        self.assertEqual(associations(self.bindings, self.registry, [],
+                                     {"primary-wa": connector_key("http://127.0.0.1:18942/mcp")}), {})
 
     def test_optional_manifest_rejects_malformed_data(self):
         import tempfile
