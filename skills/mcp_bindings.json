@@ -207,7 +207,7 @@
       "name": "bat-analytics",
       "version": "1.1.0",
       "sha256": "1f0d8cc5edfe3516d2a454d0282960079ab8aac5131db113b541f7aa2a7f798e",
-      "connector": "http://127.0.0.1:18932",
+      "connector": "https://analytics.cadacrew.fun:443",
       "tools": [
         "cancel_job",
         "checkpoint_session",
@@ -231,7 +231,8 @@
         "transition_session"
       ],
       "hint": "Inspect data and session state; use appropriate methods and validation, poll actual job receipts, and return artifact IDs.",
-      "setup_hint": "Requires the authenticated BAT-to-CREW AI private relay; analytics sessions remain scoped.",
+      "setup_hint": "Connect to the HTTPS Analytics endpoint using its scoped native client bearer credential; OAuth-capable clients can authorize separately. Analytics sessions remain scoped.",
+      "setup_endpoint": "https://analytics.cadacrew.fun/mcp",
       "catalog_evidence": "Live authenticated or public tools/list catalog, 2026-12-24. This is discovery evidence, not a project grant.",
       "observed_catalog_risk": {
         "cancel_job": "approval_required",
@@ -285,7 +286,7 @@
         "update_text_of_document_item_at_anchor"
       ],
       "hint": "Resolve authorized document IDs, preserve page/table provenance and OCR uncertainty, and verify actual conversion or export receipts.",
-      "setup_hint": "Connect using the existing Docling bearer credential; review the current catalog.",
+      "setup_hint": "Existing Docling bearer credentials remain supported; OAuth-capable clients can authorize separately. Review the live catalog.",
       "catalog_evidence": "Live authenticated or public tools/list catalog, 2026-12-24. This is discovery evidence, not a project grant.",
       "setup_endpoint": "https://docling.cadacrew.fun/mcp",
       "observed_catalog_risk": {
