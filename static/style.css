@@ -593,3 +593,31 @@ dialog .dlg-actions button {border-radius:999px;min-height:44px}
 @keyframes crew-working {to {transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce) {.work-activity[data-live="true"] .work-indicator {animation:none;border-top-color:#8497df}}
 @media(forced-colors:active) {.work-activity>summary {background:Canvas;color:CanvasText}.work-indicator,.work-steps li::before {border-color:CanvasText}}
+
+/* Project-scoped skills and connections inventory. Uses the existing theme tokens. */
+.skills-management {margin:0 0 24px}
+.skills-description {font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 14px}
+.skill-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 16px}
+.skill-metric {padding:12px 10px;border:1px solid var(--border);border-radius:16px;background:var(--panel);display:grid;gap:4px}
+.skill-metric strong {font-size:22px;font-weight:650;letter-spacing:-.03em}
+.skill-metric span {font-size:11px;color:var(--muted);line-height:1.25}
+.skill-search-label {display:block;margin-bottom:12px}
+.skill-search-label input {width:100%}
+.skill-inventory {display:grid;gap:8px}
+.skill-card {border:1px solid var(--border);border-radius:16px;background:var(--panel);overflow:hidden}
+.skill-summary {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;cursor:pointer;list-style:none}
+.skill-summary::-webkit-details-marker {display:none}
+.skill-summary::after {content:"+";font-size:17px;color:var(--muted);flex:none}
+.skill-card[open] .skill-summary::after {content:"−"}
+.skill-identity {display:grid;gap:3px;min-width:0}
+.skill-identity strong {font-size:14px;overflow-wrap:anywhere}
+.skill-identity span {font-size:12px;color:var(--muted)}
+.skill-status {font-size:11px;line-height:1.4;text-align:right;color:var(--muted);margin-left:auto;max-width:43%}
+.skill-status[data-state="reviewed"] {color:var(--text)}
+.skill-body {padding:0 12px 14px;font-size:13px;line-height:1.5}
+.skill-body p {margin:4px 0 12px;color:var(--muted)}
+.skill-tool-group {margin:8px 0 12px}
+.skill-tool-group ul {list-style:none;margin:6px 0;padding:0}
+.skill-tool-group li {display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.skill-tool-group li span:last-child {color:var(--muted);text-align:right;flex:none}
+@media(max-width:420px){.skill-metric{padding:10px 7px}.skill-metric span{font-size:10px}.skill-summary{padding:10px}.skill-inventory{gap:6px}}
