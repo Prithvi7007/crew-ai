@@ -375,3 +375,30 @@ def test_new_v2_workspace_defaults_to_summary_without_rewriting_saved_policy(tmp
         monkeypatch.setenv('CREW_ENGINE','v2')
         workspace_store.schema(c)
         assert workspace_store.project(c)['settings']['context_mode']=='strict'
+
+
+def test_v1_turn_acceptance_binds_existing_v2_run_and_is_idempotent(client,monkeypatch):
+    """The compatibility route must not create a second run or duplicate work."""
+    import v1_migrations
+    import workspace_store
+    monkeypatch.setenv('CREW_ENGINE','v2')
+    c,_=client
+    p=project(c,'BAI ingress fixture')
+    body={'request_key':'BAI acceptance fixture','chat':chat(
+        p,execution_engine='v2',tool_mode='off')}
+    first=c.post('/api/runs',json=body)
+    assert first.status_code==200,first.text
+    run=first.json()['id']
+    second=c.post('/api/runs',json=body)
+    assert second.status_code==200 and second.json()['id']==run
+    changed=c.post('/api/runs',json={**body,'chat':{**body['chat'],'content':'Changed input'}})
+    assert changed.status_code==409
+    with closing(a.db()) as db:
+        scope=workspace_store.host_v1_scope(db,p,a.USERNAME)
+        accepted=v1_migrations.accepted_ref(db,scope,run)
+        assert accepted is not None and accepted.run_id==run
+        assert db.execute("SELECT count(*) FROM analysis_runs WHERE project_id=?",(p,)).fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM bai_turn_requests WHERE project_id=?",(p,)).fetchone()[0]==1
+        events=v1_migrations.read_events(db,accepted.scope,run)
+        assert [(e.seq,e.type) for e in events]==[(1,'run.accepted')]
+        assert all('Forecast synthetic attendance' not in e.safe_summary for e in events)

@@ -12,6 +12,9 @@ VERSION = 3
 
 
 class State(TypedDict, total=False):
+    # Optional additive metadata keeps old V2 checkpoint shape readable.
+    # It never grants tool or approval authority.
+    run_ref_v1: dict
     messages: list
     evidence: dict
     memory_revision: int

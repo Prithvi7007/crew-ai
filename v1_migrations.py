@@ -24,7 +24,7 @@ class ScopeDenied(LookupError):
 _MIGRATIONS = {
     1: (
         """CREATE TABLE bai_turn_requests (
-            profile_id TEXT NOT NULL, project_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+            profile_id TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, actor_id TEXT NOT NULL,
             client_request_id TEXT NOT NULL, permission_version TEXT NOT NULL,
             request_digest TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE,
             created_at TEXT NOT NULL,
@@ -108,8 +108,14 @@ def _assert_run(conn, scope, run_id):
         raise ScopeDenied("run not available")
 
 
-def accept_turn(conn: sqlite3.Connection, scope: Scope, req: TurnRequest) -> RunRef:
-    """Assign an idempotent run reference, never dispatch or grant any operation."""
+def accept_turn(conn: sqlite3.Connection, scope: Scope, req: TurnRequest,
+                *, existing_run_id: str | None = None) -> RunRef:
+    """Bind an idempotent ref to the existing host run, or allocate for v1 ingress.
+
+    The host's durable analysis_runs row remains the execution authority.
+    """
+    if existing_run_id is not None:
+        RunRef(run_id=existing_run_id, scope=scope)
     for ref in req.attachments:
         _assert_ref_scope(scope, ref)
     fingerprint = canonical_digest({"scope": scope.model_dump(mode="json"),
@@ -122,12 +128,32 @@ def accept_turn(conn: sqlite3.Connection, scope: Scope, req: TurnRequest) -> Run
             if row[0] != fingerprint:
                 raise Conflict("request key already has a different payload or permission version")
             run_id = row[1]
+            if existing_run_id is not None and existing_run_id != run_id:
+                raise Conflict("request key already binds a different run")
         else:
-            run_id = str(uuid4())
+            run_id = existing_run_id if existing_run_id is not None else str(uuid4())
+            if conn.execute("SELECT 1 FROM bai_turn_requests WHERE run_id=?", (run_id,)).fetchone():
+                raise Conflict("run already binds a different request")
             conn.execute("""INSERT INTO bai_turn_requests VALUES (?,?,?,?,?,?,?,?)""",
                 (*_identity(scope), req.client_request_id, scope.permission_version,
                  fingerprint, run_id, _now()))
     return RunRef(run_id=run_id, scope=scope)
+
+
+def accepted_ref(conn: sqlite3.Connection, current_scope: Scope, run_id: str) -> RunRef | None:
+    """Recover the accepted permission snapshot as provenance, not current authority.
+
+    Only the trusted host identity can access this metadata. All live grants,
+    resource access and approval checks remain the dispatcher's responsibility.
+    """
+    row = conn.execute("""SELECT profile_id,project_id,actor_id,permission_version
+                          FROM bai_turn_requests WHERE run_id=?""", (run_id,)).fetchone()
+    if row is None:
+        return None
+    if tuple(row[:3]) != _identity(current_scope):
+        raise ScopeDenied("run not available")
+    accepted_scope = current_scope.model_copy(update={"permission_version": row[3]})
+    return RunRef(run_id=run_id, scope=accepted_scope)
 
 
 def append_event(conn: sqlite3.Connection, scope: Scope, event: RunEvent) -> int:

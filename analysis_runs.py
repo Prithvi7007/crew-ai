@@ -111,13 +111,39 @@ class Runs:
             try:plan['history'],plan['history_omitted']=store.history(c,req.conversation_id,req,plan['instructions'])
             except ValueError as error:raise HTTPException(413,str(error)) from None
             plan['history_through']=c.execute('SELECT COALESCE(max(id),0) FROM messages WHERE conversation_id=?',(req.conversation_id or '',)).fetchone()[0]
-            c.execute('''INSERT OR IGNORE INTO analysis_runs
+            inserted=c.execute('''INSERT OR IGNORE INTO analysis_runs
                 (id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated,submitted_revision,parent_run_id)
                 VALUES (?,?,?,?,?,?,'queued',?,?,?,?)''',
                 (identifier,request.request_key,fingerprint,store.key(req.project_id),canonical,json.dumps(plan,ensure_ascii=False),now,now,self.b['REVISION'],request.parent_run_id))
             prior=c.execute('SELECT * FROM analysis_runs WHERE request_key=?',(request.request_key,)).fetchone()
             if prior['fingerprint']!=fingerprint:raise HTTPException(409,'This request key belongs to different run settings')
+            if inserted.rowcount==1 and engine_v2_runtime.v2(plan):
+                self.record_v1_acceptance(c,request,req,plan,identifier)
             return self.public(prior,True)
+
+    def record_v1_acceptance(self,c,request,req,plan,identifier):
+        # Compatibility ingress keeps analysis_runs as the single execution ledger.
+        # This is metadata bound transactionally to its exact ID, not another run.
+        from datetime import datetime, timezone
+        from crew_core.contracts import ObjectRef, RunEvent, TurnRequest, canonical_digest
+        from v1_migrations import accept_turn, append_event
+        scope=store.host_v1_scope(c,req.project_id,self.b['USERNAME'])
+        selected=tuple(name for name in ('web_search','python','github')
+                       if req.tool_mode!='off' and getattr(req,name))
+        turn=TurnRequest(
+            # Legacy request keys can contain spaces. The host still compares
+            # the full original fingerprint; use an opaque stable v1 identity.
+            client_request_id=canonical_digest({'legacy_key':request.request_key}),
+            conversation_id=req.conversation_id,
+            expected_conversation_version=plan['history_through'] if req.conversation_id else None,
+            user_text=req.content,
+            attachments=tuple(ObjectRef(object_id=fid,version=1,scope=scope)
+                              for fid in dict.fromkeys(req.file_ids)),
+            mode='smart' if req.think else 'standard',selected_tools=selected)
+        ref=accept_turn(c,scope,turn,existing_run_id=identifier)
+        append_event(c,scope,RunEvent(event_id='accept',run_id=ref.run_id,
+            type='run.accepted',stage='accepted',event_time=datetime.now(timezone.utc),
+            safe_summary='Request accepted',correlation_id=ref.run_id))
 
     def flush(self,identifier,events,updates):
         if not events and not updates:return

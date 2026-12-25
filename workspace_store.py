@@ -58,6 +58,42 @@ def project(c, identifier=None):
     return {**dict(row), 'settings': {**deepcopy(DEFAULTS), 'memory_mode':os.getenv('CREW_MEMORY_DEFAULT_MODE','auto'), **json.loads(row['settings'])}}
 
 
+
+def resolve_v1_scope(c, project_id, *, profile_id, actor_id):
+    """Resolve a canonical scope using server-owned identity and project reviews.
+
+    This snapshot is not a permission grant or a live tool availability check.
+    Dispatch must still use the existing connector/schema/review authorization.
+    The caller owns any existing transaction; otherwise use a read snapshot.
+    """
+    from dataclasses import asdict
+    from crew_core.contracts import Scope, canonical_digest
+    from engine_v2.grant_store import list_grants
+
+    own_snapshot = not c.in_transaction
+    if own_snapshot:
+        c.execute("BEGIN")
+    try:
+        selected = project(c, project_id)
+        version = canonical_digest({
+            "plugins": sorted(set(selected["settings"]["plugins"])),
+            "reviews": [asdict(record) for record in list_grants(c, selected["id"])],
+        })
+        return Scope(profile_id=profile_id, actor_id=actor_id,
+                     project_id=selected["id"], permission_version=version)
+    finally:
+        if own_snapshot:
+            c.rollback()
+
+
+def host_v1_scope(c, project_id, username):
+    """Only call after authentication or from the trusted host worker."""
+    from crew_core.contracts import canonical_digest
+    return resolve_v1_scope(c, project_id,
+        profile_id=os.environ.get("CREW_AI_PROFILE", "primary"),
+        actor_id=canonical_digest({"actor": username}))
+
+
 def owns(c, kind, identifier, project_id=None):
     assert kind in ('conversation','file')
     table,column,parent = ('project_conversations','conversation_id','conversations') if kind=='conversation' else ('project_files','file_id','research_files')

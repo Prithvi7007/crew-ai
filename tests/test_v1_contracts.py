@@ -16,7 +16,7 @@ from crew_core.contracts import (
 )
 from v1_migrations import (
     Conflict, MigrationError, ScopeDenied, accept_turn, append_event, migrate,
-    read_events,
+    read_events, accepted_ref,
 )
 
 
@@ -91,6 +91,9 @@ class PersistenceTests(unittest.TestCase):
         self.path = Path(self.temp.name)/"test.db"
         self.conn = sqlite3.connect(self.path)
         self.addCleanup(self.conn.close)
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute("CREATE TABLE projects(id TEXT PRIMARY KEY)")
+        self.conn.executemany("INSERT INTO projects VALUES (?)",[("personal",),("separate",)])
         self.conn.execute("CREATE TABLE legacy_messages(id INTEGER PRIMARY KEY, content TEXT)")
         self.conn.execute("INSERT INTO legacy_messages VALUES(1,'synthetic')")
         self.conn.commit()
@@ -134,6 +137,27 @@ class PersistenceTests(unittest.TestCase):
                 append_event(self.conn, wrong, event(first.run_id))
             with self.assertRaises(ScopeDenied):
                 read_events(self.conn, wrong, first.run_id)
+
+    def test_existing_run_identity_bound_once_and_project_cascade(self):
+        ref = accept_turn(self.conn, scope(), request(), existing_run_id="existing")
+        self.assertEqual(ref.run_id, "existing")
+        self.assertEqual(ref, accept_turn(self.conn, scope(), request(),
+                                          existing_run_id="existing"))
+        with self.assertRaises(Conflict):
+            accept_turn(self.conn, scope(), request(), existing_run_id="different")
+        with self.assertRaises(Conflict):
+            accept_turn(self.conn, scope(), request(key="another"),
+                        existing_run_id="existing")
+        # Original permission snapshot is provenance, never a new grant.
+        self.assertEqual(accepted_ref(self.conn, scope(permission="new"), ref.run_id), ref)
+        with self.assertRaises(ScopeDenied):
+            accepted_ref(self.conn, scope(project="separate"), ref.run_id)
+        self.assertIsNone(accepted_ref(self.conn, scope(), "old-run"))
+        append_event(self.conn, scope(), event(ref.run_id))
+        self.conn.execute("DELETE FROM projects WHERE id='personal'")
+        self.conn.commit()
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM bai_turn_requests").fetchone()[0],0)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM bai_run_events").fetchone()[0],0)
 
     def test_event_sequence_replay_once(self):
         run = accept_turn(self.conn, scope(), request())

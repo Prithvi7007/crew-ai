@@ -291,7 +291,11 @@ class Ports:
         previous,extra,meta,allocation=await memory_context.assemble(self.b,context_req,context_plan,self.plan['history'])
         allocation['omitted_messages']+=self.plan.get('history_omitted',0)
         if extra:previous=[{'role':'system','content':extra}]+previous
+        from crew_core.contracts import RunRef
+        from v1_migrations import accepted_ref
         with closing(self.b['db']()) as c:
+            scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
+            run_ref=accepted_ref(c,scope,self.run_id) or RunRef(run_id=self.run_id,scope=scope)
             if self.req.file_ids and 'files' not in workspace_store.project(c,self.project)['settings']['plugins']:
                 raise HTTPException(403,'Selected file access was revoked.')
             evidence,_,messages=await research_chat.prepare(context_req,c,previous)
@@ -358,7 +362,8 @@ class Ports:
             skill_exposure=[{k:s[k] for k in ('name','version','sha256')} for s in prefetched])
         writer({'type':'context','allocation':allocation})
         writer({'type':'sources','evidence':evidence})
-        return {'messages':messages,'evidence':evidence,'memory_revision':meta['revision'],
+        return {'run_ref_v1':run_ref.model_dump(mode='json'),
+                'messages':messages,'evidence':evidence,'memory_revision':meta['revision'],
                 'started':time.time(),'metrics':{'eval_count':0,'eval_duration':0,'load_duration':0},
                 'generation':0,'query':self.req.content,'pending':[],'job_monitors':{}}
 
