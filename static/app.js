@@ -772,7 +772,7 @@ globalThis.CrewChatUI = {
     }
     const evidenceKey=JSON.stringify(run.evidence || {});
     if(durableView.evidenceKey!==evidenceKey){
-      for(const child of [...output.element.children].slice(1))if(child!==output.body && !child.classList.contains('write-proposal-evidence') && !child.classList.contains('work-activity'))child.remove();
+      for(const child of [...output.element.children].slice(1))if(child!==output.body && child!==output.copyResponse?.actions && !child.classList.contains('write-proposal-evidence') && !child.classList.contains('work-activity'))child.remove();
       renderTurnEvidence(output,run.evidence || {});durableView.evidenceKey=evidenceKey;
     } else {
       try{globalThis.CrewResearch?.refreshApprovals(output.element);}
