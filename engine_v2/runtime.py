@@ -1133,6 +1133,7 @@ class Ports:
             review_tokens=min(self.req.context//3,self.req.output_tokens+1024)
             guidance=self.current_skill_guidance(evidence,(self.req.context-review_tokens)*3//16)
             reason=None;accepted=False;attempted_feedback=set();attempt=0
+            allow_extract=not (evidence.get('sources') or evidence.get('python') or self.req.file_ids)
             while reason not in attempted_feedback:
                 attempted_feedback.add(reason);attempt+=1
                 # A stale recall snapshot must never be sent to a second
@@ -1143,17 +1144,18 @@ class Ports:
                 review=answer_grounding.recall_request(self.req.content,memory,
                     (self.req.context-review_tokens)*3,history=self.plan.get('history',[]),
                     feedback=reason,local_results=evidence.get('python',[]),
-                    reconcile_ordinary=answer_grounding.denial(answer,memory),skill_guidance=guidance)
+                    reconcile_ordinary=answer_grounding.denial(answer,memory),skill_guidance=guidance,
+                    allow_extract=allow_extract)
                 if not review or review_tokens<128:
                     reason='context_unavailable';break
                 try:
-                    payload,metrics=await model_backend.complete_json(self.b['OLLAMA'],self.req,review,
-                        answer_grounding.RECALL_SCHEMA,review_tokens)
+                    payload,metrics=await answer_grounding.complete_recall_review(self.b['OLLAMA'],self.req,review,review_tokens)
                     evidence['skill_recall_exposure']=agent_harness.skill_prompt_receipts(guidance)
                     for key in state['metrics']:state['metrics'][key]+=metrics.get(key,0)
                     supplied=json.loads(review[-1]['content'])['recall']
                     revised,selected,reason=answer_grounding.checked_recall(payload,supplied,
-                        ordinary_answer=None if answer_grounding.denial(answer,memory) else answer)
+                        ordinary_answer=None if answer_grounding.denial(answer,memory) else answer,
+                        allow_extract=allow_extract)
                     if reason is None and not answer_grounding.denial(revised,memory):
                         answer=revised
                         evidence['grounding_review']={'status':'recall_evidence_checked',
@@ -1176,6 +1178,7 @@ class Ports:
                 'source_labels':[r['label'] for r in evidence.get('tool_receipts',[]) if isinstance(r.get('label'),str)]}
         else:
             answer=ground_answer(answer,evidence)
+            answer=response_contract.finalize_file_output(self.req.content,answer,evidence)
             # Keep the checked source sections independently reconstructible.
             # If synthesis fails altogether, still present the real operation
             # receipt rather than hiding an acknowledged side effect.

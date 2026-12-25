@@ -68,7 +68,29 @@ def request_metadata(payload, model_filename):
     }
 
 
-def install_observer(backend, trace, model_filename):
+_MODE_ROLES = {'generation', 'answer_review', 'catalog_plan', 'maintenance', 'unclassified'}
+
+
+def _mode_role(payload, *, maintenance_schemas, answer_review_schemas, catalog):
+    """Classify only exact known schema roles; leave other structured calls unknown."""
+    if 'response_format' not in payload:
+        return 'generation'
+    response_format = payload.get('response_format')
+    if not isinstance(response_format, dict) or response_format.get('type') != 'json_schema':
+        return 'unclassified'
+    schema = response_format.get('schema')
+    if isinstance(schema, dict):
+        if any(schema == known for known in answer_review_schemas):
+            return 'answer_review'
+        if any(schema == known for known in maintenance_schemas):
+            return 'maintenance'
+    if catalog:
+        return 'catalog_plan'
+    return 'unclassified'
+
+
+def install_observer(backend, trace, model_filename, *, track_modes=False,
+                     maintenance_schemas=(), answer_review_schemas=()):
     """Observe actual payload and parsed terminal SSE event in the same task.
 
     A constructed payload or disconnected stream alone cannot satisfy the gate.
@@ -79,7 +101,13 @@ def install_observer(backend, trace, model_filename):
 
     async def payload(*args, **kwargs):
         value = await original_payload(*args, **kwargs)
-        pending.set(request_metadata(value, model_filename))
+        metadata = request_metadata(value, model_filename)
+        if track_modes:
+            metadata['mode_role'] = _mode_role(value,
+                maintenance_schemas=maintenance_schemas,
+                answer_review_schemas=answer_review_schemas,
+                catalog=metadata['reviewed_catalog_plan'])
+        pending.set(metadata)
         return value
 
     async def events(response):
@@ -100,16 +128,58 @@ def cursor(trace):
     return trace.stat().st_size if trace.exists() else 0
 
 
-def evidence_since(trace, offset, thinking, *, require_catalog=False):
-    """Require a real terminal completion that matches the tested mode."""
+def _read_rows(trace, offset):
     if not trace.is_file():
         raise ValueError('Missing live model completion trace')
     with trace.open() as handle:
         handle.seek(offset)
         rows = [json.loads(line) for line in handle]
     expected = {'model_verified', 'think', 'native_tools', 'reviewed_catalog_plan', 'plan_review'}
-    if not all(set(row) == expected and all(type(v) is bool for v in row.values()) for row in rows):
-        raise ValueError('Invalid live model evidence')
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) not in (expected, expected | {'mode_role'})
+                or not all(type(row[key]) is bool for key in expected)
+                or ('mode_role' in row and (not isinstance(row['mode_role'],str) or row['mode_role'] not in _MODE_ROLES))):
+            raise ValueError('Invalid live model evidence')
+    return rows
+
+
+def mode_audit_since(trace, offset, thinking):
+    """Expose ALL observed terminal modes, preserving maintenance distinctions.
+
+    Only the actual validated provider payload/completion proves mode. Unknown
+    structured stages remain unknown; an opposite-mode call there prevents a
+    new strict audit pass rather than silently treating it as maintenance.
+    """
+    rows = _read_rows(trace, offset)
+    roles = {role: {'matching': 0, 'opposite': 0} for role in sorted(_MODE_ROLES)}
+    actual = wrong = 0
+    for row in rows:
+        if not row['model_verified']:
+            wrong += 1
+            continue
+        actual += 1
+        role = row.get('mode_role', 'unclassified')
+        roles[role]['matching' if row['think'] is thinking else 'opposite'] += 1
+    answer_roles = ('generation', 'answer_review', 'catalog_plan')
+    answer_matching = sum(roles[role]['matching'] for role in answer_roles)
+    answer_opposite = sum(roles[role]['opposite'] for role in answer_roles)
+    unknown_opposite = roles['unclassified']['opposite']
+    extended = bool(rows) and all('mode_role' in row for row in rows)
+    return {
+        'extended_trace': extended, 'actual_completed_requests': actual,
+        'wrong_model_completed_requests': wrong, 'roles': roles,
+        'answer_affecting_mode_mismatches': answer_opposite,
+        'unclassified_mode_mismatches': unknown_opposite,
+        'model_verified': actual > 0 and wrong == 0,
+        'mode_verified': bool(extended and actual > 0 and wrong == 0
+                              and roles['generation']['matching'] > 0
+                              and answer_matching and not answer_opposite and not unknown_opposite),
+    }
+
+
+def evidence_since(trace, offset, thinking, *, require_catalog=False):
+    """Require a real terminal completion that matches the tested mode."""
+    rows = _read_rows(trace, offset)
     matching = [row for row in rows if row['model_verified'] and row['think'] is thinking]
     if not matching:
         raise ValueError('No completed actual model request in the tested thinking mode')

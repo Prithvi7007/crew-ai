@@ -909,7 +909,7 @@ def valid_review(payload,sources):
 # response is rendered from the original selected text, not a free-form
 # reconstruction of values, dates, names, or earlier hypothetical questions.
 RECALL_SCHEMA={'type':'object','properties':{
-    'mode':{'type':'string','enum':['recall','answer']},
+    'mode':{'type':'string','enum':['recall','answer','extract']},
     'items':{'type':'array','items':{'type':'object','properties':{
         'label':{'type':'string'},
         'disposition':{'type':'string','enum':['include','context','exclude','superseded']}},
@@ -931,6 +931,10 @@ RECALL_SYSTEM=(
     'or an earlier question, without requiring new analysis, calculations, a change, or a new action. '
     'In recall mode the system will render the selected original notes and user excerpts directly; '
     'select the complete set of relevant rows and set answer to an empty string. '
+    'When the user explicitly requests only one exact value from a current saved note, and exact_extract_allowed is true, '
+    'set mode to extract instead of recall. Mark exactly one current note as include; put the requested value in answer '
+    'as a verbatim contiguous span of that note, without a preamble, markdown, citation or rewritten wording. '
+    'Do not use extract for old episodes, recaps, analysis, calculations, corrections, actions or new work. '
     'For ordinary requests, corrections, calculations, advice or new work set mode to answer. '
     'The existing response to ordinary work will be retained by the system, unless it incorrectly denies memory. '
     'Supply a helpful memory-aware answer only if memory reconciliation is needed; otherwise answer may be empty. '
@@ -956,7 +960,7 @@ def recall_rows(memory):
     return rows
 
 
-def recall_request(question,memory,capacity,*,history=(),feedback=None,local_results=(),reconcile_ordinary=False,skill_guidance=()):
+def recall_request(question,memory,capacity,*,history=(),feedback=None,local_results=(),reconcile_ordinary=False,skill_guidance=(),allow_extract=True):
     rows=recall_rows(memory)
     if not rows:return None
     recent=[{'role':m['role'],'content':m['content']} for m in history[-12:]
@@ -975,7 +979,8 @@ def recall_request(question,memory,capacity,*,history=(),feedback=None,local_res
     def message():
         return [{'role':'system','content':system},{'role':'user','content':json.dumps({
             'request':question,'recall':rows,'recent_history':recent,'local_execution_results':local,
-            'ordinary_answer_needs_memory_reconciliation':reconcile_ordinary},
+            'ordinary_answer_needs_memory_reconciliation':reconcile_ordinary,
+            'exact_extract_allowed':allow_extract},
             ensure_ascii=False,separators=(',',':'))}]
     def size():return sum(len(m['content'].encode()) for m in message())+len(json.dumps(RECALL_SCHEMA).encode())+64
     # Do not silently discard or truncate individual recalled facts. A
@@ -984,14 +989,21 @@ def recall_request(question,memory,capacity,*,history=(),feedback=None,local_res
     return message() if size()<=capacity else None
 
 
+async def complete_recall_review(ollama,req,messages,output_tokens):
+    """Answer-affecting recall review uses the same requested reasoning mode."""
+    import model_backend
+    return await model_backend.complete_json(ollama,req,messages,RECALL_SCHEMA,output_tokens,
+                                              think=req.think)
+
+
 def _memory_text(text):
     # Neutralize Markdown source labels in historical user text: a past
     # citation is never a current receipt. Preserve the factual wording.
     return text.strip().replace('[','［').replace(']','］')
 
 
-def checked_recall(payload,rows,*,ordinary_answer=None):
-    if not isinstance(payload,dict) or payload.get('mode') not in ('recall','answer') or not isinstance(payload.get('answer'),str):
+def checked_recall(payload,rows,*,ordinary_answer=None,allow_extract=True):
+    if not isinstance(payload,dict) or payload.get('mode') not in ('recall','answer','extract') or not isinstance(payload.get('answer'),str):
         return None,[],'invalid_recall_response'
     decisions=payload.get('items')
     if not isinstance(decisions,list):return None,[],'invalid_recall_decisions'
@@ -1008,6 +1020,23 @@ def checked_recall(payload,rows,*,ordinary_answer=None):
     if set(seen)!=expected:return None,[],'incomplete_recall_decisions'
     mode=payload['mode']
     included=[r for r in rows if seen[r['label']]=='include']
+    if mode=='extract':
+        # Render only a verified span of one current note. Historical
+        # episodes may be correct records of old values, not current facts.
+        # Never let memory-only extraction erase work derived from files or
+        # local computation; the caller supplies that output boundary.
+        if not allow_extract:return None,[],'exact_recall_not_allowed'
+        if len(included)!=1 or included[0]['kind']!='note':
+            return None,[],'invalid_exact_recall_selection'
+        answer=payload['answer']
+        if not answer or answer!=answer.strip() or answer not in included[0]['text'] or citations(answer):
+            return None,[],'invalid_exact_recall_span'
+        # The reviewer must agree with the supplied ordinary exact answer.
+        # A valid source substring alone cannot justify replacing an
+        # already-generated complex answer with a one-value response.
+        if isinstance(ordinary_answer,str) and ordinary_answer.strip()!=answer:
+            return None,[],'exact_recall_draft_mismatch'
+        return answer,[included[0]['label']],None
     if mode=='recall':
         if not included:return None,[],'empty_recall_selection'
         selected=[r for r in rows if seen[r['label']] in ('include','context')]
