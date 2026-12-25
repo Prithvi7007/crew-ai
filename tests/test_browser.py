@@ -542,3 +542,47 @@ def test_glass_chrome_opaque_preference_and_verified_operation_display(browser_p
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.emulate_media(reduced_motion='reduce',forced_colors='active')
     assert page.locator('.composer-surface').evaluate("el => getComputedStyle(el,'::before').display")=='none'
+
+@pytest.mark.parametrize('width',[390,1440])
+def test_skills_tools_inventory_project_catalog(browser_page,width):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.set_viewport_size({'width':width,'height':844})
+    # Fixture catalog uses the same API shape as the project-scoped live catalog.
+    # No provider calls or actual access grants are made.
+    flight_tool={'name':'get_route','status':'reviewed','risk':'read'}
+    flight={'name':'flightmapworld','version':'1.0.0','description':'Find flight routes',
+            'kind':'mcp','status':'reviewed','connections':[{'server_id':'fixture-flight',
+            'live':True,'tools':[flight_tool]}]}
+    docling={'name':'docling','version':'1.0.0','description':'Parse documents',
+             'kind':'mcp','status':'unbound','connections':[]}
+    page.route('**/api/engine-v2/status',lambda route:route.fulfill(json={
+        'enabled':True,'available':True,'default':'v2','workflow_version':'fixture'}))
+    page.route('**/api/engine-v2/catalog?*',lambda route:route.fulfill(json={
+        'tools':[{'server_id':'fixture-flight','tool_name':'get_route','status':'reviewed',
+                  'live':True,'risk':'read','description':'Find routes'}],
+        'skills':[flight,docling],'skill_inventory_error':False,'migration':[],'diagnostics':[]}))
+    page.goto(base)
+    expect(page.locator('#send')).to_be_enabled()
+    if width<=800:page.locator('#sidebar-toggle').click()
+    page.locator('#plugins-open').click()
+    panel=page.locator('#plugin-dialog')
+    expect(panel).to_be_visible()
+    expect(panel.locator('#plugin-heading')).to_have_text('Skills & Tools')
+    expect(panel.locator('#skill-inventory .skill-card')).to_have_count(2)
+    expect(panel.locator('#skill-metrics .skill-metric strong')).to_have_text(['2','1','1'])
+    search=panel.locator('#skill-filter')
+    search.fill('get_route')
+    expect(panel.locator('.skill-card')).to_have_count(1)
+    panel.locator('.skill-card summary').click()
+    expect(panel.locator('.skill-body')).to_contain_text('1 of 1 available tools reviewed')
+    search.fill('docling')
+    expect(panel.locator('.skill-card')).to_have_count(1)
+    panel.locator('.skill-card summary').click()
+    expect(panel.locator('.skill-status')).to_have_text('Awaiting connector binding')
+    panel.get_by_role('button',name='Connect a tool',exact=True).click()
+    expect(panel.locator('#mcp-add')).to_have_attribute('open','')
+    expect(panel.locator('#mcp-endpoint')).to_be_visible()
+    assert panel.evaluate('el=>el.scrollWidth <= el.clientWidth + 1')
+    panel.locator('[data-close="plugin-dialog"]').click()
+    expect(panel).not_to_be_visible()
