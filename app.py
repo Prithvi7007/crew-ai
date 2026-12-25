@@ -483,6 +483,10 @@ async def delete_conversation(cid: str, project_id: str | None = None):
     return Response(status_code=204)
 
 
+# Apply additive BAI migrations once before the existing background workers start.
+import v1_migrations
+v1_migrations.install(app, lambda: db())
+
 # The developer gateway reuses authentication, SQLite, and the inference lock.
 import developer_gateway
 developer_gateway.install(app, globals())

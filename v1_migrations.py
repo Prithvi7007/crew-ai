@@ -1,0 +1,178 @@
+"""Additive v1 contract storage. The existing project and operation ledger remain authoritative."""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from crew_core.contracts import RunEvent, RunRef, Scope, TurnRequest, canonical_digest
+
+
+class MigrationError(RuntimeError):
+    pass
+
+
+class Conflict(ValueError):
+    status_code = 409
+
+
+class ScopeDenied(LookupError):
+    status_code = 404
+
+
+_MIGRATIONS = {
+    1: (
+        """CREATE TABLE bai_turn_requests (
+            profile_id TEXT NOT NULL, project_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+            client_request_id TEXT NOT NULL, permission_version TEXT NOT NULL,
+            request_digest TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(profile_id, project_id, actor_id, client_request_id))""",
+        """CREATE TABLE bai_run_events (
+            run_id TEXT NOT NULL REFERENCES bai_turn_requests(run_id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL CHECK(seq>0), event_id TEXT NOT NULL,
+            event_digest TEXT NOT NULL, event_json TEXT NOT NULL,
+            PRIMARY KEY(run_id, seq), UNIQUE(run_id, event_id))""",
+    )
+}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextmanager
+def _atomic(conn):
+    """Own a write transaction unless the caller already owns its unit of work."""
+    if conn.in_transaction:
+        # Serialize writes within the caller's transaction, rollback only this operation.
+        name = "bai_" + uuid4().hex
+        conn.execute("SAVEPOINT " + name)
+        try:
+            yield
+        except BaseException:
+            conn.execute("ROLLBACK TO " + name)
+            conn.execute("RELEASE " + name)
+            raise
+        else:
+            conn.execute("RELEASE " + name)
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """At startup, atomically apply known migrations or refuse incompatible state."""
+    with _atomic(conn):
+        conn.execute("""CREATE TABLE IF NOT EXISTS bai_schema_migrations (
+            migration_id INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)""")
+        recorded = {row[0]: row[1] for row in conn.execute(
+            "SELECT migration_id,checksum FROM bai_schema_migrations")}
+        expected = {i: canonical_digest(sql) for i, sql in _MIGRATIONS.items()}
+        if any(expected.get(i) != checksum for i, checksum in recorded.items()):
+            raise MigrationError("unknown migration or checksum mismatch")
+        if recorded and set(recorded) != set(range(1, max(recorded)+1)):
+            raise MigrationError("migration sequence has a gap")
+        for i, statements in _MIGRATIONS.items():
+            if i in recorded:
+                continue
+            for statement in statements:
+                conn.execute(statement)
+            conn.execute("INSERT INTO bai_schema_migrations VALUES (?,?,?)", (i, expected[i], _now()))
+        # At minimum detect removed tables after an earlier incomplete/manual migration.
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"bai_turn_requests", "bai_run_events"}.issubset(names):
+            raise MigrationError("migration recorded but required tables are missing")
+    return max(_MIGRATIONS)
+
+
+def _identity(scope: Scope):
+    return scope.profile_id, scope.project_id, scope.actor_id
+
+
+def _assert_ref_scope(scope, ref):
+    if ref is not None and ref.scope != scope:
+        raise ScopeDenied("reference not available")
+
+
+def _assert_run(conn, scope, run_id):
+    row = conn.execute("""SELECT profile_id, project_id, actor_id, permission_version
+                          FROM bai_turn_requests WHERE run_id=?""", (run_id,)).fetchone()
+    if row is None or tuple(row) != (*_identity(scope), scope.permission_version):
+        raise ScopeDenied("run not available")
+
+
+def accept_turn(conn: sqlite3.Connection, scope: Scope, req: TurnRequest) -> RunRef:
+    """Assign an idempotent run reference, never dispatch or grant any operation."""
+    for ref in req.attachments:
+        _assert_ref_scope(scope, ref)
+    fingerprint = canonical_digest({"scope": scope.model_dump(mode="json"),
+                                    "request": req.model_dump(mode="json")})
+    with _atomic(conn):
+        row = conn.execute("""SELECT request_digest,run_id FROM bai_turn_requests
+            WHERE profile_id=? AND project_id=? AND actor_id=? AND client_request_id=?""",
+            (*_identity(scope), req.client_request_id)).fetchone()
+        if row:
+            if row[0] != fingerprint:
+                raise Conflict("request key already has a different payload or permission version")
+            run_id = row[1]
+        else:
+            run_id = str(uuid4())
+            conn.execute("""INSERT INTO bai_turn_requests VALUES (?,?,?,?,?,?,?,?)""",
+                (*_identity(scope), req.client_request_id, scope.permission_version,
+                 fingerprint, run_id, _now()))
+    return RunRef(run_id=run_id, scope=scope)
+
+
+def append_event(conn: sqlite3.Connection, scope: Scope, event: RunEvent) -> int:
+    """Persist exactly once per run/event id. Publish only after caller commits."""
+    if event.seq is not None:
+        raise Conflict("event sequence is allocated by storage")
+    _assert_ref_scope(scope, event.object_ref)
+    fingerprint = canonical_digest(event)
+    with _atomic(conn):
+        _assert_run(conn, scope, event.run_id)
+        row = conn.execute("SELECT seq,event_digest FROM bai_run_events WHERE run_id=? AND event_id=?",
+                           (event.run_id, event.event_id)).fetchone()
+        if row:
+            if row[1] != fingerprint:
+                raise Conflict("event id already has a different payload")
+            return row[0]
+        seq = conn.execute("SELECT COALESCE(MAX(seq),0)+1 FROM bai_run_events WHERE run_id=?",
+                           (event.run_id,)).fetchone()[0]
+        stored_event = event.model_copy(update={"seq": seq})
+        conn.execute("INSERT INTO bai_run_events VALUES (?,?,?,?,?)",
+                     (event.run_id, seq, event.event_id, fingerprint, stored_event.model_dump_json()))
+        return seq
+
+
+def read_events(conn: sqlite3.Connection, scope: Scope, run_id: str,
+                *, after: int = 0) -> list[RunEvent]:
+    if type(after) is not int or after < 0:
+        raise ValueError("invalid replay cursor")
+    _assert_run(conn, scope, run_id)
+    return [RunEvent.model_validate_json(row[0]) for row in conn.execute(
+        "SELECT event_json FROM bai_run_events WHERE run_id=? AND seq>? ORDER BY seq",
+        (run_id, after))]
+
+
+def install(app, db_factory):
+    """Compose with the host's lifespan; register before background workers."""
+    from contextlib import asynccontextmanager, closing
+
+    previous = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(application):
+        with closing(db_factory()) as conn, conn:
+            migrate(conn)
+        async with previous(application):
+            yield
+
+    app.router.lifespan_context = lifespan
