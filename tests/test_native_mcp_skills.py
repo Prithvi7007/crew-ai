@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 from skill_engine import Registry
-from native_mcp_skills import load_bindings, connector_key, associations, record_activity
+from native_mcp_skills import load_bindings, connector_key, associations, record_activity, management_inventory
 from agent_harness import skill_context, active_skill_context, compact_skill_metadata
 
 ROOT = Path(__file__).resolve().parents[1] / "skills"
@@ -86,6 +86,36 @@ class NativeMCPSkills(unittest.TestCase):
         evidence["skill_exposure"]=prefetched
         ready=active_skill_context(self.registry,evidence,8192)
         self.assertEqual([x["name"] for x in ready[:2]],["flightmapworld","whatsapp"])
+
+    def test_management_inventory_requires_current_review(self):
+        endpoint=connector_key("https://flightmapworld.com/mcp")
+        def entry(sid,name,status):
+            return {"server_id":sid,"tool_name":name,"status":status,"risk":"read","live":True}
+        rows=[entry("live","get_route","reviewed"),entry("live","search_airports","unreviewed"),
+              entry("live","unexpected_tool","reviewed"),entry("offline","get_route","reviewed"),
+              entry("wrong","get_route","reviewed")]
+        inventory=management_inventory(self.bindings,self.registry,rows,
+            {"live":endpoint,"wrong":"https://evil.example:443"},{"offline":endpoint})
+        skills={s["name"]:s for s in inventory}
+        self.assertEqual(skills["data-analysis"]["status"],"available")
+        self.assertEqual(skills["bat-analytics"]["status"],"unbound")
+        self.assertEqual(skills["whatsapp"]["status"],"not_connected")
+        flight=skills["flightmapworld"]
+        self.assertEqual(flight["status"],"reviewed")
+        self.assertEqual(flight["connections"],[
+            {"server_id":"live","live":True,"tools":[
+                {"name":"get_route","status":"reviewed","risk":"read"},
+                {"name":"search_airports","status":"unreviewed","risk":"read"}]},
+            {"server_id":"offline","live":False,"tools":[]}])
+        lost=management_inventory(self.bindings,self.registry,rows,{},{"offline":endpoint})
+        self.assertEqual(next(s for s in lost if s["name"]=="flightmapworld")["status"],"unavailable")
+        self.assertFalse(any("token" in s or "endpoint" in s for s in inventory))
+
+    def test_package_connector_key_is_artifact_pinned(self):
+        endpoint="package:@cablate/mcp-google-map@1.2.3#"+"a"*64
+        self.assertEqual(connector_key(endpoint),endpoint)
+        self.assertIsNone(connector_key("package:@cablate/mcp-google-map@1.2.3"))
+        self.assertIsNone(connector_key(endpoint+"?secret=1"))
 
     def test_tamper_and_unbound(self):
         import copy
