@@ -75,6 +75,17 @@
   mobile.addEventListener('change', reconcile);
   $('chats-open').onclick = () => { closeNavigation(); $('prompt').focus(); };
   $('files-open').onclick = () => $('files-dialog').showModal();
+  // Popovers must stay above the actual composer, even when mobile controls
+  // wrap, a status message appears, or viewport height changes.
+  const composer=document.querySelector('.composer');
+  const measureComposer=()=>{
+    const clearance=Math.max(0,Math.ceil(innerHeight-composer.getBoundingClientRect().top));
+    document.documentElement.style.setProperty('--composer-clearance',clearance+'px');
+  };
+  if(typeof ResizeObserver==='function')new ResizeObserver(measureComposer).observe(composer);
+  addEventListener('resize',measureComposer);
+  measureComposer();
+
   // The actual project checkbox is the single source of truth, including
   // project restoration and submit locks. Mode changes never send messages.
   function syncMode() {

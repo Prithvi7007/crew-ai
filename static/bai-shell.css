@@ -106,8 +106,9 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
 :root[data-theme] .chat-header {background:var(--bg);border-bottom:1px solid var(--border)}
 .chat-header .icon-button,.model-control select {background:transparent;border-color:var(--border)}
 .workspace-title>span {font-size:14px;font-weight:650}
-#messages:has(>.welcome) {flex:0 1 auto;margin-top:auto;padding-top:20px;padding-bottom:15px}
-#chat-main:has(.welcome) .composer {margin-bottom:auto;padding-bottom:42px}
+#messages:has(>.welcome) {display:grid;align-items:center;padding-top:20px;padding-bottom:20px}
+#tool-menu {position:static}
+#tool-menu .tools-panel {position:absolute;top:auto;bottom:calc(100% + 8px);left:0;right:auto;max-height:min(70dvh,calc(100dvh - var(--composer-clearance, 160px) - 18px))}
 .welcome {margin:0 auto;max-width:100%;text-align:center;padding:0 0 6px}
 .welcome-mark {display:inline-flex;width:54px;height:54px;align-items:center;justify-content:center;
   border-radius:18px;background:var(--accent);color:var(--accent-text);font-size:28px;font-weight:750;
@@ -138,7 +139,7 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
 .turn {margin-bottom:28px}
 .turn.assistant .role {color:var(--text);font-weight:650}
 @media(max-width:800px) {
-  #chat-main:has(.welcome) .composer {padding-bottom:max(20px,env(safe-area-inset-bottom))}
+  #tool-menu .tools-panel {position:fixed;bottom:calc(var(--composer-clearance, 160px) + 8px);left:10px;right:auto;max-height:min(60dvh,calc(100dvh - var(--composer-clearance, 160px) - 18px))}
   .welcome-mark {width:46px;height:46px;border-radius:15px;margin-bottom:15px}
   .welcome h1 {letter-spacing:-1.1px;margin-bottom:18px}
   .home-actions {gap:6px}
@@ -156,8 +157,8 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
   .send-actions {margin-left:auto}
 }
 @media(max-height:560px) {
-  #messages:has(>.welcome) {flex:1 1 auto;margin-top:0}
-  #chat-main:has(.welcome) .composer {margin-bottom:0;padding-bottom:10px}
+  #messages:has(>.welcome) {align-items:start}
+  .welcome-mark {display:none}
 }
 @media(forced-colors:active) {
   .reasoning-mode button[aria-pressed=true] {background:Highlight;color:HighlightText}
@@ -172,3 +173,5 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
 .artifact-card a {color:var(--accent-text);background:var(--accent);border-radius:8px;padding:9px 13px;
   font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}
 .artifact-card a:hover {filter:brightness(.96)}
+/* Theme swaps must be atomic for interactive foreground/background pairs. */
+:root[data-theme] button {transition:none}

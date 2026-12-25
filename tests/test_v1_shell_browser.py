@@ -100,7 +100,19 @@ def test_bai_home_actions_and_real_reasoning_mode(browser_page,ollama_control):
     for theme in ("light","dark"):
         page.emulate_media(color_scheme=theme)
         expect(page.locator("html")).to_have_attribute("data-theme",theme)
-        page.screenshot(path=str(review/f"bai-redesign-{theme}-1440.png"))
+        # Check computed paired contrast immediately after switching, not
+        # merely the intended stylesheet tokens.
+        for selector in ("#new","#mode-standard",".workspace-actions .current-page"):
+            ratio=page.locator(selector).evaluate(r"""el => {
+              const style=getComputedStyle(el);
+              const lum=c=>c.match(/\d+/g).slice(0,3).map(v=>Number(v)/255)
+                .map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+                .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+              const a=lum(style.color), b=lum(style.backgroundColor);
+              return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+            }""")
+            assert ratio>=4.5,(theme,selector,ratio)
+        page.screenshot(path=str(review/f"bai-redesign-{theme}-1440.png"),animations="disabled")
     page.locator("#mode-smart").click()
     expect(page.locator("#think")).to_be_checked()
     expect(page.locator("#mode-smart")).to_have_attribute("aria-pressed","true")
