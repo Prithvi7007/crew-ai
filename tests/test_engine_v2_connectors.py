@@ -192,6 +192,24 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TrustedConfigTests(unittest.TestCase):
+    def test_all_thirteen_integrations_fit_shared_connection_capacity(self):
+        from mcp_connections import MAX_DIRECT_CONNECTORS
+        self.assertEqual(c.MAX_CONNECTORS, MAX_DIRECT_CONNECTORS)
+        self.assertGreaterEqual(MAX_DIRECT_CONNECTORS, 13)
+        records = [
+            {"id": f"direct-{i:016x}", "endpoint": PUBLIC, "epoch": "a" * 64, "token": TOKEN}
+            for i in range(MAX_DIRECT_CONNECTORS + 1)
+        ]
+        direct = SimpleNamespace(records=lambda: records[:MAX_DIRECT_CONNECTORS])
+        registry = SimpleNamespace(catalogs=lambda: ({}, {}))
+        with patch.dict(sys.modules, {"mcp_direct": direct, "mcp_registry": registry}):
+            configured, _ = c._configured()
+            self.assertEqual(len(configured), MAX_DIRECT_CONNECTORS)
+            direct.records = lambda: records
+            with self.assertRaises(c.ConnectorUnavailable):
+                c._configured()
+
+
     def test_legacy_and_managed_are_not_upgraded_and_collisions_denied(self):
         records = [{"id": SID, "endpoint": PUBLIC, "epoch": "a" * 64, "token": TOKEN},
                    {"id": OTHER, "endpoint": PUBLIC, "epoch": "b" * 64, "token": TOKEN}]

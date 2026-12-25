@@ -23,7 +23,7 @@ from .mcp_session import McpSession
 from .registry import ConnectorCatalog, RegistryDiagnostic
 
 LOCAL = "http://127.0.0.1:8777/mcp"
-MAX_CONNECTORS = 8
+from mcp_connections import MAX_DIRECT_CONNECTORS as MAX_CONNECTORS
 MAX_TOOLS = 256
 MAX_PAGES = 8
 MAX_CATALOG_SECONDS = 35

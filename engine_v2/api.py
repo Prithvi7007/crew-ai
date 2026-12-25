@@ -89,12 +89,12 @@ def install(app,gateway):
                         else 'review_required')
                     tools.append({'server_id':tool.server_id,'tool_name':tool.name,'tool_alias':tool.alias,'description':tool.description,
                        'input_schema':tool.input_schema,'risk':tool.risk,'schema_digest':tool.schema_digest,
-                       'connector_revision':rev,'grant_revision':g.review.revision if g else None,'status':state})
+                       'connector_revision':rev,'grant_revision':g.review.revision if g else None,'status':state,'live':True})
                 for g in grants.values():
                     if mcp_direct.bridge_tool(g.review.tool_name):continue
                     tools.append({'server_id':g.review.server_id,'tool_name':g.review.tool_name,'description':'Tool is not in the current catalog.',
                         'risk':g.review.risk,'schema_digest':g.review.schema_digest,'connector_revision':g.connector_revision,
-                        'grant_revision':g.review.revision,'status':'unavailable' if g.review.active else 'revoked'})
+                        'grant_revision':g.review.revision,'status':'unavailable' if g.review.active else 'revoked','live':False})
             try:
                 selected=project['settings']['plugins']
                 reads=collect_legacy_reads(mcp_registry.snapshot(selected,project_id=project['id']),mcp_registry.config(),mcp_direct.records())
@@ -102,7 +102,23 @@ def install(app,gateway):
                 migration=[asdict(x) for x in preview(project['id'],selected,reads,manager.snapshots,legacy_writes=writes)]
             except Exception:
                 migration=[];diagnostics.append(_diagnostic('Migration preview unavailable; no grants were migrated.'))
-            return {'tools':tools,'diagnostics':[asdict(x) for x in [*manager.diagnostics,*diagnostics]],'migration':migration}
+            # Reuse the existing project-scoped catalog, not a second discovery.
+            import os
+            from pathlib import Path
+            import native_mcp_skills,skill_engine
+            skills=[];skill_error=False
+            try:
+                roots=[Path(__file__).resolve().parents[1]/'skills']
+                if extra:=os.getenv('CREW_SKILL_ROOT'):roots.append(Path(extra))
+                registry=skill_engine.Registry(roots,project['id'])
+                manifest=native_mcp_skills.load_bindings(roots[0]/'mcp_bindings.json')
+                configured={r['id']:native_mcp_skills.connector_key(r['endpoint']) for r in mcp_direct.records()}
+                skills=native_mcp_skills.management_inventory(manifest,registry,tools,
+                    manager.skill_connector_keys,configured)
+            except (OSError,ValueError,TypeError,KeyError,AttributeError,UnicodeError,skill_engine.yaml.YAMLError):
+                skill_error=True
+            return {'tools':tools,'diagnostics':[asdict(x) for x in [*manager.diagnostics,*diagnostics]],'migration':migration,
+                    'skills':skills,'skill_inventory_error':skill_error}
 
     @app.post('/api/engine-v2/review',dependencies=protected)
     async def review(body:Review,request:Request):

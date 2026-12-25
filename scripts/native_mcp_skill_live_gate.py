@@ -45,14 +45,14 @@ class Request(SimpleNamespace):
     def model_copy(self,*,update):
         return Request(**{**vars(self),**update})
 
-async def trial(case,thinking,directory):
+async def trial(case,thinking,directory,*,catalogs=None,fixture_handler=None):
     directory.mkdir()
     def db():
         c=sqlite3.connect(directory/'fixture.db')
         c.row_factory=sqlite3.Row
         c.execute('PRAGMA foreign_keys=ON')
         return c
-    catalogs=[] if case.get("no_connectors") else CATALOGS
+    catalogs=[] if case.get("no_connectors") else (CATALOGS if catalogs is None else catalogs)
     snapshots=[registry.ConnectorCatalog(sid,'revision',normalize_catalog(sid,rows)) for sid,rows in catalogs]
     with closing(db()) as c,c:
         c.executescript('CREATE TABLE conversations(id TEXT PRIMARY KEY); CREATE TABLE messages(id INTEGER PRIMARY KEY);')
@@ -66,7 +66,10 @@ async def trial(case,thinking,directory):
         mode=workspace_store.project(c,'personal')['settings']['memory_mode']
     calls=[];approved=[]
     async def fixture_invoke(sid,name,args):
-        if name=="workspace_status":
+        extra = fixture_handler(sid,name,args) if fixture_handler is not None else None
+        if extra is not None:
+            value = extra
+        elif name=="workspace_status":
             assert args["workspace_id"]=="amber-42"
             value={"workspace":"amber-42","state":"active","checked_digest":None,"pr":None}
         elif name=="list_templates":
@@ -162,6 +165,8 @@ async def trial(case,thinking,directory):
     assert {a["tool"] for a in approved if a["allow"]}==set(case["approve"])
     assert {a["tool"] for a in approved if not a["allow"]}==set(case.get("deny",[]))
     assert all(s.casefold() in answer.casefold() for s in case["facts"]),answer
+    assert all(any(term.casefold() in answer.casefold() for term in alternatives)
+               for alternatives in case.get("facts_any", [])), answer
     expected=set(case["skills"])
     actual={s["name"] for s in evidence.get("mcp_skill_activity",[])}
     assert expected <= actual,(expected,actual)
@@ -178,7 +183,8 @@ async def trial(case,thinking,directory):
         assert any(t in answer.casefold() for t in ("reject","denied","declin","not sent","not executed","not send"))
     return {"case":case["id"],"thinking":thinking,"state":"passed","actual_calls":names}
 
-async def run_trials(out, pairs, *, wait_for_lease=False):
+async def run_trials(out, pairs, *, wait_for_lease=False, catalogs=None, fixture_handler=None):
+    catalogs=CATALOGS if catalogs is None else catalogs
     with httpx.Client(timeout=10,trust_env=False) as client:
         models=client.get(PROVIDER+'/v1/models').json()['data']
     assert len(models)==1 and Path(models[0]['id'].replace(chr(92),'/')).name==FILENAME
@@ -232,7 +238,7 @@ async def run_trials(out, pairs, *, wait_for_lease=False):
         with Path('/run/crew-ai-inference/model.lock').open('rb') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX if wait_for_lease else fcntl.LOCK_EX|fcntl.LOCK_NB)
             try:
-                row=await trial(case,thinking,directory)
+                row=await trial(case,thinking,directory,catalogs=catalogs,fixture_handler=fixture_handler)
             except Exception as exc:
                 row={'case':case['id'],'thinking':thinking,'state':'failed','error':repr(exc)}
             finally:fcntl.flock(lock,fcntl.LOCK_UN)
@@ -251,7 +257,7 @@ async def run_trials(out, pairs, *, wait_for_lease=False):
                 assert any(expected<=set(r["skills"]) for r in completed if r["stage"]=="synthesis")
                 hints={name for r in completed for name in r["hinted_aliases"]}
                 for name in case["expect"]:
-                    sid=next(sid for sid,tools in CATALOGS if any(t["name"]==name for t in tools))
+                    sid=next(sid for sid,tools in catalogs if any(t["name"]==name for t in tools))
                     assert model_alias(sid,name) in hints
             row["skill_wire_verified"]=True
         except Exception as exc:

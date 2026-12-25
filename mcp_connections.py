@@ -13,6 +13,7 @@ from pathlib import Path
 _ID=re.compile(r'[a-z][a-z0-9_-]{0,31}')
 _HEX=re.compile(r'[0-9a-f]{64}')
 _MAX=8192
+MAX_DIRECT_CONNECTORS=16
 
 
 class ConnectionError(ValueError):

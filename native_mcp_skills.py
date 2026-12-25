@@ -10,6 +10,10 @@ BINDING = ("server_id", "tool_name", "schema_digest", "connector_revision", "gra
 
 
 def connector_key(endpoint):
+    # A package worker is identified by its complete operator-pinned artifact.
+    if isinstance(endpoint, str) and endpoint.startswith("package:"):
+        from engine_v2.package_worker import is_endpoint
+        return endpoint if is_endpoint(endpoint) else None
     try:
         u = urlsplit(endpoint)
         if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
@@ -39,6 +43,15 @@ def load_bindings(path):
                 or not all(isinstance(t, str) and t for t in tools)
                 or not isinstance(hint, str) or not 0 < len(hint) <= 256):
             raise ValueError("Invalid MCP skill binding")
+        endpoint = row.get("setup_endpoint")
+        if endpoint is not None:
+            if not isinstance(endpoint, str) or connector_key(endpoint) != connector:
+                raise ValueError("Invalid setup endpoint")
+            parsed = urlsplit(endpoint)
+            if parsed.query or parsed.fragment or parsed.username or parsed.password:
+                raise ValueError("Invalid setup endpoint")
+        if "setup_hint" in row and (not isinstance(row["setup_hint"], str) or len(row["setup_hint"]) > 400):
+            raise ValueError("Invalid setup hint")
         for tool in tools:
             key = connector, tool
             if key in identities:
@@ -49,6 +62,10 @@ def load_bindings(path):
         if not isinstance(name, str) or not name or name in managed:
             raise ValueError("Invalid deferred skill")
         managed.add(name)
+    deferred_setup = data.get("deferred_setup", {})
+    if (not isinstance(deferred_setup, dict) or not set(deferred_setup) <= set(data["deferred"])
+            or not all(isinstance(v, str) and 0 < len(v) <= 400 for v in deferred_setup.values())):
+        raise ValueError("Invalid deferred setup hints")
     return {**data, "managed": managed}
 
 
@@ -89,3 +106,52 @@ def record_activity(evidence, alias, receipt):
     rows = evidence.setdefault("mcp_skill_activity", [])
     if pin not in rows:
         rows.append(pin)
+
+
+def management_inventory(manifest, registry, catalog, live_keys, configured_keys):
+    """Display only project-visible verified packages and exact current catalog state.
+
+    This view is informational; it never grants access or invokes a tool.
+    """
+    result = []
+    bindings = {row["name"]: row for row in manifest["bindings"]}
+    available = {"reviewed", "unreviewed", "review_required", "revoked"}
+    for skill in registry.metadata():
+        name = skill["name"]
+        base = {**skill, "kind": "general", "status": "available", "connections": []}
+        if name not in manifest["managed"]:
+            result.append(base)
+            continue
+        base.update(kind="mcp", status="unbound")
+        binding = bindings.get(name)
+        if not binding:
+            base["setup_hint"] = manifest.get("deferred_setup", {}).get(name)
+            result.append(base)
+            continue
+        if any(skill[k] != binding[k] for k in PIN):
+            base["status"] = "pin_mismatch"
+            result.append(base)
+            continue
+        for key in ("setup_endpoint", "setup_hint"):
+            if key in binding:
+                base[key] = binding[key]
+        ids = sorted({sid for sid, key in {**configured_keys, **live_keys}.items()
+                      if key == binding["connector"]})
+        for sid in ids:
+            live = live_keys.get(sid) == binding["connector"]
+            rows = [{"name": row["tool_name"], "status": row["status"], "risk": row["risk"]}
+                    for row in catalog if live and row.get("live") is True and row["server_id"] == sid
+                    and row["tool_name"] in binding["tools"] and row["status"] in available]
+            rows.sort(key=lambda row: row["name"])
+            base["connections"].append({"server_id": sid, "live": live, "tools": rows})
+        base["expected_tools"] = len(binding["tools"])
+        if not ids:
+            base["status"] = "not_connected"
+        elif not any(conn["live"] and conn["tools"] for conn in base["connections"]):
+            base["status"] = "unavailable"
+        elif any(t["status"] == "reviewed" for conn in base["connections"] for t in conn["tools"]):
+            base["status"] = "reviewed"
+        else:
+            base["status"] = "review_required"
+        result.append(base)
+    return result

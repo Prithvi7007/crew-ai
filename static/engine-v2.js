@@ -190,14 +190,94 @@
       (row.grant_revision === null || known(row.grant_revision)) && !!row.input_schema &&
       typeof row.input_schema === 'object' && row.input_schema.type === 'object';
   }
+  const skillFilter = $('skill-filter');
+  const skillInventory = $('skill-inventory');
+  const skillMetrics = $('skill-metrics');
+  const skillStatus = {
+    available:'General skill', reviewed:'Ready · reviewed tools', review_required:'Review required',
+    unavailable:'Connection unavailable', not_connected:'Not connected', unbound:'Awaiting provisioning',
+    pin_mismatch:'Skill update required'
+  };
+  const skillTitle = name => name.replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+  function renderSkills() {
+    if (!skillInventory || !skillMetrics) return;
+    skillInventory.replaceChildren(); skillMetrics.replaceChildren();
+    if (!$('plugin-dialog').open) return;
+    if (catalogLoading) { skillInventory.append(node('p','Checking skills and tool access…')); return; }
+    if (!catalog || catalog.skill_inventory_error || !Array.isArray(catalog.skills)) {
+      skillInventory.append(node('p','Skill inventory unavailable. Reopen Skills & Tools to retry.'));
+      return;
+    }
+    const rows = catalog.skills.filter(s=>s && known(s.name) && known(s.version));
+    const liveIds = new Set(listOf(catalog.tools).filter(t=>t?.live === true && known(t.server_id)).map(t=>t.server_id));
+    const reviewedTools = listOf(catalog.tools).filter(t=>t?.live === true && t.status==='reviewed').length;
+    for (const [label,value] of [['Installed skills',rows.length],['Live connections',liveIds.size],['Reviewed tools',reviewedTools]]) {
+      const metric=node('div',undefined,'skill-metric');
+      metric.append(node('strong',String(value)),node('span',label)); skillMetrics.append(metric);
+    }
+    const query=(skillFilter?.value || '').trim().toLowerCase();
+    let shown=0;
+    for (const skill of rows) {
+      const connections=listOf(skill.connections);
+      const tools=connections.flatMap(c=>listOf(c.tools));
+      const title=skillTitle(skill.name);
+      if (query && ![title,skill.name,skill.description,skillStatus[skill.status],...tools.map(t=>t.name)].join(' ').toLowerCase().includes(query)) continue;
+      shown++;
+      const card=node('details',undefined,'skill-card');
+      const summary=node('summary',undefined,'skill-summary');
+      const identity=node('div',undefined,'skill-identity');
+      identity.append(node('strong',title),node('span','v'+skill.version));
+      const badge=node('span',skillStatus[skill.status] || 'Status unknown','skill-status');
+      badge.dataset.state=skill.status || '';
+      summary.append(identity,badge); card.append(summary);
+      const body=node('div',undefined,'skill-body');
+      body.append(node('p',skill.description || ''));
+      if (skill.kind==='mcp') {
+        const count=tools.filter(t=>t.status==='reviewed').length;
+        if(tools.length) body.append(node('p',count+' of '+tools.length+' available tools reviewed','connector-count'));
+        else if(skill.expected_tools) body.append(node('p',skill.expected_tools+' catalogued tools · no current tool access','connector-count'));
+        if(skill.setup_hint && !connections.some(c=>c.live)) body.append(node('p',skill.setup_hint,'connector-count'));
+        for (const connection of connections) {
+          const items=listOf(connection.tools);
+          const group=node('div',undefined,'skill-tool-group');
+          group.append(node('strong',connection.live ? 'Current tool access' : 'Connector offline'));
+          const ul=node('ul');
+          for (const tool of items) {
+            const li=node('li'); li.append(node('span',tool.name),node('span',tool.status.replace(/_/g,' ')));
+            ul.append(li);
+          }
+          if(items.length)group.append(ul);
+          body.append(group);
+        }
+        const action=button(connections.length?'Manage connection':'Connect a tool',()=>{
+          const target=connections.length ? [...document.querySelectorAll('[data-server-id]')].find(el=>el.dataset.serverId===connections[0].server_id) || $('connections-heading') : $('mcp-add');
+          if(!target)return;
+          if(target.tagName==='DETAILS')target.open=true;
+          if(!connections.length && skill.setup_endpoint) {
+            const endpoint=$('mcp-endpoint'), token=$('mcp-token');
+            if(endpoint && !endpoint.value && !token?.value) endpoint.value=skill.setup_endpoint;
+          }
+          target.scrollIntoView({block:'start'});
+          const focus=target.querySelector('summary,button,input');
+          if(focus) focus.focus({preventScroll:true});
+        });
+        if(skill.status!=='unbound' && skill.status!=='pin_mismatch') body.append(action);
+      }
+      card.append(body);skillInventory.append(card);
+    }
+    if (!shown) skillInventory.append(node('p',query?'No matching skills.':'No skills enabled for this project.'));
+  }
+  skillFilter?.addEventListener('input',renderSkills);
+
   function renderCatalog() {
     const cards = [...document.querySelectorAll('[data-server-id]')];
     for (const card of cards) card.querySelector('.connector-review')?.replaceChildren();
     catalogList.replaceChildren(); diagnosticsList.replaceChildren();
+    renderSkills();
     if (!$('plugin-dialog').open) return;
     if (catalogLoading) catalogList.append(node('p', 'Checking connector permissions…'));
     if (!catalog) {
-      if (!catalogLoading) catalogList.append(node('p', available ? 'Permissions unavailable. Reopen Tools to retry.' : 'Connector permissions unavailable until Engine V2 is ready.'));
+      if (!catalogLoading) catalogList.append(node('p', available ? 'Permissions unavailable. Reopen Skills & Tools to retry.' : 'Connector permissions unavailable until Engine V2 is ready.'));
       return;
     }
     const groups = new Map();
