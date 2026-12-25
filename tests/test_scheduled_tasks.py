@@ -311,10 +311,14 @@ class RealQueueIntegration(unittest.TestCase):
             return [{'name':'fixture'}]
         async def model_info(_model):
             return {'model_context_limit':4096}
-        async def simulated_v2_events(gateway,req,plan,run_id,saver):
+        async def simulated_v2_events(gateway,req,plan,run_id,saver,*,worker_token):
             # Keep a real Runs worker, real queue insert and frozen plan;
             # simulate only V2 graph output, never a provider or connector.
-            calls.append((req,plan,run_id,saver))
+            from run_scheduler import assert_claim
+            assert worker_token
+            with closing(gateway['db']()) as c:
+                assert_claim(c,run_id,worker_token)
+            calls.append((req,plan,run_id,saver,worker_token))
             async with gateway['lock']:
                 yield {'type':'delta','content':'Scheduled synthetic result'}
                 yield {'type':'done','conversation_id':plan['conversation_id'],'metrics':{'workflow':'langgraph-v2'}}
@@ -355,6 +359,7 @@ class RealQueueIntegration(unittest.TestCase):
                 self.assertEqual(plan['generation']['context_mode'],'summary')
                 self.assertEqual(len(calls),1)
                 self.assertIsNotNone(calls[0][3])
+                self.assertTrue(calls[0][4])
 
 
 class CalendarTests(unittest.TestCase):

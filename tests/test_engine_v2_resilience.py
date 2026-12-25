@@ -58,7 +58,7 @@ def setup(tmp_path, monkeypatch):
         prepare_invoke=AsyncMock(),invoke=AsyncMock())
     port=runtime.Ports.__new__(runtime.Ports)
     port.b={'db':db};port.req=SimpleNamespace(tool_mode='auto',file_ids=[]);port.plan={}
-    port.run_id='run';port.manager=manager;port.project='personal'
+    port.run_id='run';port.manager=manager;port.project='personal';port.worker_token=None # Direct pre-canonical fixture; fenced dispatch tested separately.
     events=[]
     monkeypatch.setattr(runtime,'get_stream_writer',lambda:events.append)
     monkeypatch.setattr(runtime,'validate_files',lambda *args:None)
@@ -67,6 +67,21 @@ def setup(tmp_path, monkeypatch):
     def pending(operation, name):
         return {'operation_id':operation,'call':{'id':operation,'function':{'name':aliases[name],'arguments':{}}}}
     return db,manager,port,state,pending,events
+
+
+def test_worker_fence_prevents_obsolete_provider_dispatch(setup):
+    from run_scheduler import bind_claim, ClaimLost
+    db,manager,port,state,pending,events=setup
+    with closing(db()) as c,c:
+        c.execute('CREATE TABLE bai_run_claims(run_id TEXT PRIMARY KEY,token TEXT NOT NULL)')
+        bind_claim(c,'run','replacement')
+    port.worker_token='obsolete'
+    with pytest.raises(ClaimLost):
+        asyncio.run(port.dispatch(state,pending('1','structure')))
+    manager.prepare_invoke.assert_not_awaited()
+    manager.invoke.assert_not_awaited()
+    with closing(db()) as c:
+        assert c.execute("SELECT COUNT(*) FROM tool_operations WHERE run_id='run'").fetchone()[0]==0
 
 
 def test_read_failure_preserves_prior_result_and_replays_only_local_diagnostic(setup):
