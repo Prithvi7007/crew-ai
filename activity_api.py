@@ -37,3 +37,9 @@ def install(app,gateway):
             c.execute('BEGIN IMMEDIATE')
             trigger_engine.ack(c,scope(c,project_id),identifier)
         return Response(status_code=204)
+
+    @app.get('/api/activity/runs/{identifier}/trace',dependencies=dependencies)
+    async def run_trace(identifier:str,project_id:str|None=None):
+        from trace_store import safe_trace
+        with closing(gateway['db']()) as c:
+            return safe_trace(c,scope(c,project_id),identifier)

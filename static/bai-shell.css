@@ -188,3 +188,8 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
 .inbox-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;font-size:13px}
 .inbox-row span {min-width:0;overflow-wrap:anywhere}
 .inbox-row button {flex-shrink:0;min-height:38px}
+
+.response-actions {display:flex;align-items:center;gap:9px;margin-top:9px;color:var(--muted);font-size:12px}
+.response-actions[hidden] {display:none}
+.response-actions button {min-height:36px;padding:5px 10px;background:transparent;font-size:12px;color:var(--muted);border-color:var(--functional-border)}
+.response-actions button:hover {color:var(--text);background:var(--panel)}

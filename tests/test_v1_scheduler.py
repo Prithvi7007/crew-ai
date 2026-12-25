@@ -39,3 +39,16 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(choose(self.c,{},5)['id'],'old')
         self.assertIsNone(choose(self.c,{'old':('v1','personal',None)},5))
         self.assertIsNone(choose(self.c,{'new':('v2','personal',None)},5))
+
+    def test_fence_rejects_stale_worker(self):
+        from run_scheduler import bind_claim,assert_claim,ClaimLost
+        self.c.execute('CREATE TABLE bai_run_claims(run_id TEXT PRIMARY KEY,token TEXT NOT NULL)')
+        self.add('run',1)
+        self.c.execute("UPDATE analysis_runs SET state='running' WHERE id='run'")
+        bind_claim(self.c,'run','first')
+        assert_claim(self.c,'run','first')
+        bind_claim(self.c,'run','second')
+        with self.assertRaises(ClaimLost):assert_claim(self.c,'run','first')
+        assert_claim(self.c,'run','second')
+        self.c.execute("UPDATE analysis_runs SET state='interrupted' WHERE id='run'")
+        with self.assertRaises(ClaimLost):assert_claim(self.c,'run','second')

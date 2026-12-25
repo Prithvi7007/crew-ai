@@ -69,3 +69,20 @@ class KnowledgeTests(unittest.TestCase):
         with self.c:self.c.execute('UPDATE projects SET settings=? WHERE id=?',(json.dumps(settings),'personal'))
         self.assertEqual(knowledge_store.retrieve(self.c,self.scope,'demand',500),[])
         with self.assertRaises(HTTPException):knowledge_store.revalidate(self.c,self.scope,[h['knowledge_ref'] for h in hits])
+
+    def test_local_hybrid_and_offline_fallback(self):
+        import asyncio
+        from unittest.mock import patch
+        with self.c:knowledge_store.index(self.c,self.scope,self.file)
+        async def embed(endpoint,model,texts):
+            self.assertEqual(endpoint,'http://127.0.0.1:18888')
+            self.assertEqual(model,'fixture')
+            return [[1.0,0.0] for _ in texts]
+        with patch.dict('os.environ',{'CREW_MEMORY_EMBED_URL':'http://127.0.0.1:18888','CREW_MEMORY_EMBED_MODEL':'fixture'}):
+            results,method=asyncio.run(knowledge_store.retrieve_hybrid(self.c,self.scope,'attendance',500,embed=embed))
+            self.assertEqual(method,'local_hybrid_bounded')
+            self.assertIn('88000',results[0]['text'])
+        with patch.dict('os.environ',{'CREW_MEMORY_EMBED_URL':'https://external.invalid:443','CREW_MEMORY_EMBED_MODEL':'fixture'}):
+            results,method=asyncio.run(knowledge_store.retrieve_hybrid(self.c,self.scope,'demand',500,embed=embed))
+            self.assertEqual(method,'local_lexical')
+            self.assertIn('88000',results[0]['text'])

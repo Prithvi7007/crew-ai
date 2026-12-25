@@ -79,6 +79,11 @@ _MIGRATIONS = {
             acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1)))""",
         """CREATE INDEX bai_inbox_scope ON bai_inbox(profile_id,project_id,actor_id,created DESC,id)""",
     ),
+    6: (
+        """CREATE TABLE bai_run_claims (
+            run_id TEXT PRIMARY KEY REFERENCES bai_turn_requests(run_id) ON DELETE CASCADE,
+            token TEXT NOT NULL)""",
+    ),
 }
 
 
@@ -132,7 +137,7 @@ def migrate(conn: sqlite3.Connection) -> int:
         # At minimum detect removed tables after an earlier incomplete/manual migration.
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"bai_turn_requests", "bai_run_events", "bai_objectives", "bai_artifacts", "bai_knowledge", "bai_artifact_reuse",
-                "bai_subscriptions", "bai_inbox"}.issubset(names):
+                "bai_subscriptions", "bai_inbox", "bai_run_claims"}.issubset(names):
             raise MigrationError("migration recorded but required tables are missing")
     return max(_MIGRATIONS)
 

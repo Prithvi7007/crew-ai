@@ -180,3 +180,78 @@ def test_bai_file_knowledge_and_local_inbox(browser_page):
     expect(page.locator('#inbox-list')).to_contain_text('Read')
     page.get_by_role('button',name='Turn off notifications: File ready').click()
     expect(page.get_by_role('button',name='Turn on notifications: File ready')).to_be_visible()
+
+
+def test_bai_browser_download_verified_bytes_and_reuse(browser_page,ollama_control):
+    """Seed only the isolated browser fixture's durable ledger, then use real HTTP."""
+    import asyncio
+    import base64
+    from contextlib import closing
+    from hashlib import sha256
+    import json
+    from pathlib import Path
+    import sqlite3
+    from playwright.sync_api import expect
+    from crew_core.contracts import TurnRequest,canonical_digest
+    from v1_migrations import accept_turn
+    import agent_ledger
+    import artifact_store
+    import workspace_store
+    page,base=browser_page
+    page.goto(base)
+    expect(page.locator('#send')).to_be_enabled()
+    data=b'category,value\nexample,42\n'
+    env=ollama_control['gateway']['env']
+    rid='browser-generated-file'
+    with closing(sqlite3.connect(env['CREW_AI_DB'],timeout=10)) as db,db:
+        db.row_factory=sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        scope=workspace_store.resolve_v1_scope(db,'personal',profile_id=env.get('CREW_AI_PROFILE','primary'),
+            actor_id=canonical_digest({'actor':'crew'}))
+        accept_turn(db,scope,TurnRequest(client_request_id=rid,mode='standard',user_text='Synthetic output'),existing_run_id=rid)
+        db.execute("""INSERT INTO analysis_runs(id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated)
+            VALUES (?,?,?,'personal',?,?,'completed',1,1)""",
+            (rid,rid,rid,json.dumps({'model':'small-test-model','content':'Synthetic output'}),'{}'))
+        agent_ledger.claim(db,rid,'export',{'fixture':True})
+        agent_ledger.complete(db,rid,'export',{'kind':'python','binding':{'name':'run_python',
+            'schema_digest':'2'*64,'permission_version':scope.permission_version},
+            'result':{'exit_code':0,'timed_out':False,'artifacts':[{'name':'verified.csv',
+                'size':len(data),'sha256':sha256(data).hexdigest(),'data':base64.b64encode(data).decode()}]}})
+        prepared=asyncio.run(artifact_store.prepare(db,scope,rid))
+        artifact_store.commit(db,prepared)
+        artifact=prepared[0][0]
+    assert artifact.lifecycle=='ready'
+    page.evaluate("""async id=>{
+        const response=await fetch('/api/artifacts/'+id);
+        if(!response.ok)throw Error('Metadata unavailable');
+        const parent=document.createElement('div');document.querySelector('#messages').append(parent);
+        CrewResearch.render(parent,{artifacts:[await response.json()]});
+    }""",artifact.artifact_id)
+    with page.expect_download() as result:
+        page.get_by_role('link',name='Download verified.csv').click()
+    download=result.value
+    assert download.suggested_filename=='verified.csv'
+    assert sha256(download.path().read_bytes()).hexdigest()==sha256(data).hexdigest()
+    page.get_by_role('button',name='Use in chat',exact=True).click()
+    expect(page.locator('.artifact-card')).to_contain_text('Selected for your next message.')
+    page.locator('#files-open').click()
+    expect(page.get_by_role('checkbox',name='Use verified.csv')).to_be_checked()
+    review=Path(__file__).resolve().parents[1]/'output'/'ui-review'
+    review.mkdir(parents=True,exist_ok=True)
+    page.screenshot(path=str(review/'bai-verified-file-reuse.png'))
+
+
+def test_bai_copy_response(browser_page):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.context.grant_permissions(['clipboard-read','clipboard-write'],origin=base)
+    page.goto(base)
+    expect(page.locator('#send')).to_be_enabled()
+    page.locator('#prompt').fill('Synthetic clipboard response')
+    page.locator('#send').click()
+    button=page.get_by_role('button',name='Copy response',exact=True)
+    expect(button).to_be_visible()
+    expected=page.locator('.turn.assistant .body').inner_text()
+    button.click()
+    expect(page.locator('.response-actions [role=status]')).to_have_text('Copied')
+    assert page.evaluate('navigator.clipboard.readText()')==expected

@@ -262,7 +262,7 @@
       const text=node('div',undefined,'artifact-info');
       text.append(node('strong',item.filename));
       const ready=item.lifecycle==='ready' && Number.isSafeInteger(item.byte_size) && item.byte_size>0 && /^[a-f0-9]{64}$/.test(item.sha256);
-      text.append(node('small',ready?Math.ceil(item.byte_size/1024)+' KB · verified bytes':(item.availability_reason || 'File unavailable')));
+      text.append(node('small',ready?Math.ceil(item.byte_size/1024)+' KB · verified bytes'+(item.version>1?' · v'+item.version:''):(item.availability_reason || 'File unavailable')));
       card.append(text);
       if(ready) {
         const link=node('a','Download');
@@ -308,7 +308,10 @@
       if (result.stderr) details.append(node('b', 'Standard error'), node('pre', result.stderr));
       if (result.truncated) details.append(node('p', 'Output reached the runner resource limit.', 'tool-warning'));
       if(result.document_validation){const v=result.document_validation;details.append(node('p',v.accepted.length?'Structurally verified: '+v.accepted.map(x=>x.toUpperCase()).join(', ')+'. Content accuracy and visual quality are not guaranteed.':'No requested document passed verification.',v.accepted.length?'source-note':'tool-warning'));if(v.rejected.length)details.append(node('p','Rejected files: '+v.rejected.join(', '),'tool-warning'));}
-      for (const artifact of result.artifacts || []) {
+      if(result.managed_artifacts && result.artifacts?.length){
+        details.append(node('p','Generated files are available in the verified files section after the run is saved.','source-note'));
+      }
+      for (const artifact of result.managed_artifacts?[]:(result.artifacts || [])) {
         const button = node('button', `Download ${artifact.name} (${artifact.size} bytes)`); button.type = 'button';
         button.onclick = () => {
           try {

@@ -31,7 +31,7 @@ class RestoreTests(unittest.TestCase):
             for profile in sources:
                 with closing(sqlite3.connect(trial/f'{profile}-chat.sqlite')) as db:
                     self.assertEqual(db.execute('SELECT value FROM legacy').fetchone()[0],profile)
-                    self.assertEqual(db.execute('SELECT count(*) FROM bai_schema_migrations').fetchone()[0],5)
+                    self.assertEqual(db.execute('SELECT count(*) FROM bai_schema_migrations').fetchone()[0],6)
                 with closing(sqlite3.connect(sources[profile]['chat'])) as db:
                     self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='bai_schema_migrations'").fetchone())
             with (target/'primary-chat.sqlite').open('ab') as stream:stream.write(b'tampered')

@@ -116,3 +116,27 @@ class Artifacts(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(conn.execute('SELECT data FROM research_files WHERE id=?',(fid,)).fetchone()[0],b'hello')
                     conn.execute('DELETE FROM research_files WHERE id=?',(fid,))
                 self.assertEqual(client.post(reuse,headers=headers).status_code,409)
+
+    async def test_python_receipt_is_canonical_verified_output(self):
+        data=b'category,value\na,42\n'
+        raw={'kind':'python','binding':{'name':'run_python','schema_digest':'2'*64,
+            'permission_version':self.scope.permission_version},'result':{'exit_code':0,'timed_out':False,'artifacts':[
+            {'name':'analysis.csv','size':len(data),'sha256':hashlib.sha256(data).hexdigest(),'data':base64.b64encode(data).decode()}]}}
+        with self.c:
+            agent_ledger.claim(self.c,'run','python-op',{'fixture':True})
+            agent_ledger.complete(self.c,'run','python-op',raw)
+        one,=await self.materialize()
+        self.assertEqual(one.origin,'python')
+        self.assertEqual(one.lifecycle,'ready')
+        self.assertEqual(artifact_store.open_ready(self.c,self.scope,one.artifact_id)[1],data)
+
+    async def test_python_receipt_hash_mismatch_quarantined(self):
+        raw={'kind':'python','binding':{'name':'run_python','schema_digest':'2'*64,
+            'permission_version':self.scope.permission_version},'result':{'exit_code':0,'timed_out':False,'artifacts':[
+            {'name':'analysis.csv','size':5,'sha256':'3'*64,'data':'aGVsbG8='}]}}
+        with self.c:
+            agent_ledger.claim(self.c,'run','python-op',{'fixture':True})
+            agent_ledger.complete(self.c,'run','python-op',raw)
+        one,=await self.materialize()
+        self.assertEqual(one.lifecycle,'quarantined')
+        with self.assertRaises(HTTPException):artifact_store.open_ready(self.c,self.scope,one.artifact_id)

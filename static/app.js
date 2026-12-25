@@ -229,6 +229,21 @@ function updatePresentationNotice(row) {
 function renderTurnMarkdown(row,text,complete=true) {
   try{renderMarkdown(row.body,text,complete);row.markdownWarning=false;}
   catch{row.body.className='body';row.body.textContent=text;row.markdownWarning=true;}
+  if(!row.copyResponse){
+    const actions=document.createElement('div');actions.className='response-actions';
+    const copy=document.createElement('button');copy.type='button';copy.textContent='Copy response';
+    copy.setAttribute('aria-label','Copy response');
+    const receipt=document.createElement('span');receipt.setAttribute('role','status');
+    copy.onclick=async()=>{
+      try{await navigator.clipboard.writeText(row.answerText);receipt.textContent='Copied';}
+      catch{receipt.textContent='Could not copy. Select the response text instead.';}
+    };
+    actions.append(copy,receipt);row.body.after(actions);
+    row.copyResponse={actions,receipt};
+  }
+  if(row.answerText!==text)row.copyResponse.receipt.textContent='';
+  row.answerText=text;
+  row.copyResponse.actions.hidden=!complete || !text.trim();
   updatePresentationNotice(row);
 }
 function renderTurnEvidence(row,evidence) {

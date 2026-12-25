@@ -94,11 +94,13 @@ async def prepare(req, connection, previous, *, knowledge_scope=None):
             sources.append({**item, 'kind': 'file', 'label': 'F' + str(i+1)})
     # Only explicitly indexed documents in this workspace, and only Auto mode.
     # Keep explicit attachments authoritative; bound optional knowledge separately.
+    knowledge_method=None
     if knowledge_scope is not None and getattr(req,'tool_mode',None)=='auto' and budget>=MIN_RESEARCH_BUDGET:
         import knowledge_store
         used=sum(len(item['text'].encode()) for item in sources)
-        for item in knowledge_store.retrieve(connection,knowledge_scope,req.content,
-                min(max(0,budget//4-used),16000) if chunks else min(budget//4,16000),req.file_ids):
+        hits,knowledge_method=await knowledge_store.retrieve_hybrid(connection,knowledge_scope,req.content,
+                min(max(0,budget//4-used),16000) if chunks else min(budget//4,16000),req.file_ids)
+        for item in hits:
             sources.append({**item,'kind':'file','label':'F'+str(len(sources)+1)})
     for i, item in enumerate(web):
         sources.append({**item, 'label': 'W' + str(i+1)})
@@ -126,8 +128,9 @@ async def prepare(req, connection, previous, *, knowledge_scope=None):
             previous = [message] + previous
     refs=[item['knowledge_ref'] for item in sources if 'knowledge_ref' in item]
     if refs:
-        evidence['knowledge']={'retrieval':'local_lexical','refs':refs}
-        warnings.append('Project knowledge used local lexical retrieval.')
+        evidence['knowledge']={'retrieval':knowledge_method,'refs':refs}
+        if knowledge_method=='local_lexical':
+            warnings.append('Project knowledge used local lexical retrieval; local semantic ranking was unavailable.')
     if instructions: previous = [{'role':'system','content':instructions}] + previous
     return evidence, inputs, previous + [{'role': 'user', 'content': req.content}]
 

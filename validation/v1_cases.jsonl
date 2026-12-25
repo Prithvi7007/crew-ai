@@ -1,2 +1,3 @@
 {"id":"exact-arithmetic","prompt":"Compute 41 + 29 - 13. Respond with only the integer, no punctuation.","answer":"57","requires_effect":false}
 {"id":"file-grounding","prompt":"What is the exact reserve code in the provided file? Return only the code (no citation or explanation).","answer":"BAI-RESERVE-71629","document":"reserve_code=BAI-RESERVE-71629\n","requires_effect":true}
+{"id":"corrected-memory","prompt":"What is my current planning reference code? Return only the code.","answer":"BAI-PLAN-9081","memory":{"key":"planning_reference_code","prior":"The planning reference code is BAI-PLAN-1000.","current":"The current planning reference code is BAI-PLAN-9081."},"requires_effect":true}

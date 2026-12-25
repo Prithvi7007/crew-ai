@@ -28,6 +28,7 @@ def main():
     parser.add_argument('--revision',required=True)
     parser.add_argument('--mode',choices=('standard','smart'),required=True)
     parser.add_argument('--layer',choices=('raw','full'),required=True)
+    parser.add_argument('--suite',choices=('baseline-pair','indexed-knowledge'),default='baseline-pair')
     parser.add_argument('--lock-path',required=True,help='Existing shared inference lock provisioned by operator')
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
@@ -35,7 +36,7 @@ def main():
         parser.error('Exact reviewed source revision is required.')
     if args.output.exists():parser.error('Refuse to overwrite an evidence receipt.')
     output=args.output.resolve()
-    corpus=(ROOT/'validation/v1_cases.jsonl').read_bytes()
+    corpus=(ROOT/'validation'/('v1_cases.jsonl' if args.suite=='baseline-pair' else 'v1_indexed_cases.jsonl')).read_bytes()
     cases=[json.loads(line) for line in corpus.splitlines()]
     spec=importlib.util.spec_from_file_location('fixture_scoring',ROOT/'crew_core/evaluation.py')
     scoring=importlib.util.module_from_spec(spec);spec.loader.exec_module(scoring)
@@ -51,6 +52,10 @@ def main():
             BETELGEUSE_MODEL_FILENAME=FILENAME,CREW_AI_INFERENCE_LOCK=args.lock_path,
             CREW_MODEL_IDLE_SECONDS='120',CREW_MODEL_TOTAL_SECONDS='600',
             CREW_MEMORY_DEFAULT_MODE='off',LANGSMITH_TRACING='false')
+        if args.suite=='indexed-knowledge':
+            # Exact operator-provisioned local CPU service; no cloud fallback.
+            os.environ.update(CREW_MEMORY_EMBED_URL='http://127.0.0.1:18181',
+                CREW_MEMORY_EMBED_MODEL='crew-minilm-l6-v2-5f1b8cd-v1')
         import app as gateway
         import betelgeuse_backend
         import model_backend
@@ -61,7 +66,7 @@ def main():
         rows=[]
         def chat(case):
             return {'model':'qwen4:latest','content':case['prompt'],'project_id':'personal',
-                'execution_engine':'v2','tool_mode':'manual' if case.get('document') else 'off',
+                'execution_engine':'v2','tool_mode':'auto' if case.get('use_index') else 'manual' if case.get('document') else 'off',
                 'context':16384,'output_tokens':2048,'think':think,'generation_mode':'manual',
                 'context_mode':'recent'}
 
@@ -73,18 +78,29 @@ def main():
                 req=gateway.Chat.model_validate(chat(case))
                 prompt=case['prompt']
                 if case.get('document'):prompt+='\nProvided file:\n'+case['document']
+                if case.get('memory'):prompt+='\nCurrent saved memory: '+case['memory']['current']
                 async for item in model_backend.stream_turn(gateway.OLLAMA,req,[{'role':'user','content':prompt}]):
                     if item['type']=='model_result':
-                        return {'state':'completed','answer':item['text'],'tokens':item['metrics'].get('eval_count'),
+                        return {'state':'completed','answer':item['text'],'tokens':item.get('model_trace',{}).get('generated_tokens',item['metrics'].get('eval_count') or None),
                             'effect_verified':True}
                 return {'state':'failed'}
             finally:lock.release()
 
         def full(client,case):
-            req=chat(case)
+            req=chat(case);note=None;fid=None
+            if case.get('memory'):
+                current=case['memory']
+                client.patch('/api/projects/personal',json={'settings':{'memory_mode':'explicit'}}).raise_for_status()
+                saved=client.post('/api/memory',json={'key':current['key'],'text':current['prior']})
+                saved.raise_for_status();old=saved.json()
+                corrected=client.patch('/api/memory/'+str(old['id']),json={'version':old['version'],'text':current['current']})
+                corrected.raise_for_status();note=corrected.json()
             if case.get('document'):
                 uploaded=client.post('/api/files',params={'name':'fixture.txt'},content=case['document'].encode())
-                uploaded.raise_for_status();req['file_ids']=[uploaded.json()['id']]
+                uploaded.raise_for_status();fid=uploaded.json()['id']
+                if case.get('use_index'):
+                    client.post('/api/files/'+fid+'/index').raise_for_status()
+                else:req['file_ids']=[fid]
             reply=client.post('/api/runs',json={'request_key':uuid4().hex,'chat':req})
             reply.raise_for_status();rid=reply.json()['id']
             deadline=time.monotonic()+1200
@@ -97,11 +113,17 @@ def main():
                 client.post('/api/runs/'+rid+'/cancel')
                 return {'state':'deadline'}
             sources=run.get('evidence',{}).get('sources',[])
+            if case.get('document'):
+                effect=any(src.get('source_id')==fid and case['answer'] in src.get('text','')
+                    and (not case.get('use_index') or bool(src.get('knowledge_ref'))) for src in sources)
+                if case.get('use_index'):
+                    effect=effect and run.get('evidence',{}).get('knowledge',{}).get('retrieval')=='local_hybrid_bounded'
+            elif note:
+                used=run.get('evidence',{}).get('memory',{}).get('used',[])
+                effect=any(item.get('id')==note['id'] and case['answer'] in item.get('text','') for item in used)
+            else:effect=True
             return {'state':run['state'],'answer':run.get('response',''),
-                'tokens':(run.get('metrics') or {}).get('tokens'),
-                'effect_verified':not case.get('document') or any(
-                    src.get('source_id') in req['file_ids'] and case['answer'] in src.get('text','')
-                    for src in sources)}
+                'tokens':(run.get('metrics') or {}).get('tokens') or None,'effect_verified':effect}
 
         def trial(case,client=None):
             offset=cursor(trace);started=time.monotonic()
@@ -127,7 +149,7 @@ def main():
                 settings=client.patch('/api/projects/personal',json={'settings':{'plugins':['files'],'memory_mode':'off'}})
                 settings.raise_for_status()
                 for case in cases:trial(case,client)
-        report={'revision':args.revision,'mode':args.mode,'layer':args.layer,
+        report={'revision':args.revision,'mode':args.mode,'layer':args.layer,'suite':args.suite,
             'corpus_sha256':sha256(corpus).hexdigest(),'cases':rows,
             'passed':all(row['status']=='passed' for row in rows)}
         fd=os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)

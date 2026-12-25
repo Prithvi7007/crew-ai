@@ -4,7 +4,7 @@ def score(case,observation):
     elif not observation.get('mode_verified'):reason='unverified_mode'
     elif observation.get('state')!='completed':reason='execution'
     elif case['requires_effect'] and not observation.get('effect_verified'):reason='tool_or_evidence'
-    elif observation.get('answer','').strip()!=case['answer']:
+    elif not isinstance(observation.get('answer'),str) or observation['answer'].strip()!=case['answer']:
         reason='raw_model_answer' if observation.get('layer')=='raw' else 'answer_synthesis'
     else:reason=None
     return {'status':'failed' if reason else 'passed','reason':reason,

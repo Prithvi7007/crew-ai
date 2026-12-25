@@ -1,9 +1,13 @@
 """Opt-in, scoped project document references over the existing immutable parser store.
 
-The initial retrieval backend is local lexical retrieval, not an embedding
-claim. Never query unrelated documents or route document text to a provider.
+Retrieval uses a bounded local CPU semantic shortlist when configured, with
+lexical degradation otherwise. Never route indexed text to external embeddings.
 """
+import asyncio
 import json
+import os
+
+import httpx
 from hashlib import sha256
 
 from fastapi import HTTPException
@@ -14,6 +18,7 @@ import workspace_store
 
 PARSER = 'research-store-v1'
 MAX_FILES = 64
+MAX_SEMANTIC_CHUNKS = 24
 
 
 def identity(scope):
@@ -71,10 +76,7 @@ def list_indexed(c,scope):
         ' ORDER BY f.created DESC,f.id LIMIT ?',(*identity(scope),scope.project_id,MAX_FILES))]
 
 
-def retrieve(c,scope,query,budget,exclude=()):
-    if budget<=0:return []
-    words=research_retrieval.terms(query)
-    if not words:return []
+def _chunks(c,scope,exclude):
     records=list_indexed(c,scope)
     chunks=[];used=0
     for record in records:
@@ -84,10 +86,70 @@ def retrieve(c,scope,query,budget,exclude=()):
         if not row or used+row[0]>research_store.MAX_RETRIEVAL:continue
         used+=row[0]
         for chunk in json.loads(c.execute('SELECT chunks FROM research_files WHERE id=?',(fid,)).fetchone()[0]):
-            if not words.intersection(research_retrieval.terms(chunk['text'])):continue
             chunks.append({'source_id':fid,'name':row[1],**chunk,'knowledge_ref':{
                 'file_id':fid,'version':record['version'],'sha256':record['sha256'],'parser':record['parser']}})
-    return research_retrieval.retrieve(chunks,query,budget) if chunks else []
+    return chunks
+
+
+def _lexical(chunks,query,budget):
+    words=research_retrieval.terms(query)
+    relevant=[chunk for chunk in chunks if words.intersection(research_retrieval.terms(chunk['text']))]
+    return research_retrieval.retrieve(relevant,query,budget) if relevant and budget>0 else []
+
+
+def retrieve(c,scope,query,budget,exclude=()):
+    if budget<=0:return []
+    return _lexical(_chunks(c,scope,exclude),query,budget)
+
+
+async def retrieve_hybrid(c,scope,query,budget,exclude=(),*,embed=None):
+    """Use the configured local CPU embedding endpoint when available.
+    No raw query or vectors are persisted; lexical retrieval is a safe fallback.
+    Bound the semantic shortlist, include a document only on lexical overlap
+    or a sufficiently similar local embedding, revalidate all selected refs.
+    """
+    from capability_index import local_endpoint
+    import memory_semantic
+    endpoint=os.getenv('CREW_MEMORY_EMBED_URL','').strip().rstrip('/')
+    model=memory_semantic.model_name()
+    if budget<=0:return [],'not_requested'
+    chunks=_chunks(c,scope,exclude)
+    if not chunks:return [],'no_indexed_documents'
+    def fallback():
+        hits=_lexical(chunks,query,budget)
+        revalidate(c,scope,[item['knowledge_ref'] for item in hits])
+        return hits,'local_lexical'
+    if not model or not local_endpoint(endpoint):return fallback()
+    words=research_retrieval.terms(query)
+    if not words:return fallback()
+    ranked=sorted(enumerate(chunks),key=lambda p:(-len(words & research_retrieval.terms(p[1]['text'])),p[0]))
+    shortlist=[x for _,x in ranked[:MAX_SEMANTIC_CHUNKS]]
+    try:
+        vectors=await asyncio.wait_for((embed or memory_semantic.embeddings)(endpoint,model,
+            [query,*[r['name']+'\n'+r['text'] for r in shortlist]]),timeout=5)
+        q=memory_semantic.unit(vectors[0])
+        docs=[memory_semantic.unit(v) for v in vectors[1:]]
+        if len(docs)!=len(shortlist) or any(len(v)!=len(q) for v in docs):raise ValueError('Invalid vectors')
+    except (httpx.HTTPError,TimeoutError,ValueError,TypeError,IndexError,OSError):return fallback()
+    scores=[]
+    for chunk,vector in zip(shortlist,docs):
+        cosine=sum(a*b for a,b in zip(q,vector))
+        overlap=len(words & research_retrieval.terms(chunk['text']))
+        if overlap or cosine>=memory_semantic.MIN_SIMILARITY:
+            scores.append((cosine+min(overlap,4)*.15,chunk))
+    results=[];seen=set()
+    for _,chunk in sorted(scores,key=lambda p:-p[0]):
+        key=(chunk['source_id'],chunk['locator'])
+        if key in seen:continue
+        seen.add(key)
+        excerpt=research_retrieval.excerpt(chunk['text'],query,budget)
+        if excerpt:
+            results.append({**chunk,'text':excerpt});budget-=len(excerpt.encode())
+        if budget<=0:break
+    revalidate(c,scope,[item['knowledge_ref'] for item in results])
+    return results,'local_hybrid_bounded'
+
+
 
 
 def revalidate(c,scope,refs):

@@ -24,3 +24,22 @@ def choose(c,active,now):
         if active and row['engine']!='v2':return None
         return row
     return None
+
+
+class ClaimLost(RuntimeError):
+    """An obsolete worker may not publish or dispatch."""
+
+
+def bind_claim(c,run_id,token):
+    if not c.execute("SELECT 1 FROM analysis_runs WHERE id=? AND state='running'",(run_id,)).fetchone():
+        raise ClaimLost('Run is not claimed.')
+    c.execute('INSERT INTO bai_run_claims VALUES (?,?) ON CONFLICT(run_id) DO UPDATE SET token=excluded.token',(run_id,token))
+
+
+def assert_claim(c,run_id,token,*,settling=False):
+    if token is None:return # compatibility only for runs predating canonical acceptance
+    row=c.execute('''SELECT l.token,r.state FROM bai_run_claims l JOIN analysis_runs r ON r.id=l.run_id
+        WHERE l.run_id=?''',(run_id,)).fetchone()
+    if not row or row[0]!=token or (row[1]!='running' and not (
+            settling and row[1] in ('completed','failed','cancelled','awaiting_approval','interrupted'))):
+        raise ClaimLost('Worker claim is no longer current.')

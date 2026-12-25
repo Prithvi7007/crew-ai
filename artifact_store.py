@@ -1,9 +1,9 @@
 """Durable same-origin artifact references to immutable, verified MCP bytes.
 
-This first materializer supports standard MCP embedded resources and explicit
-resource links. A link is unavailable until a reviewed resolver provides
-bytes; no URL is fetched. Existing immutable operation receipts are the byte
-store, avoiding a duplicate potentially large blob on the application host.
+Materialize standard MCP embedded resources and offline Python outputs.
+A provider link is unavailable until a reviewed resolver supplies bytes; never
+fetch an arbitrary URL. Immutable operation receipts are the byte store,
+avoiding a duplicate potentially large blob on the application host.
 """
 import base64
 from datetime import datetime,timezone
@@ -31,8 +31,14 @@ def candidate(block,index):
     if not isinstance(block,dict):return None
     if block.get('type')=='resource' and isinstance(block.get('resource'),dict):
         resource=block['resource']
-        if 'blob' not in resource:return None
-        encoded=resource['blob']
+        if 'blob' in resource:encoded=resource['blob']
+        elif isinstance(resource.get('text'),str):
+            text=resource['text']
+            encoded=None
+            if len(text)<=MAX_BYTES:
+                data=text.encode()
+                if len(data)<=MAX_BYTES:encoded=base64.b64encode(data).decode()
+        else:return None
         try:name=unquote(urlsplit(resource.get('uri','')).path.rsplit('/',1)[-1])
         except (TypeError,ValueError,AttributeError):name=''
         return name,resource.get('mimeType'),encoded,False
@@ -42,6 +48,22 @@ def candidate(block,index):
         mime=block.get('mimeType')
         return f"image-{index+1}."+(MIME.get(mime,'bin') if isinstance(mime,str) else 'bin'),mime,block.get('data'),False
     return None
+
+
+def blocks(raw):
+    result=raw.get('result')
+    if not isinstance(result,dict):return []
+    value=result.get('artifacts') if raw.get('kind')=='python' else result.get('content')
+    return value if isinstance(value,list) else []
+
+
+def receipt_candidate(raw,block,index):
+    if raw.get('kind')!='python':return candidate(block,index)
+    if not isinstance(block,dict):return None
+    name=block.get('name')
+    suffix=PurePosixPath(name).suffix.lower() if isinstance(name,str) else ''
+    mime=next((m for m,k in MIME.items() if '.'+k==suffix),'application/octet-stream')
+    return name,mime,block.get('data'),False
 
 
 def valid_name(name):
@@ -58,6 +80,7 @@ def decode(encoded):
 
 
 async def valid_bytes(kind,raw):
+    if kind=='binary':return True # opaque offline-runner bytes; never opened inline
     if kind in ('pdf','png','docx','xlsx','pptx'):return await validate_bytes(kind,raw)
     try:
         text=raw.decode('utf-8-sig')
@@ -81,12 +104,13 @@ async def prepare(conn,scope,run_id):
     prepared=[];total=0
     for op,serialized,when in rows(conn,scope,run_id):
         raw=json.loads(serialized)
-        if raw.get('kind')!='mcp':continue
+        if raw.get('kind') not in ('mcp','python'):continue
+        if raw.get('kind')=='python' and not isinstance(raw.get('binding'),dict):continue
         observed=datetime.fromtimestamp(when,timezone.utc)
         envelope=result_envelope.normalize_result(scope,run_id,op,raw,'completed',observed)
         if envelope.status not in ('read_returned','acknowledged'):continue
-        for index,block in enumerate(raw['result']['content']):
-            item=candidate(block,index)
+        for index,block in enumerate(blocks(raw)):
+            item=receipt_candidate(raw,block,index)
             if item is None:continue
             name,mime,encoded,link=item
             identifier=canonical_digest([scope.model_dump(mode='json'),run_id,op,index])
@@ -96,14 +120,18 @@ async def prepare(conn,scope,run_id):
                 if existing[1]!=envelope.raw_hash:raise ValueError('Artifact receipt changed.')
                 prepared.append((Artifact.model_validate_json(existing[0]),(run_id,op,index,envelope.raw_hash)));continue
             kind=MIME.get(mime) if isinstance(mime,str) else None
+            if raw.get('kind')=='python' and mime=='application/octet-stream':kind='binary'
             reason=None;data=None
             if not valid_name(name):name=f"file-{index+1}";reason='Invalid filename.'
             elif link:reason='Provider returned a resource link without verified bytes.'
-            elif not kind or PurePosixPath(name).suffix.lower()!=('.'+kind):reason='Unsupported or mismatched media type.'
+            elif not kind or (kind!='binary' and PurePosixPath(name).suffix.lower()!=('.'+kind)):reason='Unsupported or mismatched media type.'
             else:
                 try:
                     data=decode(encoded);total+=len(data)
-                    if total>MAX_BYTES*2 or not await valid_bytes(kind,data):
+                    if raw.get('kind')=='python' and (block.get('sha256')!=sha256(data).hexdigest() or
+                            type(block.get('size')) is not int or block['size']!=len(data)):
+                        reason='Python output receipt byte identity mismatch.'
+                    elif total>MAX_BYTES*2 or not await valid_bytes(kind,data):
                         reason='Artifact validation or run byte budget failed.'
                 except (ValueError,TypeError,OSError):reason='Invalid artifact bytes.'
             lifecycle=('unavailable' if link else 'quarantined') if reason else 'ready'
@@ -114,7 +142,7 @@ async def prepare(conn,scope,run_id):
                 sha256=sha256(data).hexdigest() if data is not None else None,
                 store_key=identifier if data is not None else None,
                 source_result=ObjectRef(object_id=envelope.result_id,scope=scope,version=1,run_id=run_id),
-                origin='mcp',created_at=observed,verified_at=datetime.now(timezone.utc) if data is not None else None,
+                origin='python' if raw.get('kind')=='python' else 'mcp',created_at=observed,verified_at=datetime.now(timezone.utc) if data is not None else None,
                 lifecycle=lifecycle,availability_reason=reason)
             prepared.append((art,(run_id,op,index,envelope.raw_hash)))
     return prepared
@@ -149,7 +177,7 @@ def open_ready(conn,scope,identifier):
     try:
         raw=json.loads(receipt[0])
         if canonical_digest(raw)!=row['raw_hash']:raise ValueError()
-        item=candidate(raw['result']['content'][row['block_index']],row['block_index'])
+        item=receipt_candidate(raw,blocks(raw)[row['block_index']],row['block_index'])
         data=decode(item[2])
         if len(data)!=artifact.byte_size or sha256(data).hexdigest()!=artifact.sha256:raise ValueError()
     except (ValueError,TypeError,KeyError,IndexError):
@@ -158,4 +186,4 @@ def open_ready(conn,scope,identifier):
 
 
 def public(artifact):
-    return {k:getattr(artifact,k) for k in ('artifact_id','filename','media_type','byte_size','sha256','lifecycle','availability_reason')}
+    return {k:getattr(artifact,k) for k in ('artifact_id','filename','media_type','byte_size','sha256','lifecycle','availability_reason','origin','version')}
