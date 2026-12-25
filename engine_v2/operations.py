@@ -138,6 +138,45 @@ def bind_call(g,args):
             'call':{'id':'exact-1','function':{'name':row.alias,'arguments':args}}}
 
 
+def proposal_argument_error(request, names, args):
+    """Check an explicitly named JSON constraint before creating an approval.
+
+    This is a narrow syntax contract, not an intent classifier or authority.
+    A natural-language proposal may still need user review and must satisfy
+    all live grants/schema/approval checks. Never substitute arguments or
+    dispatch a call merely because a JSON object appears in the user message.
+    Only compare objects explicitly attached to this exact tool name/alias.
+    """
+    if not isinstance(request,str) or not names:return None
+    aliases='|'.join(re.escape(name) for name in names if isinstance(name,str) and name)
+    if not aliases:return None
+    pattern=re.compile(r"(?<![\w])(?:use|invoke|call|run|execute)\s+(?:the\s+)?"
+        r"(?:native\s+)?(?:MCP\s+)?(?:tool\s+)?(?:`(?:"+aliases+r")`|(?:"+aliases+r"))"
+        r"\s+(?:tool\s+)?with\s+exactly\s+(?:these\s+)?(?:arguments\s*:\s*)?(?=\{)",re.I)
+    decoder=json.JSONDecoder(object_pairs_hook=_unique_object,parse_constant=_reject_constant)
+    exact=[]
+    for match in pattern.finditer(request):
+        try:
+            value,end=decoder.raw_decode(request,match.end())
+            if type(value) is not dict or request[end:].lstrip().startswith(('{','[')):
+                raise ValueError("Ambiguous JSON")
+            # JSON identity is type-sensitive (true is not 1).
+            exact.append(json.dumps(value,sort_keys=True,separators=(',',':'),
+                                    ensure_ascii=False,allow_nan=False).encode())
+        except (ValueError,TypeError,OverflowError,RecursionError,UnicodeError):
+            return "The current request contains an invalid or ambiguous exact argument object. Clarify the exact arguments before approval."
+    if not exact:return None
+    if len(set(exact))!=1:
+        return "Multiple different exact arguments were supplied for this tool. Clarify which operation should be approved."
+    try:
+        actual=json.dumps(args,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
+    except (ValueError,TypeError,OverflowError,RecursionError,UnicodeError):
+        actual=None
+    if actual!=exact[0]:
+        return "The proposed arguments do not match the exact arguments supplied in the current user request. Recheck them before proposing an approval. No call was made."
+    return None
+
+
 def arguments_explicit(request,args):
     """Conservative provenance check for *model-extracted* argument values.
     Do not fill an omitted optional argument with a model guessed default.

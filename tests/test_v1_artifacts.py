@@ -20,7 +20,8 @@ class Artifacts(unittest.IsolatedAsyncioTestCase):
         self.c.row_factory=sqlite3.Row
         self.c.execute('PRAGMA foreign_keys=ON')
         self.addCleanup(self.c.close)
-        self.c.executescript('CREATE TABLE conversations(id TEXT PRIMARY KEY);CREATE TABLE messages(id INTEGER PRIMARY KEY);')
+        self.c.executescript('CREATE TABLE conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,model TEXT NOT NULL,updated REAL NOT NULL);'
+            'CREATE TABLE messages(id INTEGER PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,role TEXT NOT NULL,content TEXT NOT NULL);')
         import research_store
         research_store.schema(self.c)
         workspace_store.schema(self.c);agent_ledger.schema(self.c);migrate(self.c)
@@ -140,3 +141,57 @@ class Artifacts(unittest.IsolatedAsyncioTestCase):
         one,=await self.materialize()
         self.assertEqual(one.lifecycle,'quarantined')
         with self.assertRaises(HTTPException):artifact_store.open_ready(self.c,self.scope,one.artifact_id)
+
+    async def test_active_stream_publishes_artifact_only_after_committed_download(self):
+        try:
+            from engine_v2 import runtime
+        except ImportError:self.skipTest('Pinned LangGraph runtime required')
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        from pathlib import Path
+        import tempfile,copy,time
+        import memory_store
+        from crew_core.contracts import RunRef
+        data=b'category,value\na,42\n'
+        self.save([
+            {'type':'resource','resource':{'uri':'resource://local/report.csv','mimeType':'text/csv','blob':base64.b64encode(data).decode()}},
+            {'type':'resource_link','name':'missing.pdf','mimeType':'application/pdf','uri':'resource://local/missing.pdf'}])
+        memory_store.schema(self.c);self.c.commit()
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'test.sqlite'
+            with closing(sqlite3.connect(path)) as conn:self.c.backup(conn)
+            def db():
+                conn=sqlite3.connect(path);conn.row_factory=sqlite3.Row
+                conn.execute('PRAGMA foreign_keys=ON')
+                return conn
+            port=runtime.Ports.__new__(runtime.Ports)
+            port.b={'db':db,'USERNAME':'fixture'}
+            port.project='personal';port.run_id='run';port.worker_token=None
+            port.req=SimpleNamespace(content='Export',model='fixture',conversation_id=None,project_id='personal',file_ids=[])
+            port.plan={'conversation_id':'test-conversation','history':[]}
+            state={'answer':'Export result.', 'evidence':{'sources':[],'warnings':[],'external_attempts':[],
+                'memory':{'mode':'off','warnings':[],'used':[],'episodes':[]}},
+                'memory_revision':0,'metrics':{'eval_count':1,'eval_duration':1,'load_duration':1},
+                'started':time.time(),'run_ref_v1':RunRef(run_id='run',scope=self.scope).model_dump(mode='json')}
+            events=[]
+            def writer(event):
+                if event['type']=='sources' and event['evidence'].get('artifacts'):
+                    with closing(db()) as conn:
+                        assert conn.execute('SELECT 1 FROM run_commits WHERE run_id=?',('run',)).fetchone()
+                        ready=next(a for a in event['evidence']['artifacts'] if a['lifecycle']=='ready')
+                        assert artifact_store.open_ready(conn,self.scope,ready['artifact_id'])[1]==data
+                events.append(copy.deepcopy(event))
+            with patch.object(runtime,'get_stream_writer',return_value=writer), \
+                 patch.object(workspace_store,'host_v1_scope',return_value=self.scope), \
+                 patch.object(runtime.memory_context,'candidates',AsyncMock(return_value={
+                     'items':[],'revision':0,'maintenance_s':0,'metrics':{},'warnings':[]})):
+                await port.finalize(state)
+            committed=[(i,event) for i,event in enumerate(events) if event['type']=='sources' and event['evidence'].get('artifacts')]
+            self.assertEqual(len(committed),1)
+            self.assertLess(committed[0][0],next(i for i,event in enumerate(events) if event['type']=='done'))
+            manifest=committed[0][1]['evidence']['artifacts']
+            with closing(db()) as conn:
+                row=conn.execute('SELECT response,evidence_json FROM analysis_runs WHERE id=?',('run',)).fetchone()
+                self.assertEqual(json.loads(row['evidence_json'])['artifacts'],manifest)
+                self.assertIn('Downloadable: `report.csv`',row['response'])
+                self.assertIn('Unavailable: `missing.pdf`',row['response'])

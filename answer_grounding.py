@@ -669,10 +669,20 @@ def verify_section_receipt(answer,review,sources):
             if sorted(selected)!=list(range(len(rebuilt['sections']))):return False
             if omitted!=sum(row['status']!='supported' for row in coverage):return False
             if review.get('complete') is not (omitted==0):return False
+        expected=_section_answer(rebuilt['sections'],omitted,bounded,coverage,
+                                 refinement_unavailable=refinement is True,useful=useful)
+        if 'artifact_status_receipt' in review:
+            # A server-authored rendering receipt is separate from source
+            # entailment. Reconstruct only its exact deterministic suffix;
+            # artifact API/store still verify actual ownership and bytes.
+            import response_contract
+            receipt=review['artifact_status_receipt']
+            report,_=response_contract.artifact_status_report(receipt['manifest'])
+            if not response_contract.verify_artifact_status_report(report,receipt):return False
+            expected+='\n\n'+report
         return (bool(rebuilt['sections']) and rebuilt['omitted']==0 and type(omitted) is int
                 and omitted>=0 and rebuilt['anchors']==review['anchors']
-                and rebuilt['sections']==review['sections']
-                and answer==_section_answer(rebuilt['sections'],omitted,bounded,coverage,refinement_unavailable=refinement is True,useful=useful))
+                and rebuilt['sections']==review['sections'] and answer==expected)
     except (KeyError,TypeError,ValueError,AttributeError):return False
 
 

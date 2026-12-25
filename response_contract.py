@@ -84,3 +84,77 @@ def finalize_file_output(question,answer,evidence):
         **({'knowledge_ref':dict(source['knowledge_ref'])} if source.get('knowledge_ref') is not None else {})
     }
     return value
+
+# A format-only integer contract: never calculate, repair a number, strip a
+# citation or extract a value from arbitrary prose. Only remove a single
+# presentation wrapper when the user explicitly requested a bare integer.
+_PLAIN_INTEGER_REQUEST=re.compile(
+    r'(?:^|[.!?]\s+|\n)\s*(?:return|reply|respond|provide|output|give)'
+    r'(?:\s+with)?\s+(?:only|just)\s+(?:the\s+)?(?:exact\s+)?integer'
+    r'(?:\s*,\s*no punctuation)?[.!]?\s*\Z',re.I)
+_INTEGER=re.compile(r'[+-]?[0-9]+')
+
+
+def finalize_plain_output(question,answer,evidence):
+    """Normalize presentation, not factual correctness or grounding."""
+    evidence.pop('plain_output',None)
+    if (not isinstance(question,str) or not _PLAIN_INTEGER_REQUEST.search(question)
+            or not isinstance(answer,str) or any(evidence.get(key) for key in
+                ('sources','external_attempts','tool_receipts','mcp','python'))):
+        return answer
+    text=answer.strip()
+    if _INTEGER.fullmatch(text):value=text
+    else:
+        value=None
+        for delimiter in ('**','__','`'):
+            if text.startswith(delimiter) and text.endswith(delimiter):
+                inner=text[len(delimiter):-len(delimiter)]
+                if _INTEGER.fullmatch(inner):value=inner
+                break
+        if value is None:return answer
+    evidence['plain_output']={'kind':'integer','status':'format_normalized' if answer!=value else 'format_checked',
+        'input_sha256':hashlib.sha256(answer.encode()).hexdigest(),
+        'output_sha256':hashlib.sha256(value.encode()).hexdigest()}
+    return value
+
+
+def artifact_status_report(artifacts):
+    """Render status exclusively from backend-prepared artifact metadata.
+
+    The full artifact manifest/byte verification and scope remain the artifact
+    store's responsibility. This is presentation, not a way to authorize a
+    download or turn a provider link into a file.
+    """
+    import json
+    rows=[];lines=[];seen=set()
+    for item in artifacts:
+        if not isinstance(item,dict):raise ValueError('Invalid artifact manifest')
+        row={k:item.get(k) for k in ('artifact_id','filename','lifecycle','byte_size','sha256')}
+        name=row['filename'];identity=row['artifact_id'];digest=row['sha256']
+        if (not isinstance(identity,str) or not re.fullmatch(r'[0-9a-f]{64}',identity) or identity in seen
+                or not isinstance(name,str) or not 0<len(name)<=200 or
+                any(ord(c)<32 or ord(c)==127 or c in '/\\\\:' for c in name)):
+            raise ValueError('Invalid or repeated artifact identity')
+        seen.add(identity)
+        if row['lifecycle'] not in ('ready','unavailable','quarantined','pending','deleted'):
+            raise ValueError('Unknown artifact lifecycle')
+        ready=bool(row['lifecycle']=='ready' and type(row['byte_size']) is int and row['byte_size']>0
+                   and isinstance(digest,str) and re.fullmatch(r'[0-9a-f]{64}',digest))
+        # The existing Markdown renderer supports single-backtick code spans.
+        # Escape literal backticks rather than producing a clickable label.
+        display=name.replace('`','\\u0060')
+        lines.append(('Downloadable: ' if ready else 'Unavailable: ')+'`'+display+'`')
+        rows.append(row)
+    text='\n'.join(lines)
+    encoded=json.dumps(rows,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
+    return text,{'manifest':rows,'manifest_sha256':hashlib.sha256(encoded).hexdigest(),
+                 'report_sha256':hashlib.sha256(text.encode()).hexdigest()}
+
+
+def verify_artifact_status_report(text,receipt,artifacts=None):
+    """Check exact rendering; callers with current artifact records also bind the manifest."""
+    try:
+        if not isinstance(receipt,dict):return False
+        rendered,expected=artifact_status_report(receipt['manifest'] if artifacts is None else artifacts)
+        return bool(rendered and rendered==text and receipt==expected)
+    except (ValueError,TypeError,KeyError,UnicodeError,RecursionError):return False

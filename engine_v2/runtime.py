@@ -38,7 +38,7 @@ import response_contract
 import artifact_store
 import memory_semantic
 from pathlib import Path
-from . import approval_store, grant_store, workflow, sufficiency, operations, progress as execution_progress
+from . import approval_store, grant_store, workflow, sufficiency, operations, completion, progress as execution_progress
 
 
 def enabled():
@@ -355,6 +355,9 @@ class Ports:
             'Choose actions directly using the actual reviewed tool schemas. '
             'Infer necessary intermediate reads and prerequisites from the user goal and actual tool results. '
             'Use identifiers returned by tools, never guess them. Parallel calls must be independent; wait for a receipt before choosing a dependent call. '
+            'Preserve an explicitly supplied exact JSON argument object for its named tool; do not add, omit, or change fields. '
+            'When the user requests exact output or an exact draft, give exactly that text without extra Markdown, prefaces or wrappers. '
+            'Artifact downloadability is decided only by the backend after byte verification. Describe the returned result, not a speculative ready state or link. The backend provides the file status. '
             'Respect limitations and denials: do not retry or perform dependent writes after a denied approval. '
             'For a simple conversational request answer directly; ask only for essential missing information. '
             'An explicit request to invoke a native operation must produce an actual current tool receipt or an honest blocker, never a simulated approval. '
@@ -470,6 +473,12 @@ class Ports:
         assessment=state.get('assessment') or {}
         repairing=bool(assessment.get('continue'))
         if repairing:builtins,view=self.coverage_tools(builtins,view)
+        if repairing and assessment.get('mode')=='no_call_review':
+            # The review can only suggest current reviewed reads; it cannot
+            # expand scope, create arguments or authorize any write.
+            required={row['alias'] for row in assessment['requirements']}
+            builtins=[]
+            view=RegistryView(tuple(g for g in view.tools if g.tool.alias in required),view.diagnostics)
         if progress['stop']:builtins=[];view=RegistryView((),())
         # A feedback prompt is ephemeral and always counted in context. Keep
         # the checkpoint's native tool history and progress cursors unchanged.
@@ -556,6 +565,8 @@ class Ports:
                                        for alias in selection.hinted_aliases]}
         return {**counters,'evidence':model_evidence,'messages':messages,'offered':offered,'pending':pending,
                 'generation':generation,'metrics':metrics,'answer':answer,
+                'completion_candidates':completion.relevant_reads(request,view.tools,offered,ranking.scores)
+                    if not pending and not progress['stop'] else [],
                 'done_reason':progress['reason'] if progress['stop'] else final.get('done_reason')}
 
     async def dispatch(self,state,pending):
@@ -660,6 +671,18 @@ class Ports:
                     binding['schema_digest'],binding['connector_revision'],binding['grant_revision']):
                 return message({'error':'Tool grant, connection, or schema changed; review again.'})
             row=approval_store.get(c,self.run_id,self.project,op)
+            if not row and match.grant.risk=='approval_required':
+                argument_error=operations.proposal_argument_error(
+                    getattr(self.req,'content',''),(match.tool.name,match.tool.alias),args)
+                if argument_error:
+                    # A rejected proposal is not a provider attempt. Preserve
+                    # the diagnostic without falsely degrading a later valid
+                    # receipt or exposing user-supplied argument values.
+                    evidence=json.loads(json.dumps(state['evidence']))
+                    evidence.setdefault('argument_proposal_rejections',[]).append({
+                        'operation_id':op,'tool_name':tool_name,'server_id':sid,
+                        'proposed_fingerprint':fingerprint,'reason':'exact_user_argument_mismatch'})
+                    return {**original_message({'error':argument_error}),'evidence':evidence}
             if not row and match.grant.risk=='approval_required' and operations.repeat_blocked(state['evidence'],sid,fingerprint):
                 return message({'error':'This exact mutation was rejected or failed without new supporting provider evidence. Inspect the prerequisite/error before retrying; no new approval was requested.'})
             receipt=None
@@ -969,6 +992,66 @@ class Ports:
         writer({'type':'sources','evidence':evidence})
         return {**message(prompt_result),'evidence':evidence}
 
+    async def assess_no_call(self,state,*,allow_continuation):
+        evidence=state['evidence'];prior=state.get('assessment') or {}
+        if prior.get('mode')=='no_call_review':
+            # One distinct evidence-free review/repair is enough. Do not
+            # imply a provider failure or success when there was no receipt.
+            review={**evidence.get('completion_review',{}),'status':'unresolved'}
+            answer='The requested current external information was not verified. The following draft is unverified.\n\n'+state['answer']
+            outcome={**prior,'continue':False,'complete':False,'stop_reason':'operation_unverified','answer':answer}
+            return {'assessment':outcome,'answer':answer,'evidence':{**evidence,'completion_review':review}}
+        if (not allow_continuation or getattr(self.req,'tool_mode',None)!='auto' or
+                evidence.get('external_attempts') or evidence.get('sources') or evidence.get('python') or
+                evidence.get('execution_limit') or evidence.get('completion_review')):
+            return {}
+        requested=set(state.get('completion_candidates') or ())
+        if not requested:return {}
+        # Revalidate candidates against current grants, wire revisions and
+        # actually exposed aliases. No former turn or model-provided alias
+        # can mint a candidate.
+        with closing(self.b['db']()) as c:
+            view=self.view(c)
+            if memory_store.epoch(c,self.project)!=state['memory_revision']:
+                raise HTTPException(409,'Project memory changed; retry with current memory.')
+        tools=[]
+        for g in view.tools:
+            alias=g.tool.alias;binding=state.get('offered',{}).get(alias,{})
+            if (alias in requested and g.grant.risk=='read' and
+                (g.tool.server_id,g.tool.name,g.tool.schema_digest,g.connection_revision,g.grant.revision)==
+                tuple(binding.get(k) for k in ('server_id','tool_name','schema_digest','connector_revision','grant_revision'))):
+                tools.append(g)
+        if not tools:return {}
+        tokens=min(self.req.context//3,self.req.output_tokens,1024)
+        if tokens<128:return {'evidence':{**evidence,'completion_review':{'status':'context_unavailable'}}}
+        request=self.req.content
+        prepared=completion.packet(request,state['answer'],self.plan.get('history',[]),tools,
+                                   (self.req.context-tokens)*3)
+        if prepared is None:
+            return {'evidence':{**evidence,'completion_review':{'status':'context_unavailable'}}}
+        messages,contract,aliases=prepared
+        if getattr(self,'lease',None):await self.lease.acquire()
+        self.assert_worker()
+        writer=get_stream_writer();writer({'type':'workflow','step':'Checking whether a required current read was missed'})
+        try:
+            payload,usage=await model_backend.complete_json(self.b['OLLAMA'],self.req,messages,contract,tokens,
+                                                           think=bool(getattr(self.req,'think',False)))
+            metrics={k:v+usage.get(k,0) for k,v in state['metrics'].items()}
+        except (model_backend.ModelFailure,ValueError,TypeError,KeyError):
+            return {'evidence':{**evidence,'completion_review':{'status':'review_unavailable'}}}
+        try:requirements=completion.checked_requirements(payload,request,aliases)
+        except (ValueError,TypeError,KeyError):
+            return {'metrics':metrics,'evidence':{**evidence,'completion_review':{'status':'review_unavailable'}}}
+        review={'status':'read_requirement_proposed' if requirements else 'no_current_read_requirement_proposed',
+                'requirements':requirements}
+        result={'evidence':{**evidence,'completion_review':review},'metrics':metrics}
+        if requirements:
+            result['assessment']={'mode':'no_call_review','basis':sufficiency.basis(evidence),
+                'requirements':requirements,'complete':False,'continue':True,
+                'next_read':'Current user request may require the proposed reviewed reads.',
+                'answer':state['answer']}
+        return result
+
     async def assess(self,state,*,allow_continuation=True):
         self.assert_worker()
         """Ground useful prose, with an optional material read opportunity.
@@ -991,9 +1074,9 @@ class Ports:
             evidence={**evidence,'operation_receipt_report':report}
             state={**state,'evidence':evidence}
         if not answer_grounding.external_sources(evidence):
-            # Ordinary chat, memory-only and unavailable-tool honesty retain
-            # their existing finalization paths without an extra model call.
-            return {}
+            # Relevance-qualified, advisory review only for a possible
+            # missed current read. Ordinary no-candidate chat stays direct.
+            return await self.assess_no_call(state,allow_continuation=allow_continuation)
         if getattr(self,'lease',None):await self.lease.acquire()
         writer=get_stream_writer()
         validate_files(self.b,self.req,self.plan)
@@ -1179,6 +1262,7 @@ class Ports:
         else:
             answer=ground_answer(answer,evidence)
             answer=response_contract.finalize_file_output(self.req.content,answer,evidence)
+            answer=response_contract.finalize_plain_output(self.req.content,answer,evidence)
             # Keep the checked source sections independently reconstructible.
             # If synthesis fails altogether, still present the real operation
             # receipt rather than hiding an acknowledged side effect.
@@ -1199,6 +1283,16 @@ class Ports:
             with closing(self.b['db']()) as c:
                 scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
                 prepared_artifacts=await artifact_store.prepare(c,scope,self.run_id)
+        if prepared_artifacts:
+            manifest=[artifact_store.public(a) for a,_ in prepared_artifacts]
+            report,receipt=response_contract.artifact_status_report(manifest)
+            if not response_contract.verify_artifact_status_report(report,receipt,manifest):
+                raise ValueError('Artifact status rendering could not be reconstructed')
+            evidence['artifact_status_receipt']=receipt
+            review=evidence.get('grounding_review',{})
+            if review.get('method')=='structured_source_sections':
+                evidence['grounding_review']={**review,'artifact_status_receipt':receipt}
+            answer+='\n\n'+report
         with closing(self.b['db']()) as c,c:
             c.execute('BEGIN IMMEDIATE')
             self.assert_worker(c)
@@ -1284,6 +1378,10 @@ class Ports:
                         correlation_id=self.run_id))
             c.execute("UPDATE analysis_runs SET state='completed',response=?,conversation_id=?,evidence_json=?,metrics_json=?,error=NULL,updated=? WHERE id=?",
                       (answer,cid,json.dumps(evidence,ensure_ascii=False),json.dumps(metrics),time.time(),self.run_id))
+        # Never advertise an artifact as ready before the encompassing
+        # transaction commits. Publish the final manifest to active clients
+        # (history alone is insufficient for immediate download buttons).
+        writer({'type':'sources','evidence':evidence})
         writer({'type':'delta','content':answer})
         writer({'type':'memory','memory':evidence['memory']})
         writer({'type':'done','conversation_id':cid,'metrics':metrics})

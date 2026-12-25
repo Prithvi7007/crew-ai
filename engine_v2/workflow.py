@@ -18,6 +18,7 @@ class State(TypedDict, total=False):
     task_context_enabled: bool
     task_objective: dict | None
     task_delta: dict
+    completion_candidates: list[str]
     messages: list
     evidence: dict
     memory_revision: int

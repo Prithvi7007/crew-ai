@@ -653,3 +653,55 @@ def test_same_pinned_skill_guidance_reaches_native_model_and_synthesis(setup,mon
     assert result['evidence']['skill_synthesis_exposure']==expected
     assert 'Actual structure [M1]' in result['answer']
     manager.invoke.assert_not_awaited()
+
+
+def test_explicit_user_argument_mismatch_never_creates_approval(setup):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Use read_detail with exactly {"value":"target"} after the prerequisite read.'
+    call=pending('wrong','read_detail')
+    call['call']['function']['arguments']={'value':'wrong'}
+    rejected=asyncio.run(port.dispatch(state,call))
+    assert 'do not match' in json.loads(rejected['message']['content'])['error']
+    assert 'waiting' not in rejected
+    assert not rejected['evidence']['external_attempts']
+    assert rejected['evidence']['argument_proposal_rejections'][0]['reason']=='exact_user_argument_mismatch'
+    manager.invoke.assert_not_awaited()
+    with closing(db()) as c:
+        assert approval_store.get(c,'run','personal','wrong') is None
+        assert c.execute('SELECT COUNT(*) FROM tool_operations').fetchone()[0]==0
+    state['evidence']=rejected['evidence']
+    corrected=pending('correct','read_detail')
+    corrected['call']['function']['arguments']={'value':'target'}
+    accepted=asyncio.run(port.dispatch(state,corrected))
+    assert accepted['waiting']['operation_id']=='correct'
+    manager.invoke.assert_not_awaited()
+    with closing(db()) as c:
+        row=approval_store.get(c,'run','personal','correct')
+        assert row['state']=='pending' and row['arguments']=={'value':'target'}
+
+
+def test_missing_read_review_is_advisory_and_bounded(setup,monkeypatch):
+    db,manager,port,state,pending,events=setup
+    alias=pending('one','structure')['call']['function']['name']
+    port.req.content='Get the structure of the record.'
+    port.req.context=8192
+    port.req.output_tokens=1024
+    port.req.think=True
+    port.b['OLLAMA']='fixture'
+    state.update(answer='The structure was not retrieved.',completion_candidates=[alias],
+                 metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    model=AsyncMock(return_value=({'requirements':[{'alias':alias,'source_span':'Get the structure'}]},
+                                  {'eval_count':7}))
+    monkeypatch.setattr(runtime.model_backend,'complete_json',model)
+    result=asyncio.run(port.assess(state))
+    assert result['assessment']['continue'] is True
+    assert result['assessment']['requirements']==[{'alias':alias,'source_span':'Get the structure'}]
+    assert result['metrics']['eval_count']==7
+    assert model.await_args.kwargs['think'] is True
+    manager.invoke.assert_not_awaited()
+    stopped=asyncio.run(port.assess({**state,**result}))
+    assert stopped['assessment']['continue'] is False
+    assert stopped['assessment']['complete'] is False
+    assert 'not verified' in stopped['answer']
+    assert model.await_count==1
+    manager.invoke.assert_not_awaited()
