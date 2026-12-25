@@ -1,0 +1,109 @@
+{
+  "cases": [
+    {
+      "id": "docling_cache",
+      "prompt": "Which documents are in the Docling cache? Just list their names. Do not convert, edit, or remove anything.",
+      "expect": [
+        "list_cached_documents"
+      ],
+      "skills": [
+        "docling"
+      ],
+      "facts": [
+        "Cypress inventory",
+        "Juniper handbook"
+      ],
+      "approve": []
+    },
+    {
+      "id": "learn_search",
+      "prompt": "Look up Microsoft Learn guidance on incremental refresh in Power BI. What does the official documentation say about the two required date/time parameters?",
+      "expect": [
+        "microsoft_docs_search"
+      ],
+      "skills": [
+        "microsoft-learn"
+      ],
+      "facts": [
+        "RangeStart",
+        "RangeEnd"
+      ],
+      "approve": []
+    },
+    {
+      "id": "bat_capabilities",
+      "prompt": "What analysis runtimes does the BAT Analytics gateway report as available? I don't want you to start a session or run code.",
+      "expect": [
+        "get_capabilities"
+      ],
+      "skills": [
+        "bat-analytics"
+      ],
+      "facts": [
+        "Python",
+        "SQL"
+      ],
+      "approve": [
+        "get_capabilities"
+      ]
+    },
+    {
+      "id": "n8n_discovery",
+      "prompt": "Find the n8n automation named Copper reconciliation and tell me whether it is active. Don't execute or change it.",
+      "expect": [
+        "search_workflows"
+      ],
+      "skills": [
+        "n8n"
+      ],
+      "facts": [
+        "Copper reconciliation"
+      ],
+      "approve": [
+        "search_workflows"
+      ],
+      "facts_any": [
+        [
+          "inactive",
+          "not active",
+          "disabled",
+          "not enabled",
+          "active: false",
+          "active=false",
+          "active is false"
+        ]
+      ]
+    },
+    {
+      "id": "mixed_new",
+      "prompt": "List the documents currently cached in Docling, then look up the Copper reconciliation automation in n8n and tell me whether it is active. Do not write, test or run anything.",
+      "expect": [
+        "list_cached_documents",
+        "search_workflows"
+      ],
+      "skills": [
+        "docling",
+        "n8n"
+      ],
+      "facts": [
+        "Cypress inventory",
+        "Juniper handbook",
+        "Copper reconciliation"
+      ],
+      "approve": [
+        "search_workflows"
+      ],
+      "facts_any": [
+        [
+          "inactive",
+          "not active",
+          "disabled",
+          "not enabled",
+          "active: false",
+          "active=false",
+          "active is false"
+        ]
+      ]
+    }
+  ]
+}

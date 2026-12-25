@@ -341,7 +341,7 @@ async def connect_config(config):
 async def _connect(url,token):
     if not valid_credential(url,token) or secret_bearing(url,token):raise Unavailable('Supply any required MCP credential separately from the endpoint')
     async with LOCK:
-        if len(records())>=16:raise Unavailable('Disconnect an existing MCP server before adding another')
+        if len(records())>=mcp_connections.MAX_DIRECT_CONNECTORS:raise Unavailable('Disconnect an existing MCP server before adding another')
         if any(r['endpoint']==url for r in records()):raise Unavailable('This MCP server is already connected')
         r={'id':'direct-'+secrets.token_hex(8),'endpoint':url,'token':token,'epoch':secrets.token_hex(32),'tools':[],'reviews':{}}
         r['tools']=await discover(r)
