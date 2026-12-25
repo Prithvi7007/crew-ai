@@ -203,23 +203,29 @@ def test_bai_browser_download_verified_bytes_and_reuse(browser_page,ollama_contr
     data=b'category,value\nexample,42\n'
     env=ollama_control['gateway']['env']
     rid='browser-generated-file'
-    with closing(sqlite3.connect(env['CREW_AI_DB'],timeout=10)) as db,db:
-        db.row_factory=sqlite3.Row
-        db.execute('PRAGMA foreign_keys=ON')
-        scope=workspace_store.resolve_v1_scope(db,'personal',profile_id=env.get('CREW_AI_PROFILE','primary'),
-            actor_id=canonical_digest({'actor':'crew'}))
-        accept_turn(db,scope,TurnRequest(client_request_id=rid,mode='standard',user_text='Synthetic output'),existing_run_id=rid)
-        db.execute("""INSERT INTO analysis_runs(id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated)
-            VALUES (?,?,?,'personal',?,?,'completed',1,1)""",
-            (rid,rid,rid,json.dumps({'model':'small-test-model','content':'Synthetic output'}),'{}'))
-        agent_ledger.claim(db,rid,'export',{'fixture':True})
-        agent_ledger.complete(db,rid,'export',{'kind':'python','binding':{'name':'run_python',
-            'schema_digest':'2'*64,'permission_version':scope.permission_version},
-            'result':{'exit_code':0,'timed_out':False,'artifacts':[{'name':'verified.csv',
-                'size':len(data),'sha256':sha256(data).hexdigest(),'data':base64.b64encode(data).decode()}]}})
-        prepared=asyncio.run(artifact_store.prepare(db,scope,rid))
-        artifact_store.commit(db,prepared)
-        artifact=prepared[0][0]
+    # Playwright owns an event loop on this thread. Seed and commit on a
+    # separate thread with its own SQLite connection and asyncio loop.
+    from concurrent.futures import ThreadPoolExecutor
+    def seed_artifact():
+        with closing(sqlite3.connect(env['CREW_AI_DB'],timeout=10)) as db,db:
+            db.row_factory=sqlite3.Row
+            db.execute('PRAGMA foreign_keys=ON')
+            scope=workspace_store.resolve_v1_scope(db,'personal',profile_id=env.get('CREW_AI_PROFILE','primary'),
+                actor_id=canonical_digest({'actor':'crew'}))
+            accept_turn(db,scope,TurnRequest(client_request_id=rid,mode='standard',user_text='Synthetic output'),existing_run_id=rid)
+            db.execute("""INSERT INTO analysis_runs(id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated)
+                VALUES (?,?,?,'personal',?,?,'completed',1,1)""",
+                (rid,rid,rid,json.dumps({'model':'small-test-model','content':'Synthetic output'}),'{}'))
+            agent_ledger.claim(db,rid,'export',{'fixture':True})
+            agent_ledger.complete(db,rid,'export',{'kind':'python','binding':{'name':'run_python',
+                'schema_digest':'2'*64,'permission_version':scope.permission_version},
+                'result':{'exit_code':0,'timed_out':False,'artifacts':[{'name':'verified.csv',
+                    'size':len(data),'sha256':sha256(data).hexdigest(),'data':base64.b64encode(data).decode()}]}})
+            prepared=asyncio.run(artifact_store.prepare(db,scope,rid))
+            artifact_store.commit(db,prepared)
+            return prepared[0][0]
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        artifact=executor.submit(seed_artifact).result(timeout=30)
     assert artifact.lifecycle=='ready'
     page.evaluate("""async id=>{
         const response=await fetch('/api/artifacts/'+id);
