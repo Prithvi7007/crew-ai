@@ -32,6 +32,11 @@ import workspace_store
 import skill_engine
 import agent_harness
 import task_state
+import capability_index
+import result_envelope
+import response_contract
+import artifact_store
+import memory_semantic
 from pathlib import Path
 from . import approval_store, grant_store, workflow, sufficiency, operations, progress as execution_progress
 
@@ -462,7 +467,14 @@ class Ports:
         remaining=max(0,self.capacity-tool_context.request_size(messages,schemas))//3
         budget=exposure.context_schema_budget(remaining,fraction=.25,bytes_per_token=3)
         candidates=self.mcp_skill_associations(view)
-        selection=exposure.select(view,state.get('query',self.req.content),budget,
+        discovery_query=state.get('query',self.req.content)
+        endpoint=os.getenv('CREW_MEMORY_EMBED_URL','').strip().rstrip('/')
+        embed_model=memory_semantic.model_name()
+        if view.tools and embed_model and capability_index.local_endpoint(endpoint):
+            if getattr(self,'lease',None):self.lease.park()
+            ranking=await capability_index.INDEX.rank(self.project,view,discovery_query,endpoint,embed_model)
+        else:ranking=capability_index.Ranking({},'lexical')
+        selection=exposure.select(view,discovery_query,budget,semantic_scores=ranking.scores,
             skill_hints={alias:row['hint'] for alias,row in candidates.items()})
         schemas+=list(selection.schemas)
         messages,report=tool_context.fit(messages,schemas,self.capacity,self.req.content,adaptive=True)
@@ -509,7 +521,10 @@ class Ports:
             messages=messages+[{'role':'assistant','content':final['text'],'tool_calls':calls}]
         answer=final['text'] if not pending else ''
         if not pending and final.get('done_reason')=='length':answer+='\n\n[Response reached the selected output limit.]'
-        model_evidence={**state['evidence'],'skill_model_exposure':agent_harness.skill_prompt_receipts(guidance),
+        model_evidence={**state['evidence'],'capability_discovery':{'method':ranking.method,
+            'eligible_count':len(view.tools),'offered_count':len(selection.selected_aliases),
+            'hidden_count':selection.hidden_count,'schema_bytes':selection.serialized_bytes,
+            'search_available':selection.search_available},'skill_model_exposure':agent_harness.skill_prompt_receipts(guidance),
             'mcp_skill_candidates':{alias:{k:v for k,v in row.items() if k!='hint'} for alias,row in candidates.items() if alias in selection.selected_aliases},
             'mcp_skill_hint_exposure':[{'alias':alias,**{k:candidates[alias][k] for k in ('name','version','sha256')}}
                                        for alias in selection.hinted_aliases]}
@@ -1094,9 +1109,9 @@ class Ports:
                     reason='model_unavailable';break
                 except (ValueError,TypeError,KeyError):reason='invalid_structured_review'
             if not accepted:
-                evidence['grounding_review']={'status':'recall_review_unavailable',
-                    'reason':reason,'attempts':attempt}
-                answer='I found recalled context, but could not reliably reconcile it with this request. I cannot verify the recalled details for this answer. Please retry.'
+                answer,review_status=response_contract.recall_review_fallback(answer,memory)
+                evidence['grounding_review']={'status':review_status,
+                    'reason':reason,'attempts':attempt,'verified_recall':False}
         decision=state.get('assessment') or {}
         if decision.get('mode') in ('operation_receipt','operation_exact') or decision.get('stop_reason')=='operation_unverified':
             # Preserve backend-rendered diagnostics and exact receipts, even
@@ -1120,6 +1135,11 @@ class Ports:
                  'load_s':round(t['load_duration']/1e9,3),'done_reason':state.get('done_reason'),'workflow':'langgraph-v2'}
         deferred=memory_queue.defer(self.req,evidence['memory']['mode'])
         capture=None if deferred else await memory_context.candidates(self.b,self.req,state['memory_revision'])
+        prepared_artifacts=[]
+        if state.get('run_ref_v1'):
+            with closing(self.b['db']()) as c:
+                scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
+                prepared_artifacts=await artifact_store.prepare(c,scope,self.run_id)
         with closing(self.b['db']()) as c,c:
             c.execute('BEGIN IMMEDIATE')
             committed=c.execute('SELECT * FROM run_commits WHERE run_id=?',(self.run_id,)).fetchone()
@@ -1154,6 +1174,16 @@ class Ports:
                 saved=memory_store.capture(c,self.req.project_id,cid,user_mid,capture['items'],self.req.content,capture['revision'])
                 evidence['memory'].update(saved=[{'id':m['id'],'key':m['key'],'text':m['text']} for m in saved],capture_s=capture['maintenance_s'],capture_metrics=capture['metrics'])
                 evidence['memory']['warnings']+=capture['warnings']
+            if state.get('run_ref_v1'):
+                scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
+                from crew_core.contracts import ObjectRef
+                evidence['result_envelopes']=[r.model_copy(update={'artifact_refs':tuple(
+                    ObjectRef(object_id=a.artifact_id,scope=a.scope,version=a.version,run_id=self.run_id)
+                    for a,_ in prepared_artifacts if a.source_result.object_id==r.result_id)}).model_dump(mode='json')
+                    for r in result_envelope.ledger_envelopes(c,scope,self.run_id)]
+            if prepared_artifacts:
+                artifact_store.commit(c,prepared_artifacts)
+                evidence['artifacts']=[artifact_store.public(a) for a,_ in prepared_artifacts]
             evidence['plan']={k:v for k,v in self.plan.items() if k!='history'}
             c.execute('INSERT INTO research_evidence VALUES (?,?)',(mid,json.dumps(evidence,ensure_ascii=False)))
             c.execute('INSERT INTO run_commits VALUES (?,?,?,?)',(self.run_id,cid,mid,json.dumps(metrics)))
@@ -1175,11 +1205,13 @@ async def events(gateway,req,plan,run_id,saver):
     gateway['chat_requests'][identifier]=entry
     try:
         yield {'type':'queued','request_id':identifier}
-        async with operations.InferenceLease(gateway['lock'],entry) as lease:
-            validate_files(gateway,req,plan)
-            with closing(gateway['db']()) as c:
-                server_ids={g.review.server_id for g in grant_store.list_grants(c,plan['project_id']) if g.review.active}
-            async with (open_catalogs(server_ids) if req.tool_mode=='auto' and server_ids else nullcontext(SimpleNamespace(snapshots=[],diagnostics=[]))) as manager:
+        validate_files(gateway,req,plan)
+        with closing(gateway['db']()) as c:
+            server_ids={g.review.server_id for g in grant_store.list_grants(c,plan['project_id']) if g.review.active}
+        # Catalog discovery is I/O, not GPU inference. Refresh reviewed
+        # snapshots before entering the inference lease.
+        async with (open_catalogs(server_ids) if req.tool_mode=='auto' and server_ids else nullcontext(SimpleNamespace(snapshots=[],diagnostics=[]))) as manager:
+            async with operations.InferenceLease(gateway['lock'],entry) as lease:
                 ports=Ports(gateway,req,plan,run_id,manager)
                 ports.lease=lease
                 graph=workflow.build(ports,saver)

@@ -492,6 +492,8 @@ import developer_gateway
 developer_gateway.install(app, globals())
 import research_api
 research_api.install(app, globals())
+import artifact_api
+artifact_api.install(app, globals())
 
 workspace_api.install(app, globals())
 mcp_write.install(app, globals())

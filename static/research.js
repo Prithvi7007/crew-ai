@@ -233,6 +233,32 @@
     }
     parent.append(details);
   }
+  function renderArtifacts(parent,evidence) {
+    parent.querySelector('.artifact-results')?.remove();
+    const artifacts=evidence.artifacts || [];
+    if(!Array.isArray(artifacts) || !artifacts.length)return;
+    const panel=node('section',undefined,'artifact-results');
+    panel.setAttribute('aria-label','Generated files');
+    panel.append(node('h3','Generated files'));
+    for(const item of artifacts) {
+      if(!item || typeof item.filename!=='string' || !/^[a-f0-9]{64}$/.test(item.artifact_id))continue;
+      const card=node('div',undefined,'artifact-card');
+      const text=node('div',undefined,'artifact-info');
+      text.append(node('strong',item.filename));
+      const ready=item.lifecycle==='ready' && Number.isSafeInteger(item.byte_size) && item.byte_size>0 && /^[a-f0-9]{64}$/.test(item.sha256);
+      text.append(node('small',ready?Math.ceil(item.byte_size/1024)+' KB · verified bytes':(item.availability_reason || 'File unavailable')));
+      card.append(text);
+      if(ready) {
+        const link=node('a','Download');
+        link.href=scoped('/api/artifacts/'+encodeURIComponent(item.artifact_id)+'/download');
+        link.download=item.filename;
+        link.setAttribute('aria-label','Download '+item.filename);
+        card.append(link);
+      }
+      panel.append(card);
+    }
+    if(panel.children.length>1)parent.append(panel);
+  }
   function renderPython(parent, result, running = false) {
     parent.querySelector('.python-running')?.remove();
     const details = node('details', undefined, 'python-result' + (running ? ' python-running' : ''));
@@ -367,12 +393,13 @@
       if(evidence.context)renderContext(parent,evidence.context);
       renderMemory(parent,evidence.memory);
       renderSources(parent, evidence);
+      renderArtifacts(parent,evidence);
       for (const result of evidence.python || []) renderPython(parent, result);
     },
     event(parent, item) {
       if (item.type === 'memory')renderMemory(parent,item.memory);
       if (item.type === 'context')renderContext(parent,item.allocation);
-      if (item.type === 'sources') renderSources(parent, item.evidence);
+      if (item.type === 'sources') {renderSources(parent,item.evidence);renderArtifacts(parent,item.evidence);}
       if (item.type === 'tool_start') renderPython(parent, {code: item.code,plugin:item.plugin}, true);
       if (item.type === 'tool_result') renderPython(parent, item.result);
     }

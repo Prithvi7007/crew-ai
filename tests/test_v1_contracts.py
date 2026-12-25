@@ -98,21 +98,22 @@ class PersistenceTests(unittest.TestCase):
         self.conn.execute("CREATE TABLE legacy_messages(id INTEGER PRIMARY KEY, content TEXT)")
         self.conn.execute("INSERT INTO legacy_messages VALUES(1,'synthetic')")
         self.conn.commit()
-        self.assertEqual(migrate(self.conn), 2)
+        self.assertEqual(migrate(self.conn), 3)
 
     def test_migration_twice_preserves_rows(self):
-        self.assertEqual(2, migrate(self.conn))
+        self.assertEqual(3, migrate(self.conn))
         self.assertEqual(self.conn.execute("SELECT * FROM legacy_messages").fetchall(), [(1, "synthetic")])
-        self.assertEqual(self.conn.execute("SELECT count(*) FROM bai_schema_migrations").fetchone()[0], 2)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM bai_schema_migrations").fetchone()[0], 3)
 
     def test_existing_v1_upgrade_preserves_original_checksum_and_accepted_run(self):
         first=accept_turn(self.conn,scope(),request())
         # Restore an exact v1 state: retain migration 1's recorded checksum and
         # all accepted rows, remove only migration 2's table and record.
+        self.conn.execute("DROP TABLE bai_artifacts")
         self.conn.execute("DROP TABLE bai_objectives")
-        self.conn.execute("DELETE FROM bai_schema_migrations WHERE migration_id=2")
+        self.conn.execute("DELETE FROM bai_schema_migrations WHERE migration_id>=2")
         self.conn.commit()
-        self.assertEqual(migrate(self.conn),2)
+        self.assertEqual(migrate(self.conn),3)
         self.assertEqual(first,accept_turn(self.conn,scope(),request()))
 
     def test_migration_checksum_conflict_blocks_without_mutation(self):

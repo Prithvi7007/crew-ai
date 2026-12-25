@@ -67,7 +67,9 @@ def _rank(query: str, tools, semantic_scores: Mapping[str, float] | None):
         semantic = scores.get(tool.alias)
         valid = type(semantic) in (int, float) and math.isfinite(semantic)
         lexical = len(words & _words(tool.name + " " + tool.description))
-        return (-int(valid), -semantic if valid else 0, -lexical, tool.alias)
+        exact=any(re.search(r"(?<![\w])"+re.escape(name)+r"(?![\w])",query,re.I)
+                  for name in (tool.alias,tool.name))
+        return (-int(exact), -int(valid), -semantic if valid else 0, -lexical, tool.alias)
     return sorted(tools, key=key)
 
 
@@ -75,7 +77,7 @@ def _select(view: RegistryView, query: str, budget_bytes: int,
             semantic_scores: Mapping[str, float] | None, *, allow_meta: bool) -> Exposure:
     if type(budget_bytes) is not int or budget_bytes < 0:
         raise ValueError("schema budget must be a nonnegative integer")
-    tools = tuple(view.tools)
+    tools = tuple(_rank(query,view.tools,semantic_scores))
     candidates = [(g, model_schema(g)) for g in tools]
     all_schemas = tuple(s for _, s in candidates)
     if schema_bytes(all_schemas) <= budget_bytes:
@@ -87,7 +89,7 @@ def _select(view: RegistryView, query: str, budget_bytes: int,
     used = schema_bytes(selected)
     aliases = []
     schemas_by_alias = {g.tool.alias: s for g, s in candidates}
-    for g in _rank(query, tools, semantic_scores):
+    for g in tools:
         schema = schemas_by_alias[g.tool.alias]
         # List serialization adds either brackets or ", " once per item.
         size = len(json.dumps(schema, ensure_ascii=False).encode()) + 2

@@ -120,3 +120,23 @@ def test_bai_home_actions_and_real_reasoning_mode(browser_page,ollama_control):
     page.locator("#send").click()
     expect(page.locator(".turn.assistant")).to_contain_text("Hello from the simulated local model",timeout=30000)
     assert ollama_control['calls'][-1].get('think') is True
+
+
+def test_bai_artifact_cards_use_backend_id_only(browser_page):
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.goto(base)
+    expect(page.locator("#send")).to_be_enabled()
+    artifact_id='1'*64
+    page.evaluate("""id => {
+      const parent=document.createElement('div');document.querySelector('#messages').append(parent);
+      CrewResearch.render(parent,{artifacts:[
+        {artifact_id:id,filename:'report.csv',byte_size:12,sha256:'2'.repeat(64),lifecycle:'ready',url:'http://127.0.0.1/private'},
+        {artifact_id:'3'.repeat(64),filename:'pending.pdf',lifecycle:'unavailable',availability_reason:'Verified bytes unavailable'},
+        {artifact_id:'https://example.com',filename:'unsafe',lifecycle:'ready',byte_size:1,sha256:'4'.repeat(64)}
+      ]});
+    }""",artifact_id)
+    expect(page.locator('.artifact-card')).to_have_count(2)
+    expect(page.locator('.artifact-card a')).to_have_count(1)
+    expect(page.locator('.artifact-card a')).to_have_attribute('href',f'/api/artifacts/{artifact_id}/download')
+    expect(page.locator('.artifact-card').nth(1)).to_contain_text('Verified bytes unavailable')

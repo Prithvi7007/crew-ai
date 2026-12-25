@@ -162,3 +162,13 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
 @media(forced-colors:active) {
   .reasoning-mode button[aria-pressed=true] {background:Highlight;color:HighlightText}
 }
+.artifact-results {display:grid;gap:10px;margin-top:22px}
+.artifact-results h3 {margin:0;font-size:14px;font-weight:650;color:var(--text)}
+.artifact-card {display:flex;gap:12px;align-items:center;justify-content:space-between;padding:13px 15px;
+  border:1px solid var(--functional-border);border-radius:13px;background:var(--panel)}
+.artifact-info {min-width:0;display:grid;gap:3px}
+.artifact-info strong {font-size:14px;overflow-wrap:anywhere}
+.artifact-info small {color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.artifact-card a {color:var(--accent-text);background:var(--accent);border-radius:8px;padding:9px 13px;
+  font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}
+.artifact-card a:hover {filter:brightness(.96)}

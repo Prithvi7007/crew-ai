@@ -33,7 +33,7 @@ class StartupMigrationTests(unittest.TestCase):
                 with TestClient(application):
                     with closing(sqlite3.connect(path)) as db:
                         self.assertEqual(db.execute("SELECT value FROM legacy").fetchone()[0],"synthetic")
-            self.assertEqual(worker_starts,[2,2])
+            self.assertEqual(worker_starts,[3,3])
 
     def test_startup_fails_closed_on_migration_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
