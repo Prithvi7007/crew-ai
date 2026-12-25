@@ -38,7 +38,7 @@ import response_contract
 import artifact_store
 import memory_semantic
 from pathlib import Path
-from . import approval_store, grant_store, workflow, sufficiency, operations, completion, progress as execution_progress
+from . import approval_store, grant_store, workflow, sufficiency, operations, completion, operation_projection, progress as execution_progress
 
 
 def enabled():
@@ -1311,6 +1311,10 @@ class Ports:
             if self.req.conversation_id:
                 workspace_store.owns(c,'conversation',cid,self.project)
                 assert_current_conversation(c,self.req,self.plan)
+            # Publish exact current-run action outcomes under the same fence and
+            # transaction as the answer. Model synthesis cannot omit a durable
+            # approval/dispatch outcome or promote acknowledgement into proof.
+            answer,evidence=operation_projection.publish(c,self.run_id,self.project,answer,evidence)
             c.execute('INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,updated=excluded.updated',
                       (cid,self.req.content.strip()[:65],self.req.model,time.time()))
             workspace_store.attach(c,'conversation',cid,self.project)

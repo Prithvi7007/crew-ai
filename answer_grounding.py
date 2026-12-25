@@ -680,8 +680,14 @@ def verify_section_receipt(answer,review,sources):
             report,_=response_contract.artifact_status_report(receipt['manifest'])
             if not response_contract.verify_artifact_status_report(report,receipt):return False
             expected+='\n\n'+report
+        anchors=rebuilt['anchors']
+        if 'operation_outcome_receipt' in review:
+            from engine_v2.operation_projection import verify_report
+            report,operation_anchors=verify_report(review['operation_outcome_receipt'],sources)
+            expected+='\n\n'+report
+            anchors=[*anchors,*operation_anchors]
         return (bool(rebuilt['sections']) and rebuilt['omitted']==0 and type(omitted) is int
-                and omitted>=0 and rebuilt['anchors']==review['anchors']
+                and omitted>=0 and anchors==review['anchors']
                 and rebuilt['sections']==review['sections'] and answer==expected)
     except (KeyError,TypeError,ValueError,AttributeError):return False
 

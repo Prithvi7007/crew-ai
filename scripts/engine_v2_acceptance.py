@@ -106,10 +106,14 @@ def main():
     mode.add_argument('--browser',action='store_true')
     mode.add_argument('--bridge-read',action='store_true')
     parser.add_argument('--thinking',choices=('standard','smart'),default='standard')
+    parser.add_argument('--omit-write-in-synthesis',action='store_true',
+                        help='Scripted regression: omit a known write result from model synthesis.')
     parser.add_argument('--lock-path',help='Existing shared inference lock; required for real model runs')
     parser.add_argument('--browser-executable',help='Optional installed Chromium executable for --browser')
     args=parser.parse_args()
     if args.live_qwen and not args.lock_path:parser.error('Live qualification requires the existing shared inference lock.')
+    if args.omit_write_in_synthesis and (args.live_qwen or args.browser or args.bridge_read):
+        parser.error('The omission regression is only for the scripted fixture.')
     if args.bridge_read:
         parser.error('In-product Development Bridge acceptance is retired in CREW AI 0.18. Use the synthetic connector acceptance instead.')
     root=Path(__file__).resolve().parents[1]
@@ -233,6 +237,11 @@ def main():
                     expected={'read_probe':token,'write_probe':write_token}.get(source['name'])
                     check(source['kind']=='mcp' and expected is not None and source['text']==expected,
                           'Synthesis did not receive the actual decoded connector evidence')
+                    if (args.omit_write_in_synthesis and source['name']=='write_probe'
+                            and any(r['name']=='read_probe' for r in rows)):
+                        # Reproduce the failure: the selected read is valid,
+                        # but the write receipt was never selected by the model.
+                        continue
                     sections.append({'text':'Fixture result: '+expected,'sources':[source['id']]})
                 yield terminal(json.dumps({'sections':sections,'next_read':''}),[])
                 return
@@ -390,6 +399,26 @@ def main():
                 verify_pending_write(restored,calls[write_start:],ledger(write),state,token)
                 decide(client,write,row,True)
                 result=wait(client,write,{'completed'})
+                # Record independent post-decision diagnostics even when
+                # the answer assertion fails. Never log arguments, prose, or
+                # fixture token values.
+                post_rows=ledger(write)
+                post_approvals=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+write)['approvals']
+                try:
+                    verify_completed_write(row,calls[write_start:],post_rows,state,token,write_token)
+                    effect_verified=True
+                except AssertionError:effect_verified=False
+                review=result['evidence'].get('grounding_review',{})
+                print('POST_DECISION_DIAGNOSTIC '+json.dumps({
+                    'state':result['state'],'effect_verified':effect_verified,
+                    'fixture_calls':[name for name,_ in calls[write_start:]],
+                    'mutations':state['mutations'],
+                    'ledger_states':[r['state'] for r in post_rows],
+                    'approval_states':[a['state'] for a in post_approvals],
+                    'answer_contains_receipt':write_token in result['response'],
+                    'anchor_contains_receipt':any(write_token in a['quote'] for a in review.get('anchors',[])),
+                    'operation_outcome_states':[r['status'] for r in result['evidence'].get('operation_outcome_receipt',{}).get('rows',[])],
+                },sort_keys=True),flush=True)
                 check(write_token in result['response'],'Model did not report the actual write receipt')
                 verify_synthesis(result,write_token)
                 verify_completed_write(row,calls[write_start:],ledger(write),state,token,write_token)

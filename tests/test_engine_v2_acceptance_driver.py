@@ -28,6 +28,19 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertIn('ENGINE_V2_ACCEPTANCE PASS mode=scripted-model/synthetic-connector',result.stdout)
 
 
+    @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('mcp','jsonschema','referencing','langgraph')),
+                         'Combined Engine V2 runtime dependencies not installed')
+    def test_scripted_model_omits_durable_write_result(self):
+        root=Path(__file__).resolve().parents[1]
+        result=subprocess.run([sys.executable,str(root/'scripts/engine_v2_acceptance.py'),
+                               '--omit-write-in-synthesis'],
+                              cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=150)
+        self.assertEqual(result.returncode,0,result.stdout)
+        self.assertIn('ENGINE_V2_ACCEPTANCE PASS mode=scripted-model/synthetic-connector',result.stdout)
+        self.assertIn('"effect_verified": true',result.stdout)
+        self.assertIn('"answer_contains_receipt": true',result.stdout)
+
+
 class MutationGateTests(unittest.TestCase):
     """A successful read is not evidence that a pending mutation ran."""
     @staticmethod
