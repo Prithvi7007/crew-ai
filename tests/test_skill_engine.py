@@ -41,7 +41,7 @@ def test_changed_disabled_or_symlinked_package(tmp_path):
 def test_bundled_registry():
     registry=Registry([Path(__file__).resolve().parents[1]/'skills'],'personal')
     assert registry.get('evidence-research').activate()['sha256']
-    assert len(registry.metadata())==15
+    assert len(registry.metadata())==16
     assert {'data-analysis','evidence-research','software-delivery'} <= {s['name'] for s in registry.metadata()}
 
 def test_compact_skill_context_respects_budget_and_scope(tmp_path):

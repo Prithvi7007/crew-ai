@@ -48,8 +48,8 @@
     },
     {
       "name": "whatsapp",
-      "version": "1.0.0",
-      "sha256": "4c940d5bbd9ac9e89c1d708b49ad9ca88d53c4681627218dc0b7870c21d45cb9",
+      "version": "1.1.0",
+      "sha256": "026f4365e50e9be4f4f278e0f1d019f875ac3e76bae0da7f1a140f789ad2c3d8",
       "enabled": true,
       "projects": [
         "*"
@@ -83,36 +83,9 @@
       ]
     },
     {
-      "name": "bat-analytics",
-      "version": "1.0.0",
-      "sha256": "27cf5eaf11e41b2f44cdc076a0fe0ff7692399ec917772a84dfd4d3fe2f74119",
-      "enabled": true,
-      "projects": [
-        "*"
-      ]
-    },
-    {
-      "name": "docling",
-      "version": "1.0.0",
-      "sha256": "1fc182cd5ac9bc6dd05a3852efae8c39a6bf4743aaa17ac2c38d560978843cd2",
-      "enabled": true,
-      "projects": [
-        "*"
-      ]
-    },
-    {
       "name": "google-maps",
       "version": "1.0.0",
       "sha256": "48cdf8a6fb11cfda4552001462eb2903acc05d11bebfc8f9266d9672f2314dc1",
-      "enabled": true,
-      "projects": [
-        "*"
-      ]
-    },
-    {
-      "name": "microsoft-learn",
-      "version": "1.0.0",
-      "sha256": "2dc9534679e2bb845294fd90b01da8ac00c7b6f5507d95c4f56557e36ad1abc6",
       "enabled": true,
       "projects": [
         "*"
@@ -131,6 +104,42 @@
       "name": "rea-investigation",
       "version": "1.0.0",
       "sha256": "383fa262cca5cc62277b8e903bc24313330e02f93cdb743d71b3d7b317c42162",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "bat-analytics",
+      "version": "1.1.0",
+      "sha256": "1f0d8cc5edfe3516d2a454d0282960079ab8aac5131db113b541f7aa2a7f798e",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "docling",
+      "version": "1.1.0",
+      "sha256": "b0058a8d8c808bb7d5ff3141323face3ea47d30567bb1f0ffe9fb1492ba6b216",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "microsoft-learn",
+      "version": "1.1.0",
+      "sha256": "90caed16135d291473350a711b9786681f7041e679c903c2111b2fc746f746c3",
+      "enabled": true,
+      "projects": [
+        "*"
+      ]
+    },
+    {
+      "name": "n8n",
+      "version": "1.0.0",
+      "sha256": "d61e818addd2477bfb639f42469532d47c27650d63ddf5e94951e99bced0cc81",
       "enabled": true,
       "projects": [
         "*"

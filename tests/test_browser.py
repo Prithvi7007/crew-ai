@@ -555,7 +555,9 @@ def test_skills_tools_inventory_project_catalog(browser_page,width):
             'kind':'mcp','status':'reviewed','connections':[{'server_id':'fixture-flight',
             'live':True,'tools':[flight_tool]}]}
     docling={'name':'docling','version':'1.0.0','description':'Parse documents',
-             'kind':'mcp','status':'unbound','connections':[]}
+             'kind':'mcp','status':'not_connected','connections':[],
+             'expected_tools':21,'setup_endpoint':'https://docling.cadacrew.fun/mcp',
+             'setup_hint':'Use the existing Docling bearer credential.'}
     page.route('**/api/engine-v2/status',lambda route:route.fulfill(json={
         'enabled':True,'available':True,'default':'v2','workflow_version':'fixture'}))
     page.route('**/api/engine-v2/catalog?*',lambda route:route.fulfill(json={
@@ -579,10 +581,12 @@ def test_skills_tools_inventory_project_catalog(browser_page,width):
     search.fill('docling')
     expect(panel.locator('.skill-card')).to_have_count(1)
     panel.locator('.skill-card summary').click()
-    expect(panel.locator('.skill-status')).to_have_text('Awaiting connector binding')
+    expect(panel.locator('.skill-status')).to_have_text('Not connected')
     panel.get_by_role('button',name='Connect a tool',exact=True).click()
     expect(panel.locator('#mcp-add')).to_have_attribute('open','')
     expect(panel.locator('#mcp-endpoint')).to_be_visible()
+    expect(panel.locator('#mcp-endpoint')).to_have_value('https://docling.cadacrew.fun/mcp')
+    expect(panel.locator('.skill-body')).to_contain_text('21 catalogued tools · no current tool access')
     assert panel.evaluate('el=>el.scrollWidth <= el.clientWidth + 1')
     panel.locator('[data-close="plugin-dialog"]').click()
     expect(panel).not_to_be_visible()
