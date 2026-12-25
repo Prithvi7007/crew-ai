@@ -13,6 +13,8 @@ import research_chat
 import execution_policy
 import research_store
 import workspace_store
+import knowledge_store
+import trigger_engine
 
 
 def install(app, gateway):
@@ -39,7 +41,25 @@ def install(app, gateway):
     async def files(project_id: str | None = None):
         with closing(gateway['db']()) as c:
             workspace_store.project(c,project_id)
-            return [dict(r) for r in c.execute('SELECT id,name,size,created FROM research_files f WHERE '+workspace_store.scope('file','f')+' ORDER BY created DESC',(workspace_store.key(project_id),))]
+            scope=workspace_store.host_v1_scope(c,workspace_store.key(project_id),gateway['USERNAME'])
+            indexed={row['file_id']:row for row in knowledge_store.list_indexed(c,scope)}
+            return [{**dict(r),'knowledge':indexed.get(r['id'])} for r in c.execute(
+                'SELECT id,name,size,created FROM research_files f WHERE '+workspace_store.scope('file','f')+' ORDER BY created DESC',(workspace_store.key(project_id),))]
+
+    @app.post('/api/files/{identifier}/index', dependencies=dependencies)
+    async def index(identifier:str,project_id:str|None=None):
+        with closing(gateway['db']()) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            scope=workspace_store.host_v1_scope(c,workspace_store.key(project_id),gateway['USERNAME'])
+            return knowledge_store.index(c,scope,identifier)
+
+    @app.delete('/api/files/{identifier}/index', dependencies=dependencies)
+    async def unindex(identifier:str,project_id:str|None=None):
+        with closing(gateway['db']()) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            scope=workspace_store.host_v1_scope(c,workspace_store.key(project_id),gateway['USERNAME'])
+            knowledge_store.invalidate(c,scope,identifier)
+        return Response(status_code=204)
 
     @app.post('/api/files', dependencies=dependencies)
     async def upload(request: Request, name: str, project_id: str | None = None):
@@ -57,6 +77,8 @@ def install(app, gateway):
             workspace_store.project(c,project_id)
             result=research_store.put(c, name, bytes(data), chunks)
             workspace_store.attach(c,'file',result['id'],project_id)
+            scope=workspace_store.host_v1_scope(c,workspace_store.key(project_id),gateway['USERNAME'])
+            trigger_engine.emit(c,scope,'file_ready',result['id'],'v1')
             return result
 
     @app.get('/api/files/{identifier}', dependencies=dependencies)

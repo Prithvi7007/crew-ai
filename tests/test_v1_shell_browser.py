@@ -152,3 +152,31 @@ def test_bai_artifact_cards_use_backend_id_only(browser_page):
     expect(page.locator('.artifact-card a')).to_have_count(1)
     expect(page.locator('.artifact-card a')).to_have_attribute('href',f'/api/artifacts/{artifact_id}/download')
     expect(page.locator('.artifact-card').nth(1)).to_contain_text('Verified bytes unavailable')
+
+
+def test_bai_file_knowledge_and_local_inbox(browser_page):
+    """Real authenticated API, synthetic document, actual button and state changes."""
+    from playwright.sync_api import expect
+    page,base=browser_page
+    page.goto(base)
+    expect(page.locator('#send')).to_be_enabled()
+    page.locator('#activity-open').click()
+    expect(page.locator('#inbox-list')).to_contain_text('No notifications.')
+    page.get_by_role('button',name='Turn on notifications: File ready').click()
+    expect(page.get_by_role('button',name='Turn off notifications: File ready')).to_be_visible()
+    page.keyboard.press('Escape')
+    page.locator('#files-open').click()
+    expect(page.locator('#file-picker')).to_be_enabled()
+    page.locator('#file-picker').set_input_files({'name':'knowledge-fixture.txt','mimeType':'text/plain','buffer':b'forecast demand 88000'})
+    expect(page.get_by_role('checkbox',name='Use knowledge-fixture.txt')).to_be_checked()
+    page.get_by_role('button',name='Add to knowledge: knowledge-fixture.txt').click()
+    expect(page.get_by_role('button',name='Remove from knowledge: knowledge-fixture.txt')).to_be_visible()
+    page.get_by_role('button',name='Remove from knowledge: knowledge-fixture.txt').click()
+    expect(page.get_by_role('button',name='Add to knowledge: knowledge-fixture.txt')).to_be_visible()
+    page.keyboard.press('Escape')
+    page.locator('#activity-open').click()
+    expect(page.locator('#inbox-list')).to_contain_text('File ready')
+    page.get_by_role('button',name='Mark read',exact=True).click()
+    expect(page.locator('#inbox-list')).to_contain_text('Read')
+    page.get_by_role('button',name='Turn off notifications: File ready').click()
+    expect(page.get_by_role('button',name='Turn on notifications: File ready')).to_be_visible()

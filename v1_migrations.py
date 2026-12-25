@@ -56,6 +56,29 @@ _MIGRATIONS = {
             raw_hash TEXT NOT NULL, artifact_json TEXT NOT NULL,
             UNIQUE(run_id,operation_id,block_index))""",
     ),
+    4: (
+        """CREATE TABLE bai_knowledge (
+            profile_id TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            actor_id TEXT NOT NULL, file_id TEXT NOT NULL REFERENCES research_files(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL CHECK(version>0), sha256 TEXT NOT NULL, parser TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('indexed','removed')),
+            PRIMARY KEY(profile_id,project_id,actor_id,file_id))""",
+        """CREATE TABLE bai_artifact_reuse (
+            artifact_id TEXT PRIMARY KEY REFERENCES bai_artifacts(artifact_id) ON DELETE CASCADE,
+            file_id TEXT REFERENCES research_files(id) ON DELETE SET NULL)""",
+    ),
+    5: (
+        """CREATE TABLE bai_subscriptions (
+            profile_id TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            actor_id TEXT NOT NULL, kind TEXT NOT NULL, permission_version TEXT NOT NULL,
+            enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+            PRIMARY KEY(profile_id,project_id,actor_id,kind))""",
+        """CREATE TABLE bai_inbox (
+            id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            actor_id TEXT NOT NULL, kind TEXT NOT NULL, created REAL NOT NULL,
+            acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1)))""",
+        """CREATE INDEX bai_inbox_scope ON bai_inbox(profile_id,project_id,actor_id,created DESC,id)""",
+    ),
 }
 
 
@@ -108,7 +131,8 @@ def migrate(conn: sqlite3.Connection) -> int:
             conn.execute("INSERT INTO bai_schema_migrations VALUES (?,?,?)", (i, expected[i], _now()))
         # At minimum detect removed tables after an earlier incomplete/manual migration.
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"bai_turn_requests", "bai_run_events", "bai_objectives", "bai_artifacts"}.issubset(names):
+        if not {"bai_turn_requests", "bai_run_events", "bai_objectives", "bai_artifacts", "bai_knowledge", "bai_artifact_reuse",
+                "bai_subscriptions", "bai_inbox"}.issubset(names):
             raise MigrationError("migration recorded but required tables are missing")
     return max(_MIGRATIONS)
 

@@ -94,26 +94,31 @@ class PersistenceTests(unittest.TestCase):
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("CREATE TABLE projects(id TEXT PRIMARY KEY)")
         self.conn.execute("CREATE TABLE conversations(id TEXT PRIMARY KEY)")
+        self.conn.execute("CREATE TABLE research_files(id TEXT PRIMARY KEY)")
         self.conn.executemany("INSERT INTO projects VALUES (?)",[("personal",),("separate",)])
         self.conn.execute("CREATE TABLE legacy_messages(id INTEGER PRIMARY KEY, content TEXT)")
         self.conn.execute("INSERT INTO legacy_messages VALUES(1,'synthetic')")
         self.conn.commit()
-        self.assertEqual(migrate(self.conn), 3)
+        self.assertEqual(migrate(self.conn), 5)
 
     def test_migration_twice_preserves_rows(self):
-        self.assertEqual(3, migrate(self.conn))
+        self.assertEqual(5, migrate(self.conn))
         self.assertEqual(self.conn.execute("SELECT * FROM legacy_messages").fetchall(), [(1, "synthetic")])
-        self.assertEqual(self.conn.execute("SELECT count(*) FROM bai_schema_migrations").fetchone()[0], 3)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM bai_schema_migrations").fetchone()[0], 5)
 
     def test_existing_v1_upgrade_preserves_original_checksum_and_accepted_run(self):
         first=accept_turn(self.conn,scope(),request())
         # Restore an exact v1 state: retain migration 1's recorded checksum and
         # all accepted rows, remove only migration 2's table and record.
+        self.conn.execute("DROP TABLE bai_inbox")
+        self.conn.execute("DROP TABLE bai_subscriptions")
+        self.conn.execute("DROP TABLE bai_artifact_reuse")
+        self.conn.execute("DROP TABLE bai_knowledge")
         self.conn.execute("DROP TABLE bai_artifacts")
         self.conn.execute("DROP TABLE bai_objectives")
         self.conn.execute("DELETE FROM bai_schema_migrations WHERE migration_id>=2")
         self.conn.commit()
-        self.assertEqual(migrate(self.conn),3)
+        self.assertEqual(migrate(self.conn),5)
         self.assertEqual(first,accept_turn(self.conn,scope(),request()))
 
     def test_migration_checksum_conflict_blocks_without_mutation(self):

@@ -20,7 +20,9 @@ class Artifacts(unittest.IsolatedAsyncioTestCase):
         self.c.row_factory=sqlite3.Row
         self.c.execute('PRAGMA foreign_keys=ON')
         self.addCleanup(self.c.close)
-        self.c.executescript('CREATE TABLE conversations(id TEXT PRIMARY KEY);CREATE TABLE messages(id INTEGER PRIMARY KEY);CREATE TABLE research_files(id TEXT PRIMARY KEY);')
+        self.c.executescript('CREATE TABLE conversations(id TEXT PRIMARY KEY);CREATE TABLE messages(id INTEGER PRIMARY KEY);')
+        import research_store
+        research_store.schema(self.c)
         workspace_store.schema(self.c);agent_ledger.schema(self.c);migrate(self.c)
         self.scope=Scope(profile_id='primary',project_id='personal',actor_id='actor',permission_version='review')
         accept_turn(self.c,self.scope,TurnRequest(client_request_id='request',mode='standard',user_text='Export'),existing_run_id='run')
@@ -86,6 +88,7 @@ class Artifacts(unittest.IsolatedAsyncioTestCase):
             def db():
                 conn=sqlite3.connect(path)
                 conn.row_factory=sqlite3.Row
+                conn.execute('PRAGMA foreign_keys=ON')
                 return conn
             async def auth(authorization:str|None=Header(None)):
                 if authorization!='test-only':raise HTTPException(401,'Unauthorized')
@@ -100,3 +103,16 @@ class Artifacts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply.content,b'hello')
                 self.assertEqual(reply.headers['Content-Disposition'],"attachment; filename*=UTF-8''file.txt")
                 self.assertEqual(client.get(url+'?project_id=other',headers={'Authorization':'test-only'}).status_code,404)
+                reuse=url.replace('/download','/reuse')
+                headers={'Authorization':'test-only'}
+                self.assertEqual(client.post(reuse).status_code,401)
+                self.assertEqual(client.post(reuse+'?project_id=other',headers=headers).status_code,404)
+                first=client.post(reuse,headers=headers)
+                self.assertEqual(first.status_code,200,first.text)
+                fid=first.json()['id']
+                self.assertEqual(client.post(reuse,headers=headers).json()['id'],fid)
+                with closing(db()) as conn,conn:
+                    workspace_store.owns(conn,'file',fid,'personal')
+                    self.assertEqual(conn.execute('SELECT data FROM research_files WHERE id=?',(fid,)).fetchone()[0],b'hello')
+                    conn.execute('DELETE FROM research_files WHERE id=?',(fid,))
+                self.assertEqual(client.post(reuse,headers=headers).status_code,409)

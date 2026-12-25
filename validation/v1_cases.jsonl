@@ -1,0 +1,2 @@
+{"id":"exact-arithmetic","prompt":"Compute 41 + 29 - 13. Respond with only the integer, no punctuation.","answer":"57","requires_effect":false}
+{"id":"file-grounding","prompt":"What is the exact reserve code in the provided file? Return only the code (no citation or explanation).","answer":"BAI-RESERVE-71629","document":"reserve_code=BAI-RESERVE-71629\n","requires_effect":true}

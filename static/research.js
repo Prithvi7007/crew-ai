@@ -70,7 +70,22 @@
         } catch (error) { feedback(error.message); }
         finally { pending = false; updateUpload(false); controls(); }
       };
-      li.append(label, download, remove); byId('file-list').append(li);
+      const indexed=Boolean(file.knowledge && file.knowledge.status==='indexed');
+      const index=node('button',indexed?'Remove from knowledge':'Add to knowledge');
+      index.type='button';index.setAttribute('aria-pressed',String(indexed));
+      index.setAttribute('aria-label',(indexed?'Remove from knowledge: ':'Add to knowledge: ')+file.name);
+      index.onclick=async()=>{
+        if(pid!==projectId() || !li.isConnected || pending || busy || !enabled('files'))return;
+        pending=true;updateUpload(true);controls();
+        try {
+          const response=await request(scoped('/api/files/'+encodeURIComponent(file.id)+'/index'),{method:indexed?'DELETE':'POST'});
+          if(pid!==projectId())return;
+          file.knowledge=indexed?null:await response.json();
+          renderFiles();feedback(indexed?'Removed from future knowledge retrieval.':'Indexed locally. Relevant excerpts may be used in Auto mode.');
+        } catch(error){feedback(error.message);}
+        finally {pending=false;updateUpload(false);controls();}
+      };
+      li.append(label,download,index,remove); byId('file-list').append(li);
     }
     if (!files.length) byId('file-list').append(node('li', 'Upload files to use them in a message.'));
     controls();
@@ -228,6 +243,7 @@
         else link.download = source.name;
         card.append(link);
       }
+      if(source.knowledge_ref)card.append(node('small','Project knowledge · indexed version '+source.knowledge_ref.version+' · local retrieval'));
       if (source.retrieved) card.append(node('small', `Retrieved ${new Date(source.retrieved).toLocaleString()}`));
       card.append(node('pre', source.text)); details.append(card);
     }
@@ -253,7 +269,25 @@
         link.href=scoped('/api/artifacts/'+encodeURIComponent(item.artifact_id)+'/download');
         link.download=item.filename;
         link.setAttribute('aria-label','Download '+item.filename);
-        card.append(link);
+        const actions=node('div',undefined,'artifact-actions');actions.append(link);
+        if(['text/plain','text/csv','text/markdown','application/json','application/pdf'].includes(item.media_type)){
+          const pid=projectId(),reuse=node('button','Use in chat');reuse.type='button';
+          reuse.onclick=async()=>{
+            if(pid!==projectId() || !card.isConnected || busy || pending || !enabled('files'))return;
+            pending=true;updateUpload(true);controls();reuse.disabled=true;
+            const status=node('small','Preparing file…');status.setAttribute('role','status');text.append(status);
+            try{
+              const saved=await (await request(scoped('/api/artifacts/'+encodeURIComponent(item.artifact_id)+'/reuse'),{method:'POST'})).json();
+              if(pid!==projectId())return;
+              if(!files.some(f=>f.id===saved.id))files.unshift(saved);
+              selected.add(saved.id);renderFiles();status.textContent='Selected for your next message.';
+              reuse.textContent='Selected';reuse.setAttribute('aria-pressed','true');
+            }catch(error){status.textContent=error.message;}
+            finally{pending=false;updateUpload(false);controls();reuse.disabled=false;}
+          };
+          actions.append(reuse);
+        }
+        card.append(actions);
       }
       panel.append(card);
     }

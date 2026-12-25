@@ -406,7 +406,52 @@
     } catch(e){if(own===epoch){if($('runs-dialog').open)error('runs-error',e);else if(view)ui.status(e.message);}}
     finally {polling=false;}
   }
-  $('runs-open').onclick=()=>{if($('tasks-dialog').open)$('tasks-dialog').close();$('runs-error').textContent='';$('run-list').replaceChildren();listSignature='';$('runs-dialog').showModal();poll(true);};
+  let inboxSequence=0;
+  async function refreshInbox(){
+    const pid=project.id,seq=++inboxSequence;
+    const current=()=>seq===inboxSequence && pid===project.id && $('runs-dialog').open;
+    $('inbox-settings').replaceChildren();$('inbox-list').replaceChildren();
+    $('inbox-feedback').textContent='Loading notifications…';
+    try {
+      const data=await json(url('/api/activity/inbox',pid));
+      if(!current())return;
+      $('inbox-feedback').textContent='';
+      const labels={file_ready:'File ready',job_completed:'Provider job reported a terminal state'};
+      for(const item of data.subscriptions || []){
+        if(!Object.hasOwn(labels,item.kind))continue;
+        const row=node('div');row.className='inbox-row';
+        const label=node('span',labels[item.kind]+(item.paused?' · Review needed':''));
+        const button=node('button',item.paused?'Review & resume':item.enabled?'Turn off':'Turn on');
+        button.type='button';button.setAttribute('aria-label',button.textContent+' notifications: '+labels[item.kind]);
+        button.onclick=async()=>{
+          if(!current())return;
+          button.disabled=true;
+          try {await json(url('/api/activity/subscriptions/'+item.kind,pid),send('POST',{enabled:item.paused||!item.enabled}));if(current())await refreshInbox();}
+          catch(e){if(current())$('inbox-feedback').textContent=e.message;}
+          finally{button.disabled=false;}
+        };
+        row.append(label,button);$('inbox-settings').append(row);
+      }
+      for(const n of data.notifications || []){
+        if(!Object.hasOwn(labels,n.kind)||!/^[a-f0-9]{64}$/.test(n.id))continue;
+        const row=node('div');row.className='inbox-row';
+        row.append(node('span',labels[n.kind]+' · '+new Date(n.created*1000).toLocaleString()));
+        if(!n.acknowledged){
+          const ack=node('button','Mark read');ack.type='button';
+          ack.onclick=async()=>{
+            if(!current())return;ack.disabled=true;
+            try{await ui.api(url('/api/activity/inbox/'+n.id+'/ack',pid),{method:'POST'});if(current())await refreshInbox();}
+            catch(e){if(current())$('inbox-feedback').textContent=e.message;}
+            finally{ack.disabled=false;}
+          };row.append(ack);
+        }else row.append(node('small','Read'));
+        $('inbox-list').append(row);
+      }
+      if(!$('inbox-list').children.length)$('inbox-list').append(node('p','No notifications.'));
+    }catch(e){if(current())$('inbox-feedback').textContent=e.message;}
+  }
+
+  $('runs-open').onclick=()=>{if($('tasks-dialog').open)$('tasks-dialog').close();$('runs-error').textContent='';$('run-list').replaceChildren();listSignature='';$('runs-dialog').showModal();poll(true);refreshInbox();};
   $('runs-compare').onclick=async()=>{
     if(compared.size!==2){$('runs-error').textContent='Select exactly two runs to compare.';return;}
     const own=epoch;
