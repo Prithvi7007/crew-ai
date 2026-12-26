@@ -218,7 +218,7 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
 .welcome-identity .welcome-mark {width:44px;height:44px;border-radius:13px;margin:0;font-size:24px;box-shadow:none}
 .welcome h1 {font-size:clamp(30px,4.4vw,53px);font-weight:650;line-height:1.1;letter-spacing:-2.3px;margin:0 0 12px;max-width:16ch}
 .welcome p.welcome-description {font-size:16px;line-height:1.55;margin:0 0 26px;max-width:55ch}
-.home-actions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 245px),1fr));gap:12px}
+.home-actions {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .home-actions button {text-align:left;display:grid;grid-template-columns:1fr auto;align-content:start;align-items:start;gap:13px 4px;min-height:132px;padding:18px;border:1px solid var(--border);background:var(--panel);border-radius:17px;position:relative;box-shadow:0 2px 8px rgb(0 0 0 / 04%)}
 .home-actions button:hover {border-color:var(--accent);background:var(--raised)}
 .task-icon {display:grid;place-items:center;width:38px;height:38px;border-radius:10px;color:var(--accent);background:var(--raised);font-size:27px;line-height:1;grid-column:1}

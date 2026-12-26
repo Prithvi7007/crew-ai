@@ -125,7 +125,13 @@ def test_bai_home_actions_and_real_reasoning_mode(browser_page,ollama_control):
     page.locator("#prompt").fill("Preserve draft")
     page.locator("#home-create").click()
     expect(page.locator("#prompt")).to_have_value("Preserve draft")
-    page.locator("#home-create").click(position={"x": 3, "y": 3})
+    # Click the button's own padding, not a rounded-off corner or a child.
+    create = page.locator("#home-create")
+    assert create.evaluate("""el => {
+      const r=el.getBoundingClientRect();
+      return document.elementFromPoint(r.left+13,r.top+13)===el;
+    }""")
+    create.click(position={"x": 12, "y": 12})
     expect(page.locator("#prompt")).to_have_value("Preserve draft")
     page.locator("#home-files").click()
     expect(page.locator("#files-dialog")).to_be_visible()
@@ -285,8 +291,10 @@ def test_product_home_layout_has_task_cards_and_visible_composer(browser_page,th
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert page.locator("#send").evaluate("el => el.getBoundingClientRect().bottom <= window.innerHeight")
     assert page.locator(".composer").evaluate("el => el.getBoundingClientRect().height < innerHeight")
-    if width>=1440:
+    if width>=1024:
         assert page.locator(".home-actions").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")==3
+        assert cards.last.evaluate("""el => el.getBoundingClientRect().bottom <= document.querySelector('#messages').getBoundingClientRect().bottom+1""")
+    if width>=1440:
         assert page.locator(".composer").evaluate("el => el.getBoundingClientRect().bottom < window.innerHeight - 10")
     if width<=800:
         for card in cards.all():
