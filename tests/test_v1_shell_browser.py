@@ -125,6 +125,8 @@ def test_bai_home_actions_and_real_reasoning_mode(browser_page,ollama_control):
     page.locator("#prompt").fill("Preserve draft")
     page.locator("#home-create").click()
     expect(page.locator("#prompt")).to_have_value("Preserve draft")
+    page.locator("#home-create").click(position={"x": 3, "y": 3})
+    expect(page.locator("#prompt")).to_have_value("Preserve draft")
     page.locator("#home-files").click()
     expect(page.locator("#files-dialog")).to_be_visible()
     page.keyboard.press("Escape")

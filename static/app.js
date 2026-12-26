@@ -406,9 +406,6 @@ $('new').onclick = () => {
   refreshHistory().catch(error => status(error.message));
   $('prompt').focus();
 };
-$('messages').addEventListener('click', event => {
-  if (event.target.dataset.prompt) $('prompt').value = event.target.dataset.prompt;
-});
 // Public product names are presentation-only; API payloads retain exact provider IDs.
 const publicModelNames=new Map([['qwen4:latest','M3'],['qwen4','M3']]);
 function modelDisplayName(id) {
