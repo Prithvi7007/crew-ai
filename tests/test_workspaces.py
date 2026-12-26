@@ -87,6 +87,33 @@ def test_personal_migration_project_membership_and_cascade(client):
     with closing(a.db()) as db:assert db.execute('PRAGMA foreign_key_check').fetchall()==[]
 
 
+
+def test_delete_waits_for_terminal_worker_cleanup_without_cancelling(client):
+    c,_=client
+    pid=project(c)
+    run=wait(c,submit(c,pid),pid)
+    # Emulate the deterministic interval between durable terminal state and
+    # removal of the request entry. No actual network/provider operation.
+    key='analysis-'+run['id']
+    async def install_cleanup():
+        manager=a.app.state.analysis_runs
+        existing=manager.tasks.get(run['id'])
+        if existing is not None:
+            await asyncio.shield(existing)
+        began=asyncio.Event()
+        async def cleanup():
+            began.set()
+            await asyncio.sleep(.05)
+            a.chat_requests.pop(key,None)
+        task=asyncio.create_task(cleanup())
+        a.chat_requests[key]={'id':key,'kind':'analysis','project_id':pid,
+                              'task':task,'owns_slot':False}
+        await began.wait()
+    c.portal.call(install_cleanup)
+    assert c.delete('/api/projects/'+pid).status_code==204
+    assert key not in a.chat_requests
+
+
 def test_snapshot_idempotency_resume_and_comparison(client):
     c,calls=client;p=project(c)
     assert c.patch('/api/projects/'+p,json={'instructions':'Use weekly seasonality'}).status_code==200

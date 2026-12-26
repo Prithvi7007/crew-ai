@@ -1,4 +1,5 @@
 """Authenticated project preferences, plugin catalog and immutable execution plans."""
+import asyncio
 import hashlib
 import json
 import re
@@ -269,6 +270,20 @@ def install(app,gateway):
     @app.delete('/api/projects/{identifier}',dependencies=protected)
     async def delete(identifier:str):
         if identifier=='personal':raise HTTPException(409,'Personal is the default workspace. Delete its files and chats individually.')
+        # A durable terminal result can become visible before its background
+        # graph releases the inference entry/checkpointer. Let only those known
+        # terminal workers finish; never wait for or delete active work.
+        with closing(gateway['db']()) as c:
+            store.project(c,identifier)
+            terminal={'analysis-'+r[0] for r in c.execute(
+                "SELECT id FROM analysis_runs WHERE project_id=? AND state IN ('completed','failed','cancelled','interrupted')",(identifier,))}
+        settling=[entry['task'] for entry in gateway['chat_requests'].values()
+                  if entry.get('kind')=='analysis' and entry.get('id') in terminal
+                  and store.key(entry.get('project_id'))==identifier
+                  and isinstance(entry.get('task'),asyncio.Task) and not entry['task'].done()]
+        if settling:await asyncio.wait(settling,timeout=2)
+        # Recheck live work in the deletion transaction, including requests
+        # that arrived while settling. Timeout remains the existing 409 path.
         with closing(gateway['db']()) as c,c:
             store.project(c,identifier)
             active=c.execute("SELECT 1 FROM analysis_runs WHERE project_id=? AND state IN ('queued','running','awaiting_approval')",(identifier,)).fetchone()

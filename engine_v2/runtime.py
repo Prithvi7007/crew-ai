@@ -527,7 +527,8 @@ class Ports:
         # Context-derived exposure, not a fixed tool count. No private routing
         # depends on words or categories in the user prompt.
         messages,report=tool_context.fit(prompt,schemas,self.capacity,self.req.content,adaptive=True)
-        remaining=max(0,self.capacity-tool_context.request_size(messages,schemas))//3
+        prompt_bytes=tool_context.request_size(messages,schemas)
+        remaining=max(0,self.capacity-prompt_bytes)//3
         budget=exposure.context_schema_budget(remaining,fraction=.25,bytes_per_token=3)
         candidates=self.mcp_skill_associations(view)
         discovery_query=state.get('query',self.req.content)
@@ -538,7 +539,7 @@ class Ports:
             ranking=await capability_index.INDEX.rank(self.project,view,discovery_query,endpoint,embed_model)
         else:ranking=capability_index.Ranking({},'lexical')
         selection=exposure.select(view,discovery_query,budget,semantic_scores=ranking.scores,
-            skill_hints={alias:row['hint'] for alias,row in candidates.items()})
+            prompt_bytes=None if repairing else prompt_bytes,skill_hints={alias:row['hint'] for alias,row in candidates.items()})
         schemas+=list(selection.schemas)
         messages,report=tool_context.fit(messages,schemas,self.capacity,self.req.content,adaptive=True)
         if not report['fits']:
@@ -572,7 +573,11 @@ class Ports:
             return {**counters,'evidence':evidence,'pending':[],'answer':assessment['answer'],
                     'done_reason':'coverage_model_unavailable'}
         if final is None:raise ValueError('Model returned no final turn')
-        if isinstance(final.get('model_trace'),dict):writer({'type':'model_trace',**final['model_trace']})
+        if isinstance(final.get('model_trace'),dict):
+            writer({'type':'model_trace',**final['model_trace'],'native_schema_exposure':{
+                'prompt_bytes_before_native':prompt_bytes,'native_schema_bytes':selection.serialized_bytes,
+                'selected':len(selection.selected_aliases),'hidden':selection.hidden_count,
+                'search_available':selection.search_available}})
         generation=state['generation']+1
         metrics={k:v+final['metrics'].get(k,0) for k,v in state['metrics'].items()}
         calls=final['tool_calls'] or []
