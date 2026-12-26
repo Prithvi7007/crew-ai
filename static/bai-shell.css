@@ -193,3 +193,85 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
 .response-actions[hidden] {display:none}
 .response-actions button {min-height:36px;padding:5px 10px;background:transparent;font-size:12px;color:var(--muted);border-color:var(--functional-border)}
 .response-actions button:hover {color:var(--text);background:var(--panel)}
+
+/* Product workspace: an unmistakably different, task-oriented home and chat.
+   Use the existing navigation, composer and state contracts unchanged. */
+:root {--chat-width: 880px}
+@media(min-width:801px) {
+  .layout {grid-template-columns:264px minmax(0,1fr)}
+  #sidebar {padding:24px 16px 16px}
+  #chat-main:has(#messages>.welcome) #messages {flex:0 1 auto;margin-top:auto;display:block;overflow:auto;padding-block:28px 12px}
+  #chat-main:has(#messages>.welcome) .composer {margin-bottom:auto;padding-top:12px;padding-bottom:36px}
+  #chat-main:has(#messages>.welcome) .jump-row {display:none}
+}
+.brand-wordmark {display:flex;flex-direction:column;line-height:1.1;gap:5px}
+.brand-caption {font-size:11px;color:var(--muted)!important;letter-spacing:0;font-weight:500!important}
+.nav-heading {padding:10px 12px 5px}
+#sidebar .new {justify-content:center;min-height:48px;box-shadow:0 4px 12px rgb(0 0 0 / 10%)}
+#sidebar .workspace-actions {padding-top:12px;gap:3px}
+#sidebar .workspace-actions button {min-height:42px;padding-left:12px}
+#sidebar .workspace-actions button.current-page {background:var(--panel);box-shadow:inset 3px 0 var(--accent);border-radius:8px}
+#history-search {min-height:40px;border-radius:8px}
+:root[data-theme] .chat-header {min-height:68px;background:var(--panel);padding-inline:22px}
+#engine-status {font-size:11px}
+#conv-toolbar {padding-block:10px}
+.welcome {text-align:left;width:100%;padding:8px 0 0}
+.welcome-identity {display:flex;align-items:center;gap:12px;font-size:21px;font-weight:750;letter-spacing:-.5px;margin-bottom:20px;color:var(--text)}
+.welcome-identity .welcome-mark {width:44px;height:44px;border-radius:13px;margin:0;font-size:24px;box-shadow:none}
+.welcome h1 {font-size:clamp(30px,4.4vw,53px);font-weight:650;line-height:1.1;letter-spacing:-2.3px;margin:0 0 12px;max-width:16ch}
+.welcome p.welcome-description {font-size:16px;line-height:1.55;margin:0 0 26px;max-width:55ch}
+.home-actions {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.home-actions button {text-align:left;display:grid;grid-template-columns:1fr auto;align-content:start;align-items:start;gap:13px 4px;min-height:148px;padding:18px;border:1px solid var(--border);background:var(--panel);border-radius:17px;position:relative;box-shadow:0 2px 8px rgb(0 0 0 / 04%)}
+.home-actions button:hover {border-color:var(--accent);background:var(--raised)}
+.task-icon {display:grid;place-items:center;width:38px;height:38px;border-radius:10px;color:var(--accent);background:var(--raised);font-size:27px;line-height:1;grid-column:1}
+.task-icon .icon {width:20px;height:20px}
+.task-copy {display:grid;gap:3px;grid-column:1/-1;min-width:0}
+.task-copy strong {font-size:15px;line-height:1.4}
+.task-copy small {font-size:12px;color:var(--muted);line-height:1.5}
+.task-arrow {position:absolute;top:19px;right:17px;color:var(--muted);font-size:17px}
+:root[data-theme] .composer-surface {border-radius:20px;background:var(--panel);box-shadow:0 8px 30px rgb(18 36 67 / 08%)}
+#form {padding:18px}
+#prompt {min-height:68px;font-size:16px}
+#send,#stop {width:46px;height:46px}
+.reasoning-mode button {min-height:38px}
+.turn.assistant .role {display:flex;align-items:center;gap:9px;font-size:14px}
+.turn.assistant .role::before {content:"B";display:grid;place-items:center;width:30px;height:30px;border-radius:9px;color:var(--accent-text);background:var(--accent);font-size:16px;font-weight:750}
+.turn.assistant .body {line-height:1.75}
+.turn.user {margin-left:18%;display:flex;align-items:flex-end;flex-direction:column}
+.turn.user .body {border:0;background:var(--raised);padding:13px 18px;max-width:100%;border-radius:18px 18px 4px 18px}
+.work-activity {margin:9px 0 14px;padding:9px 12px;border:1px solid var(--border);background:var(--panel);border-radius:10px;font-size:13px}
+.work-activity summary {font-size:13px;cursor:pointer}
+.operation-receipts {margin-top:16px;color:var(--muted);font-size:13px;border-top:1px solid var(--border);padding-top:10px}
+.operation-receipts summary {cursor:pointer;line-height:2}
+.operation-receipts .markdown {padding:10px 0}
+.artifact-results {margin:19px 0;gap:10px}
+.artifact-card {display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:12px;align-items:center;padding:16px;border:1px solid var(--border);border-radius:15px;background:var(--panel)}
+.artifact-format {display:grid;place-items:center;width:42px;height:46px;border-radius:10px;background:var(--raised);color:var(--accent);font-size:10px;font-weight:750}
+.artifact-actions a,.artifact-actions button {min-height:42px;display:inline-flex;align-items:center;justify-content:center}
+.artifact-inspection {grid-column:1/-1;border-top:1px solid var(--border);padding-top:10px;margin:0;font-size:13px}
+.artifact-inspection[hidden] {display:none}
+.artifact-inspection ul {padding-left:20px}
+.artifact-inspection li {margin-bottom:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:800px) {
+ .welcome h1 {font-size:clamp(29px,7vw,42px);letter-spacing:-1.3px}
+ .welcome-identity {margin-bottom:15px}
+ .welcome p.welcome-description {margin-bottom:18px;font-size:14px}
+ .home-actions {grid-template-columns:1fr;gap:8px}
+ .home-actions button {min-height:68px;grid-template-columns:36px 1fr;align-items:center;padding:12px 35px 12px 12px;gap:10px}
+ .task-icon {width:34px;height:34px}
+ .task-copy {grid-column:2}
+ .task-arrow {top:50%;transform:translateY(-50%);right:12px}
+ #messages:has(>.welcome) {display:block;padding-top:26px;padding-bottom:16px}
+ :root[data-theme] .chat-header {padding-inline:10px}
+ #form {padding:12px}
+ #prompt {min-height:46px}
+ .turn.user {margin-left:9%}
+ .artifact-card {grid-template-columns:42px minmax(0,1fr)}
+ .artifact-actions {grid-column:1/-1;justify-content:flex-start}
+}
+@media(max-height:560px) {
+ .welcome-identity {margin-bottom:10px}
+ .welcome h1 {font-size:29px;letter-spacing:-1px}
+ .home-actions button {min-height:80px}
+}
+@media(prefers-reduced-motion:reduce) { *,*::before,*::after {scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important} }

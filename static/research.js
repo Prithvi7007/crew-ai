@@ -263,7 +263,8 @@
       text.append(node('strong',item.filename));
       const ready=item.lifecycle==='ready' && Number.isSafeInteger(item.byte_size) && item.byte_size>0 && /^[a-f0-9]{64}$/.test(item.sha256);
       text.append(node('small',ready?Math.ceil(item.byte_size/1024)+' KB · verified bytes'+(item.version>1?' · v'+item.version:''):(item.availability_reason || 'File unavailable')));
-      card.append(text);
+      const format=(item.filename.split('.').pop()||'FILE').toUpperCase().slice(0,5);
+      card.append(node('span',format,'artifact-format'),text);
       if(ready) {
         const link=node('a','Download');
         link.href=scoped('/api/artifacts/'+encodeURIComponent(item.artifact_id)+'/download');
@@ -287,11 +288,40 @@
           };
           actions.append(reuse);
         }
-        card.append(actions);
+        if(item.media_type==='application/vnd.openxmlformats-officedocument.presentationml.presentation'){
+          const inspect=node('button','Inspect slides');inspect.type='button';
+          const preview=node('section',undefined,'artifact-inspection');preview.hidden=true;
+          preview.setAttribute('aria-live','polite');inspect.setAttribute('aria-expanded','false');
+          const pid=projectId();
+          inspect.onclick=async()=>{
+            if(pid!==projectId()||!card.isConnected)return;
+            if(!preview.hidden){preview.hidden=true;inspect.setAttribute('aria-expanded','false');return;}
+            preview.hidden=false;inspect.setAttribute('aria-expanded','true');inspect.disabled=true;
+            preview.replaceChildren(node('p','Reading verified presentation…'));
+            try{
+              const data=await (await request(scoped('/api/artifacts/'+encodeURIComponent(item.artifact_id)+'/inspection'),{cache:'no-store'})).json();
+              if(pid!==projectId()||!card.isConnected)return;
+              preview.replaceChildren(node('strong',data.slide_count+' slides'),
+                node('p','Extracted local slide text. This does not verify layout, images or factual accuracy.','source-note'));
+              if(data.approved_slide_count!=null)preview.append(node('p',
+                data.slide_count_matches?'Matches the approved '+data.approved_slide_count+'-slide request.':
+                'Review required: approved '+data.approved_slide_count+' slides, received '+data.slide_count+'.',
+                data.slide_count_matches?'source-note':'tool-warning'));
+              const list=node('ul');
+              for(const slide of data.slides||[])list.append(node('li','Slide '+slide.number+' — '+(slide.has_text?slide.text+(slide.text_truncated?'…':''):'No extractable text')));
+              preview.append(list);
+            }catch(error){preview.replaceChildren(node('p','Slide inspection unavailable: '+error.message,'tool-warning'));}
+            finally{inspect.disabled=false;}
+          };
+          actions.append(inspect);card.append(actions,preview);
+        }else card.append(actions);
       }
       panel.append(card);
     }
-    if(panel.children.length>1)parent.append(panel);
+    if(panel.children.length>1){
+      const before=parent.querySelector(':scope > .operation-receipts, :scope > .response-actions, :scope > .research-sources');
+      if(before)parent.insertBefore(panel,before);else parent.append(panel);
+    }
   }
   function renderPython(parent, result, running = false) {
     parent.querySelector('.python-running')?.remove();

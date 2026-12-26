@@ -261,3 +261,26 @@ def test_bai_copy_response(browser_page):
     button.click()
     expect(page.locator('.response-actions [role=status]')).to_have_text('Copied')
     assert page.evaluate('navigator.clipboard.readText()')==expected
+
+
+def test_product_home_layout_has_task_cards_and_visible_composer(browser_page):
+    from playwright.sync_api import expect
+    from pathlib import Path
+    page,base=browser_page
+    review=Path(__file__).resolve().parents[1]/"output"/"ui-review"
+    review.mkdir(parents=True,exist_ok=True)
+    for width,height in ((1440,900),(390,844)):
+        page.set_viewport_size({"width":width,"height":height})
+        page.emulate_media(color_scheme="light")
+        page.goto(base)
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator(".welcome h1")).to_have_text("What can we accomplish today?")
+        expect(page.locator(".home-actions button")).to_have_count(3)
+        expect(page.locator("#prompt")).to_be_visible()
+        assert page.locator(".home-actions button").first.evaluate("el => el.getBoundingClientRect().height")>=64
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert page.locator("#send").evaluate("el => el.getBoundingClientRect().bottom <= window.innerHeight")
+        if width>800:
+            assert page.locator(".home-actions").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")==3
+            assert page.locator(".composer").evaluate("el => el.getBoundingClientRect().bottom < window.innerHeight - 10")
+        page.screenshot(path=str(review/f"bai-product-home-{width}.png"))

@@ -286,7 +286,8 @@ def publish(conn,run_id,project_id,answer,evidence):
     if not rows:return answer,evidence
     report,anchors=render(rows,evidence.get('sources',[]))
     receipt={'rows':rows,'rows_sha256':canonical_digest(rows),'report_sha256':_digest_text(report)}
-    evidence={**evidence,'operation_outcome_receipt':receipt}
+    evidence={**evidence,'operation_outcome_receipt':receipt,
+              'operation_display':{'report':report,'report_sha256':receipt['report_sha256']}}
     review=evidence.get('grounding_review',{})
     if review.get('method')=='structured_source_sections' and review.get('sections'):
         evidence['grounding_review']={**review,'operation_outcome_receipt':receipt,

@@ -74,6 +74,9 @@ class OperationProjection(unittest.TestCase):
         answer,evidence=self.publish()
         self.assertIn('READ-a1',answer)
         self.assertIn('WRITE-b2',answer)
+        display=evidence['operation_display']
+        self.assertTrue(answer.endswith('\n\n'+display['report']))
+        self.assertEqual(display['report_sha256'],evidence['operation_outcome_receipt']['report_sha256'])
         self.assertIn('external effect not independently verified',answer)
         self.assertEqual(evidence['operation_outcome_receipt']['rows'][0]['status'],'acknowledged')
         self.assertTrue(grounding.verify_section_receipt(answer,evidence['grounding_review'],evidence['sources']))

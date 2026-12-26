@@ -360,6 +360,7 @@ class Ports:
             'Artifact downloadability is decided only by the backend after byte verification. Describe the returned result, not a speculative ready state or link. The backend provides the file status. '
             'Respect limitations and denials: do not retry or perform dependent writes after a denied approval. '
             'For a simple conversational request answer directly; ask only for essential missing information. '
+            'The final content is the answer the user will read: never include private deliberation, self-instructions, or narration about how you intend to answer. Write the answer itself. '
             'An explicit request to invoke a native operation must produce an actual current tool receipt or an honest blocker, never a simulated approval. '
             'Continue requested multi-step development workflows until the requested steps have receipts; an approval request must come from the native tool call. '
             'Read actual provider prerequisites, workspace or resource lifecycle state, and errors before selecting the next operation. Use a relevant reviewed status or inspection tool to resolve prerequisites; do not rerun completed or invalid lifecycle transitions. Never weaken checks or bypass provider prerequisites. '
@@ -367,7 +368,8 @@ class Ports:
             'When developing code, preserve failing acceptance assertions as evidence of the intended behavior. Fix the implementation, not expected values merely to make a test pass; if a requirement genuinely changes, explain the changed test and why before publishing. '
             'Run independent regression checks at the intended behavior boundary. Do not describe green tests after weakening an assertion as verified correctness. '
             'When a connector acknowledges a queued job, including jobs started by a reviewed read, the backend monitors it using a unique reviewed read status capability. Use the terminal receipt to plan the next step. '
-            'Never repeat the mutation or claim it succeeded while the job is pending.'})
+            'Never repeat the mutation or claim it succeeded while the job is pending. '
+            'For presentation creation, follow the requested audience, slide count and purpose. Where the reviewed schema accepts an authored brief, supply a coherent slide-by-slide narrative, grounded facts with source references, relevant visuals or charts with units, meaningful qualifications and a clear conclusion. Distinguish the provider acknowledgement and byte verification from factual or visual review. Never invent citations or alter an explicitly supplied exact argument object.'})
         messages[0]['content']+=' '+agent_harness.MODEL_GUIDANCE
         history_note=task_state.objective_prompt(objective,min(4096,max(0,self.capacity//16)))
         if history_note:messages.insert(1,{'role':'system','content':history_note})
@@ -732,6 +734,10 @@ class Ports:
                 if current_review!=provider_review:
                     return message({'error':'Reviewed provider monitor contract changed; no call was made.'})
             row=approval_store.get(c,self.run_id,self.project,op)
+            if not row and provider_review and provider_review.get('role')=='submit':
+                from . import provider_exports
+                if provider_exports.active_submission(state['evidence'],sid,provider_review['policy_sha256']):
+                    return message({'error':'A reviewed provider job is already active in this run. Monitor its existing receipt; no further submission was made.'})
             if not row and match.grant.risk=='approval_required':
                 argument_error=operations.proposal_argument_error(
                     getattr(self.req,'content',''),(match.tool.name,match.tool.alias),args)
@@ -866,16 +872,12 @@ class Ports:
                 tools=self.view(c).tools
                 if job.get('provider_policy'):
                     from . import provider_exports
-                    from crew_core.contracts import canonical_digest
                     scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
                     policies=provider_exports.current_contracts(scope,tools)
-                    policy=next((p for p in policies if canonical_digest(p)==job['provider_policy']),None)
                     # Both read and approval-required status are proposals
                     # through the original dispatcher. Never reclassify risk.
-                    granted=next((g for g in tools if policy and policy['status']['risk']=='read'
-                        and provider_exports.grant_key(g)==policy['status']),None)
-                    if not granted:
-                        granted=provider_exports.approval_status_monitor(c,scope,self.run_id,tools,sid,job,policies=policies)
+                    granted=provider_exports.same_run_status_monitor(
+                        c,scope,self.run_id,tools,sid,job,policies=policies)
                     status_args={'id':jid}
                 else:granted=operations.monitor_tool(tools,sid)
             if not granted:
@@ -1372,6 +1374,7 @@ class Ports:
             answer=ground_answer(answer,evidence)
             answer=response_contract.finalize_file_output(self.req.content,answer,evidence)
             answer=response_contract.finalize_plain_output(self.req.content,answer,evidence)
+            answer=response_contract.finalize_greeting(self.req.content,answer,evidence)
             # Keep the checked source sections independently reconstructible.
             # If synthesis fails altogether, still present the real operation
             # receipt rather than hiding an acknowledged side effect.
