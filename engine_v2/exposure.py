@@ -124,7 +124,23 @@ def _with_hints(selection, budget_bytes, skill_hints):
 
 
 def select(view: RegistryView, query: str, budget_bytes: int, *,
-           semantic_scores: Mapping[str, float] | None = None, skill_hints=None) -> Exposure:
+           semantic_scores: Mapping[str, float] | None = None, skill_hints=None,
+           prompt_bytes: int | None = None) -> Exposure:
+    """Progressively expose reviewed tools when the caller supplies prompt size.
+
+    Keep schema overhead proportional to the actual non-native request, not
+    the model's advertised maximum context. Reserve enough for the best-ranked
+    reviewed tool and discovery, subject to the hard context budget. There is
+    no tool-count ceiling; larger requests can naturally expose more tools.
+    """
+    if type(budget_bytes) is not int or budget_bytes < 0:
+        raise ValueError("schema budget must be a nonnegative integer")
+    if prompt_bytes is not None:
+        if type(prompt_bytes) is not int or prompt_bytes < 0:
+            raise ValueError("prompt size must be a nonnegative integer")
+        ranked = _rank(query, view.tools, semantic_scores)
+        floor = schema_bytes([SEARCH_SCHEMA, model_schema(ranked[0])]) if ranked else 0
+        budget_bytes = min(budget_bytes, max(prompt_bytes, floor))
     return _with_hints(_select(view, query, budget_bytes, semantic_scores, allow_meta=True), budget_bytes, skill_hints)
 
 

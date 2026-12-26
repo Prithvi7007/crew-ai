@@ -72,3 +72,27 @@ class ExposureTests(unittest.TestCase):
         for invalid in [-.1, 1.1, float("nan")]:
             with self.assertRaises(ValueError):
                 self.exposure.context_schema_budget(1000, fraction=invalid, bytes_per_token=3)
+
+    def test_progressive_schema_budget_keeps_exact_tool_and_discovery(self):
+        from engine_v2.catalog import normalize_catalog
+        from engine_v2.registry import GrantedTool
+        from engine_v2.grant_types import ReviewedGrant
+        catalog = normalize_catalog("large", [
+            {"name": f"tool_{i}", "description": "Capability " + "details " * 60,
+             "inputSchema": {"type": "object"}} for i in range(185)])
+        view = self.RegistryView(tuple(GrantedTool(t, ReviewedGrant("p", "large", t.name,
+                                 t.schema_digest, t.risk, "rev"), "epoch") for t in catalog.tools), ())
+        target = next(g.tool.alias for g in view.tools if g.tool.name == "tool_184")
+        full = self.exposure.select(view, target, 1_000_000)
+        first = self.exposure.select(view, target, 1_000_000, prompt_bytes=4000)
+        self.assertIn(target, first.selected_aliases)
+        self.assertTrue(first.search_available)
+        self.assertLess(first.serialized_bytes, full.serialized_bytes / 10)
+        self.assertEqual(first.hidden_count + len(first.selected_aliases), 185)
+        # A new discovery query can expose any reviewed tool, not just the original shortlist.
+        hidden = next(g.tool.alias for g in view.tools if g.tool.alias not in first.selected_aliases)
+        self.assertIn(hidden, self.exposure.select(view, hidden, 1_000_000,
+                                                   prompt_bytes=4000).selected_aliases)
+        self.assertEqual(len(self.exposure.select(view, target, 1_000_000,
+                                                   prompt_bytes=1_000_000).selected_aliases), 185)
+        self.assertEqual(self.exposure.select(view, target, 0, prompt_bytes=4000).schemas, ())

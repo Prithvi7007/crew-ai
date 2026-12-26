@@ -789,3 +789,35 @@ def test_typed_approval_job_monitors_without_model_or_implicit_permission(setup,
             assert approval_store.get(c,'run','personal',poll['operation_id'])['state']=='completed'
             assert approval_store.get(c,'run','personal',second_poll['operation_id'])['state']=='completed'
     asyncio.run(run())
+
+
+def test_progressive_exposure_is_used_by_runtime_and_preserves_discovery(setup,monkeypatch):
+    db,manager,port,state,pending,events=setup
+    port.b['OLLAMA']='fixture';port.req.content='tool_184';port.req.context=262144
+    port.req.output_tokens=1024;port.capacity=783360;port.current_builtins=lambda c:[]
+    snapshot=registry.ConnectorCatalog('large','connection',normalize_catalog('large',[
+        {'name':f'tool_{i}', 'description':'details '*75, 'inputSchema':{'type':'object'},
+         'annotations':{'readOnlyHint':True}} for i in range(185)]))
+    manager.snapshots=[snapshot]
+    with closing(db()) as c,c:
+        for tool in snapshot.catalog.tools:
+            registry.review_tool(c,[snapshot],project_id='personal',server_id=tool.server_id,
+                tool_name=tool.name,schema_digest=tool.schema_digest,connection_revision='connection',expected_risk=tool.risk)
+    target=next(t.alias for t in snapshot.catalog.tools if t.name=='tool_184')
+    state.update(generation=0,messages=[{'role':'user','content':port.req.content}],
+                 metrics={'eval_count':0})
+    monkeypatch.setattr(runtime.capability_index,'local_endpoint',lambda _:False)
+    seen=[]
+    async def stream(_endpoint,_req,messages,*,tools=None,**kw):
+        seen.append({t['function']['name'] for t in tools})
+        yield {'type':'model_result','text':'fixture','tool_calls':[],'metrics':{},
+               'done_reason':'stop','model_trace':{}}
+    monkeypatch.setattr(runtime.model_backend,'stream_turn',stream)
+    result=asyncio.run(port.model(state))
+    assert target in seen[0] and 'tool_search' in seen[0]
+    hidden=next(t.alias for t in snapshot.catalog.tools if t.alias not in seen[0])
+    assert len(seen[0])<185
+    trace=next(e for e in events if e.get('type')=='model_trace')['native_schema_exposure']
+    assert trace['selected']+trace['hidden']==185
+    asyncio.run(port.model({**state,'query':hidden}))
+    assert hidden in seen[1]
