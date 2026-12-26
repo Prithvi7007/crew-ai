@@ -435,6 +435,21 @@ class ConnectorManager:
         try:return await fetch_bytes(admission,item.binding.endpoint,item.binding.token)
         finally:_private_sdk.reset(marker)
 
+    async def fetch_reviewed_asset(self, admission):
+        from .provider_assets import bindings,fetch_bytes
+        verified=[]
+        for binding in bindings(admission.policy):
+            item=self._verified(binding['server_id'],binding['tool_name'])
+            if item.current_wire.get(binding['tool_name'])!=item.wire[binding['tool_name']]:
+                raise ConnectorUnavailable("Asset tool contract changed")
+            verified.append(item)
+        item=verified[-1]
+        if _secret_bearing(admission.path,item.binding.token):
+            raise ConnectorUnavailable("Invalid asset locator")
+        marker=_private_sdk.set(True)
+        try:return await fetch_bytes(admission,item.binding.endpoint,item.binding.token)
+        finally:_private_sdk.reset(marker)
+
     async def invoke(self, server_id, tool_name, arguments):
         """Dispatch once; caller must already recheck and claim its exact grant."""
         self.validate_arguments(server_id,tool_name,arguments)

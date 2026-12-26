@@ -431,6 +431,20 @@ class Ports:
         if not match:return None,None
         return provider_exports.review_for(provider_exports.current_contracts(scope,tools,policies),provider_exports.grant_key(match))
 
+    def asset_review(self,c,binding):
+        from . import provider_assets as assets
+        from .provider_exports import grant_key
+        policies=assets.load_contracts()
+        if not policies:return None
+        scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
+        from v1_migrations import accepted_ref
+        accepted=accepted_ref(c,scope,self.run_id)
+        if not accepted or accepted.scope!=scope:return None
+        tools=self.view(c).tools
+        match=next((g for g in tools if all(grant_key(g).get(k)==v for k,v in binding.items())),None)
+        if not match:return None
+        return assets.review_for(assets.current_contracts(scope,tools,policies),grant_key(match))[1]
+
     def exact_checkpoint(self,state,resolved,writer,metrics=None):
         evidence={**state['evidence']}
         if resolved['status']=='blocked':
@@ -654,10 +668,14 @@ class Ports:
                 if prior['result_json']:
                     old=json.loads(prior['result_json'])
                     if old.get('provider_review'):payload['provider_review']=old['provider_review']
+                    if old.get('asset_review'):payload['asset_review']=old['asset_review']
                 result=agent_ledger.claim(c,self.run_id,op,payload)
                 return self.record(state,name,{**result,'operation_id':op},message)
             policy,provider_review=self.provider_review(c,binding)
             if provider_review:payload['provider_review']=provider_review
+            asset_review=self.asset_review(c,binding)
+            if asset_review and provider_review:return message({'error':'Conflicting provider export contracts.'})
+            if asset_review:payload['asset_review']=asset_review
             # A durable backend monitor is a proposal, not an authority. A
             # changed/removed reviewed provider contract must block it even if
             # the ordinary tool grant would otherwise still allow an approval.
@@ -752,7 +770,7 @@ class Ports:
                     'tool_name':tool_name,'operation_state':'awaiting_approval'}}
                 return {'waiting':{'operation_id':op,'digest':row['digest']},'evidence':waiting_evidence}
             current_policy,current_review=self.provider_review(c,binding)
-            if current_review!=provider_review:
+            if current_review!=provider_review or self.asset_review(c,binding)!=asset_review:
                 return message({'error':'Reviewed provider contract changed; no call was made.'})
             if decision.status=='ready_for_atomic_claim':
                 approval_store.claim(c,self.run_id,self.project,op,row['digest'])
@@ -773,6 +791,7 @@ class Ports:
                 'result':{'failed':True,'acknowledged':False,
                           'diagnostic':'Connector read was not acknowledged; no provider result is available. Use previously returned evidence; do not assume this read succeeded.'}}
             if provider_review:diagnostic['provider_review']=provider_review
+            if asset_review:diagnostic['asset_review']=asset_review
             with closing(self.b['db']()) as c,c:
                 c.execute('BEGIN IMMEDIATE');self.assert_worker(c)
                 agent_ledger.fail_read(c,self.run_id,op,diagnostic)
@@ -793,6 +812,7 @@ class Ports:
             # Adapter projection is private operator-reviewed metadata. Preserve
             # the original raw result even if enrollment or shape validation fails.
             from . import provider_exports
+            if asset_review:wrapped['asset_review']=asset_review
             if provider_review:
                 wrapped['provider_review']=provider_review
                 try:
@@ -1376,6 +1396,8 @@ class Ports:
                 if self.req.file_ids and 'files' not in workspace_store.project(c,self.project)['settings']['plugins']:
                     raise HTTPException(409,'Selected file access changed.')
             await acquire_for_run(self,validate_scope=validate_export_scope)
+            from .provider_assets import acquire_for_run as acquire_assets
+            await acquire_assets(self,validate_scope=validate_export_scope)
             with closing(self.b['db']()) as c:
                 scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
                 prepared_artifacts=await artifact_store.prepare(c,scope,self.run_id)

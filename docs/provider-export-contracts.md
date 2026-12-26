@@ -86,3 +86,43 @@ This adapter does not claim support for other provider response shapes.
 Direct MCP resource blocks continue to be validated through the existing
 artifact store; other provider-specific adapters need their own controlled
 contract evidence and explicit operator review.
+
+## Opaque session artifacts and typed Markdown
+
+`CREW_PROVIDER_ASSET_CONTRACTS` points to a separate operator-owned absolute
+JSON file with mode 0600 and shape `{"schema":1,"contracts":[...]}`. It is
+unset by default. Each row has `adapter`, exact `scope` (`profile_id`,
+`project_id`, `actor_id`), `review_revision`, `endpoint` (HTTPS `/mcp` with
+no port, path variation, query or fragment), and an `ownership_proof`
+containing `method`, `receipt_sha256` and `service_revision_sha256`.
+Bindings are the exact six-field reviews described above. Enroll only after
+controlled byte/receipt tests and ownership review. A provider credential that
+represents a single shared owner is not proof of separate upstream tenants:
+BAI enforces its own project/profile/actor download custody separately.
+
+- `session-job-result-asset-ref-v1`: method `authenticated_asset_ref_and_digest`;
+  bindings `session`, `submit` (array), `status`, `result`, `asset`, all
+  approval-required. An accepted, freshly created session (provider creation
+  timestamp and non-shared idempotency key; no imported checkpoint), followed
+  by exact same-run approved submission, successful terminal status, result
+  and immutable asset metadata, establishes custody. Metadata must agree on
+  identity, filename, format, length, digest and verification. Only CSV and PNG
+  are admitted. The asset reference constructs the fixed authenticated
+  `/assets/ar-...` path; a provider URL never authorizes network access. DNS
+  pinning, same-origin HTTPS, bounded read, non-reflection checks and validation
+  apply. An interrupted acquisition is not repeated on recovery. Clock skew
+  that prevents proof of freshness is a fail-closed unavailable result.
+- `document-markdown-receipt-v1`: method `typed_document_read_receipt`; one
+  `export` binding with an explicitly reviewed read. The exact same-run
+  `document_key` and unfiltered read arguments must match the returned typed
+  document key and immutable operation claim. The returned Markdown is
+  materialized as `returned-markdown.md` directly from its original receipt;
+  no additional provider request, generated substitute, URL, or duplicate
+  byte store. This is the exact returned Markdown, not an assertion that the
+  original document or all its pages were fully represented. Other typed
+  text fields, filtered exports and unreviewed bindings are not admitted.
+
+Never add private endpoint bindings, proof hashes, operational receipts or
+credentials to the public repository. Re-review after provider revisions or
+credential/review changes. These adapters do not grant new tool permissions or
+silently convert approval-required calls into reads.

@@ -57,6 +57,17 @@ def blocks(raw):
     return value if isinstance(value,list) else []
 
 
+def reviewed_blocks(conn,scope,run_id,op,raw):
+    content=blocks(raw)
+    mark=raw.get('asset_review')
+    if raw.get('kind')=='mcp' and isinstance(mark,dict):
+        from engine_v2 import provider_text
+        if mark.get('adapter')==provider_text.ADAPTER:
+            derived=provider_text.verified_block(conn,scope,run_id,op,raw)
+            if derived:return [*content,derived]
+    return content
+
+
 def receipt_candidate(raw,block,index):
     if raw.get('kind')=='provider_artifact':
         if not isinstance(block,dict):return None
@@ -115,7 +126,7 @@ async def prepare(conn,scope,run_id):
         observed=datetime.fromtimestamp(when,timezone.utc)
         envelope=result_envelope.normalize_result(scope,run_id,op,raw,'completed',observed)
         if envelope.status not in ('read_returned','acknowledged') and not (raw.get('kind')=='provider_artifact' and raw.get('result',{}).get('status')=='unavailable'):continue
-        for index,block in enumerate(blocks(raw)):
+        for index,block in enumerate(reviewed_blocks(conn,scope,run_id,op,raw)):
             item=receipt_candidate(raw,block,index)
             if item is None:continue
             name,mime,encoded,link=item
@@ -162,6 +173,7 @@ def commit(conn,prepared):
         if raw.get('kind')=='provider_artifact':
             from engine_v2.provider_exports import verify_parent
             if not verify_parent(conn,artifact.scope,run,raw,op):raise ValueError('Provider export source proof changed before publication.')
+        if index>=len(reviewed_blocks(conn,artifact.scope,run,op,raw)):raise ValueError('Typed artifact source proof changed before publication.')
         conn.execute("""INSERT OR IGNORE INTO bai_artifacts VALUES (?,?,?,?,?,?,?,?,?)""",
             (artifact.artifact_id,run,op,index,artifact.scope.profile_id,artifact.scope.project_id,
              artifact.scope.actor_id,raw_hash,artifact.model_dump_json()))
@@ -190,7 +202,7 @@ def open_ready(conn,scope,identifier):
         if raw.get('kind')=='provider_artifact':
             from engine_v2.provider_exports import verify_parent
             if not verify_parent(conn,artifact.scope,row['run_id'],raw,row['operation_id']):raise ValueError()
-        item=receipt_candidate(raw,blocks(raw)[row['block_index']],row['block_index'])
+        item=receipt_candidate(raw,reviewed_blocks(conn,artifact.scope,row['run_id'],row['operation_id'],raw)[row['block_index']],row['block_index'])
         data=decode(item[2])
         if len(data)!=artifact.byte_size or sha256(data).hexdigest()!=artifact.sha256:raise ValueError()
     except (ValueError,TypeError,KeyError,IndexError):

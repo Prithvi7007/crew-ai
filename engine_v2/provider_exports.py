@@ -232,6 +232,7 @@ def _proof_checked(conn,scope,run,row,raw,args):
     binding={k:b[k] for k in KEYS if k!='risk'}
     expected={'name':model_alias(b['server_id'],b['tool_name']),'binding':binding,'arguments':args}
     if raw.get('provider_review'):expected['provider_review']=raw['provider_review']
+    if raw.get('asset_review'):expected['asset_review']=raw['asset_review']
     return (row['payload_sha256']==agent_ledger.payload_digest(expected)
             and raw.get('fingerprint')==operations.call_fingerprint(b['server_id'],b['tool_name'],args))
 
@@ -418,6 +419,11 @@ def make_receipt(a,artifact=None):
 
 def verify_parent(conn,scope,run,raw,operation):
     """Historical custody proof, not current authorization to request bytes."""
+    from . import provider_assets
+    admission=raw.get('admission') if isinstance(raw,dict) else None
+    policy=admission.get('policy') if isinstance(admission,dict) else None
+    if isinstance(policy,dict) and policy.get('adapter')==provider_assets.ADAPTER:
+        return provider_assets.verify_parent(conn,scope,run,raw,operation)
     try:
         a=raw['admission']
         if (raw.get('kind')!='provider_artifact' or a['scope']!=scope.model_dump(mode='json') or a['run_id']!=run

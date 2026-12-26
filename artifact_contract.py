@@ -42,11 +42,11 @@ async def validate_bytes(kind, raw):
 
 async def validate_provider_bytes(kind,raw,token):
     # Pass the private literal through stdin only. The bounded archive worker
-    # checks both the compressed data and decoded member bytes.
+    # checks compressed data and decoded archive members or PNG data.
     import struct
     if not isinstance(token,str):return False
     secret=token.encode()
-    if not 1<=len(secret)<=4096 or kind!='pptx' or not 0<len(raw)<=MAX_BYTES:return False
+    if not 1<=len(secret)<=4096 or kind not in ('pptx','png') or not 0<len(raw)<=MAX_BYTES:return False
     proc=await asyncio.create_subprocess_exec(
         sys.executable,'-I',str(Path(__file__).with_name('artifact_worker.py')),kind,str(MAX_BYTES),'--deny-reflection',
         stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
