@@ -275,6 +275,25 @@ class ProviderExports(unittest.IsolatedAsyncioTestCase):
                 {**pending,'operation_id':'status-pending','status':'provider_acknowledged','label':'M2'}]}
         self.assertIs(self.monitor(g,operations.jobs(evidence)[('provider',self.job)]),g[1])
 
+    def test_reviewed_read_status_must_prove_same_run_submission(self):
+        self.status['risk']='read'
+        g,job=self.monitor_fixture()
+        self.assertIs(ex.same_run_status_monitor(self.c,self.scope,'run',g,'provider',job,policies=(self.policy,)),g[1])
+        self.assertIsNone(ex.same_run_status_monitor(self.c,self.scope,'run',g,'provider',{**job,'provider_submit_op':None},policies=(self.policy,)))
+        self.assertIsNone(self.monitor(g,job))  # compatibility selector remains approval-only
+        self.assertEqual(g[1].grant.risk,'read')
+
+    def test_active_reviewed_submission_blocks_second_submission_only_while_active(self):
+        raw=self.start()
+        evidence={'tool_receipts':[{**raw,'operation_id':'submit-op','status':'provider_acknowledged','label':'M1'}]}
+        digest=raw['provider_review']['policy_sha256']
+        self.assertEqual(ex.active_submission(evidence,'provider',digest)['id'],self.job)
+        self.assertIsNone(ex.active_submission(evidence,'other',digest))
+        self.assertIsNone(ex.active_submission(evidence,'provider','0'*64))
+        final=self.complete()
+        evidence['tool_receipts'].append({**final,'operation_id':'status-op','status':'provider_acknowledged','label':'M2'})
+        self.assertIsNone(ex.active_submission(evidence,'provider',digest))
+
     def test_approval_status_monitor_refuses_no_submit_or_wrong_job(self):
         g,job=self.monitor_fixture()
         for altered in ({**job,'provider_submit_op':None},{**job,'id':'task-other'},{**job,'state':'completed'},{**job,'provider_submit_op':'other'},

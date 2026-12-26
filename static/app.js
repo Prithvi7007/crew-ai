@@ -227,8 +227,22 @@ function updatePresentationNotice(row) {
   notice.textContent='Some response formatting or tool details could not be displayed. Inspect saved Activity or reopen the conversation.';
 }
 function renderTurnMarkdown(row,text,complete=true) {
-  try{renderMarkdown(row.body,text,complete);row.markdownWarning=false;}
-  catch{row.body.className='body';row.body.textContent=text;row.markdownWarning=true;}
+  row.complete=complete;
+  const projection=globalThis.CrewProduct?.splitAnswer(text,row.evidence,complete)||{answer:text};
+  try{renderMarkdown(row.body,projection.answer,complete);row.markdownWarning=false;
+    const priorOpen=row.operationDetails?.open,priorReport=row.operationReport;
+    row.operationDetails?.remove();row.operationDetails=null;
+    if(projection.report){
+      const details=document.createElement('details');details.className='operation-receipts';
+      details.open=priorReport===projection.report && priorOpen!=null?priorOpen:projection.reviewRequired;
+      row.operationReport=projection.report;
+      if(projection.reviewRequired)details.dataset.reviewRequired='true';
+      const summary=document.createElement('summary');summary.textContent=projection.label;
+      const report=document.createElement('div');renderMarkdown(report,projection.report,true);
+      details.append(summary,report);row.body.after(details);row.operationDetails=details;
+    }
+  }
+  catch{row.operationDetails?.remove();row.operationDetails=null;row.body.className='body';row.body.textContent=text;row.markdownWarning=true;}
   if(!row.copyResponse){
     const actions=document.createElement('div');actions.className='response-actions';
     const copy=document.createElement('button');copy.type='button';copy.textContent='Copy response';
@@ -247,6 +261,8 @@ function renderTurnMarkdown(row,text,complete=true) {
   updatePresentationNotice(row);
 }
 function renderTurnEvidence(row,evidence) {
+  row.evidence=evidence;
+  if(row.answerText!==undefined)renderTurnMarkdown(row,row.answerText,row.complete);
   const before=new Set(row.element.children);
   try{globalThis.CrewResearch?.render(row.element,evidence);row.evidenceWarning=false;}
   catch{
@@ -264,7 +280,7 @@ function renderWorkActivity(output,run) {
   if(!live&&!events.length)return;
   let details=output.element.querySelector(':scope > .work-activity');
   if(!details){
-    details=document.createElement('details');details.className='work-activity';details.open=live;
+    details=document.createElement('details');details.className='work-activity';details.open=false;
     const summary=document.createElement('summary');
     const indicator=document.createElement('span');indicator.className='work-indicator';indicator.setAttribute('aria-hidden','true');
     const label=document.createElement('span');label.className='work-label';
@@ -276,7 +292,7 @@ function renderWorkActivity(output,run) {
   const phase=run.state==='awaiting_approval'?'Waiting for your approval':
     run.state==='queued'?'Waiting for inference slot':
     run.state==='running'?(p?.thinking_chars>0 && !p?.visible_chars?'Thinking…':run.progress||'Working…'):
-    run.state==='completed'?'Work activity':run.state==='cancelled'?'Work stopped':'Work activity · '+run.state;
+    run.state==='completed'?'Work completed':run.state==='cancelled'?'Work stopped':'Work activity · '+run.state;
   const label=details.querySelector('.work-label');
   const visible=live?phase+(p?.elapsed_s>=15?' · '+Math.floor(p.elapsed_s)+'s':''):phase+(events.length?' · '+events.length+' steps':'');
   if(label.textContent!==visible)label.textContent=visible;
@@ -390,9 +406,6 @@ $('new').onclick = () => {
   refreshHistory().catch(error => status(error.message));
   $('prompt').focus();
 };
-$('messages').addEventListener('click', event => {
-  if (event.target.dataset.prompt) $('prompt').value = event.target.dataset.prompt;
-});
 // Public product names are presentation-only; API payloads retain exact provider IDs.
 const publicModelNames=new Map([['qwen4:latest','M3'],['qwen4','M3']]);
 function modelDisplayName(id) {

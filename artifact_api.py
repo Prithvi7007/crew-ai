@@ -1,10 +1,12 @@
 """Authenticated, same-origin receipt-backed artifact delivery."""
 import asyncio
+import json
 from contextlib import closing
 from urllib.parse import quote
 from fastapi import Depends, HTTPException
 from fastapi.responses import Response
 import artifact_store
+import artifact_inspection
 import workspace_store
 import research_store
 import knowledge_store
@@ -27,6 +29,37 @@ def install(app,gateway):
         return Response(data,media_type='application/octet-stream',headers={
             'Content-Disposition':"attachment; filename*=UTF-8''"+quote(artifact.filename,safe=''),
             'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+    @app.get('/api/artifacts/{identifier}/inspection',dependencies=dependencies)
+    async def inspection(identifier:str,project_id:str|None=None):
+        with closing(gateway['db']()) as conn:
+            scope=workspace_store.host_v1_scope(conn,workspace_store.key(project_id),gateway['USERNAME'])
+            artifact,data=artifact_store.open_ready(conn,scope,identifier)
+            row,_=artifact_store.get(conn,scope,identifier)
+            ledger=conn.execute("SELECT result_json FROM tool_operations WHERE run_id=? AND operation=? AND state='completed'",
+                                (row['run_id'],row['operation_id'])).fetchone()
+            expected=None
+            # open_ready above validated the immutable artifact and its parent.
+            # Compare only an exact approved slide-count field, not inferred prose.
+            raw=json.loads(ledger[0]) if ledger else {}
+            admission=raw.get('admission',{})
+            from engine_v2 import approval_store,provider_exports
+            if (raw.get('kind')=='provider_artifact' and admission.get('policy',{}).get('adapter')==provider_exports.ADAPTER
+                    and isinstance(admission.get('submit_op'),str)):
+                approval=approval_store.get(conn,row['run_id'],scope.project_id,admission['submit_op'])
+                if approval:
+                    count=approval['arguments'].get('n_slides')
+                    if type(count) is int and 1<=count<=200:expected=count
+        if artifact.media_type!='application/vnd.openxmlformats-officedocument.presentationml.presentation':
+            raise HTTPException(415,'Slide inspection supports PPTX files only.')
+        try:
+            result=await asyncio.to_thread(artifact_inspection.inspect_pptx,data)
+        except ValueError:
+            raise HTTPException(422,'This presentation could not be safely inspected.') from None
+        result['approved_slide_count']=expected
+        result['slide_count_matches']=None if expected is None else result['slide_count']==expected
+        from fastapi.responses import JSONResponse
+        return JSONResponse(result,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
     @app.post('/api/artifacts/{identifier}/reuse',dependencies=dependencies)
     async def reuse(identifier:str,project_id:str|None=None):

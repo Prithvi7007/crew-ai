@@ -74,6 +74,10 @@ class OperationProjection(unittest.TestCase):
         answer,evidence=self.publish()
         self.assertIn('READ-a1',answer)
         self.assertIn('WRITE-b2',answer)
+        display=evidence['operation_display']
+        self.assertTrue(answer.endswith('\n\n'+display['report']))
+        self.assertEqual(display['report_sha256'],evidence['operation_outcome_receipt']['report_sha256'])
+        self.assertIs(display['review_required'],False)
         self.assertIn('external effect not independently verified',answer)
         self.assertEqual(evidence['operation_outcome_receipt']['rows'][0]['status'],'acknowledged')
         self.assertTrue(grounding.verify_section_receipt(answer,evidence['grounding_review'],evidence['sources']))
@@ -87,6 +91,7 @@ class OperationProjection(unittest.TestCase):
         answer,evidence=self.publish()
         states={row['operation_id']:row['status'] for row in evidence['operation_outcome_receipt']['rows']}
         self.assertEqual(states,{'rejected':'rejected','pending':'pending','approved':'approved','unknown':'unknown'})
+        self.assertIs(evidence['operation_display']['review_required'],True)
         self.assertIn('Approval declined; no dispatch recorded',answer)
         self.assertIn('Outcome unknown; do not automatically retry',answer)
         self.assertNotIn('Provider acknowledged',answer)
@@ -187,12 +192,16 @@ class OperationProjection(unittest.TestCase):
                 'fingerprint':operations.call_fingerprint(server,'check_status',args),
                 'monitor_job_id':job,'result':{'isError':False,'content':[],
                     'structuredContent':{'job_id':job,'state':state}}})
+        _,pending=self.publish()
+        self.assertEqual(pending['operation_outcome_receipt']['rows'][0]['job']['state'],'queued')
+        self.assertIs(pending['operation_display']['review_required'],True)
         monitor('terminal','jobabc','succeeded')
         monitor('stale','jobabc','running')
         monitor('other','otherjob','failed')
         monitor('wrong-server','jobabc','failed',server='other-server')
         answer,evidence=self.publish()
         self.assertIn('Provider job jobabc: succeeded',answer)
+        self.assertIs(evidence['operation_display']['review_required'],False)
         self.assertNotIn('otherjob',answer)
         self.assertIn('external effect not independently verified',answer)
         self.assertTrue(grounding.verify_section_receipt(answer,evidence['grounding_review'],evidence['sources']))

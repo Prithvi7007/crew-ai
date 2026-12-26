@@ -242,7 +242,7 @@ def _proof(conn,scope,run,row,raw,args):
     except (KeyError,TypeError,ValueError,RecursionError,UnicodeError):return False
 
 
-def approval_status_monitor(conn,scope,run_id,granted,server,job,*,policies=None):
+def same_run_status_monitor(conn,scope,run_id,granted,server,job,*,policies=None):
     """Propose (never authorize) a same-run enrolled status with its original risk.
 
     The job ID must come from a completed, exact-approved durable submission.
@@ -259,7 +259,7 @@ def approval_status_monitor(conn,scope,run_id,granted,server,job,*,policies=None
         if not accepted or accepted.scope!=scope:return None
         matches=[p for p in current_contracts(scope,granted,policies)
                  if canonical_digest(p)==job.get('provider_policy') and p['status']['server_id']==server
-                 and p['status']['risk']=='approval_required']
+                 and p['status']['risk'] in ('read','approval_required')]
         if len(matches)!=1:return None
         policy=matches[0]
         candidates=[g for g in granted if grant_key(g)==policy['status']]
@@ -307,6 +307,24 @@ class Admission:
     def op(self):
         # One acquisition for a given reviewed job, regardless of repeated status.
         return 'provider-export-'+canonical_digest([self.scope,self.run_id,canonical_digest(self.policy),self.job_id,self.submit_op])
+
+
+def approval_status_monitor(conn,scope,run_id,granted,server,job,*,policies=None):
+    """Compatibility: the original approval-only selector retains its contract."""
+    selected=same_run_status_monitor(conn,scope,run_id,granted,server,job,policies=policies)
+    return selected if selected and selected.grant.risk=='approval_required' else None
+
+
+def active_submission(evidence,server,policy_digest):
+    """A reviewed in-flight submission is not permission to submit another.
+    Return the already admitted provider job, including conflicting observations.
+    """
+    for (sid,_),job in operations.jobs(evidence).items():
+        if (sid==server and job.get('provider_policy')==policy_digest
+                and job.get('provider_submit_op')
+                and (job.get('state') in operations.ACTIVE or job.get('provider_conflict'))):
+            return job
+    return None
 
 
 def admit(conn,scope,run_id,policy):
