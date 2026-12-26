@@ -230,9 +230,13 @@ function renderTurnMarkdown(row,text,complete=true) {
   row.complete=complete;
   const projection=globalThis.CrewProduct?.splitAnswer(text,row.evidence,complete)||{answer:text};
   try{renderMarkdown(row.body,projection.answer,complete);row.markdownWarning=false;
+    const priorOpen=row.operationDetails?.open,priorReport=row.operationReport;
     row.operationDetails?.remove();row.operationDetails=null;
     if(projection.report){
       const details=document.createElement('details');details.className='operation-receipts';
+      details.open=priorReport===projection.report && priorOpen!=null?priorOpen:projection.reviewRequired;
+      row.operationReport=projection.report;
+      if(projection.reviewRequired)details.dataset.reviewRequired='true';
       const summary=document.createElement('summary');summary.textContent=projection.label;
       const report=document.createElement('div');renderMarkdown(report,projection.report,true);
       details.append(summary,report);row.body.after(details);row.operationDetails=details;

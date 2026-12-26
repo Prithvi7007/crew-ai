@@ -75,6 +75,8 @@ def running_app(tmp_path, ollama_control):
             hold = ollama_control['hold']
             chunks = ollama_control.get('chunks', ['Hello from ', 'the simulated local model 👋'])
             events = [{'message': {'content': chunk}, 'done': False} for chunk in chunks]
+            if ollama_control.get('reasoning'):
+                events.insert(0, {'message': {'thinking': ollama_control['reasoning']}, 'done':False})
             events.append({'done': True, 'eval_count': 8, 'eval_duration': 1000000000, 'done_reason': 'stop'})
             data = [(json.dumps(event, ensure_ascii=False) + '\n').encode() for event in events]
             self.send_response(200)

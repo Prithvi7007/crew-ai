@@ -1374,7 +1374,6 @@ class Ports:
             answer=ground_answer(answer,evidence)
             answer=response_contract.finalize_file_output(self.req.content,answer,evidence)
             answer=response_contract.finalize_plain_output(self.req.content,answer,evidence)
-            answer=response_contract.finalize_greeting(self.req.content,answer,evidence)
             # Keep the checked source sections independently reconstructible.
             # If synthesis fails altogether, still present the real operation
             # receipt rather than hiding an acknowledged side effect.

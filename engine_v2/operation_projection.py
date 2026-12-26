@@ -286,8 +286,14 @@ def publish(conn,run_id,project_id,answer,evidence):
     if not rows:return answer,evidence
     report,anchors=render(rows,evidence.get('sources',[]))
     receipt={'rows':rows,'rows_sha256':canonical_digest(rows),'report_sha256':_digest_text(report)}
+    # A provider acknowledging a dispatch is not a terminal successful job.
+    # Keep the receipt visible when any outcome still needs review.
+    review_required=any(row['status']!='acknowledged' or
+                        (row.get('job') and row['job']['state'] not in ('completed','success','succeeded'))
+                        for row in rows)
     evidence={**evidence,'operation_outcome_receipt':receipt,
-              'operation_display':{'report':report,'report_sha256':receipt['report_sha256']}}
+              'operation_display':{'report':report,'report_sha256':receipt['report_sha256'],
+                                   'review_required':review_required}}
     review=evidence.get('grounding_review',{})
     if review.get('method')=='structured_source_sections' and review.get('sections'):
         evidence['grounding_review']={**review,'operation_outcome_receipt':receipt,

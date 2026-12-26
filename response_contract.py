@@ -158,26 +158,3 @@ def verify_artifact_status_report(text,receipt,artifacts=None):
         rendered,expected=artifact_status_report(receipt['manifest'] if artifacts is None else artifacts)
         return bool(rendered and rendered==text and receipt==expected)
     except (ValueError,TypeError,KeyError,UnicodeError,RecursionError):return False
-
-# Narrow conversational protocol: a bare greeting is not a research task.
-# Preserve normal replies, but never publish self-directed planning in this
-# bounded case. No generic regex rewriting of research, code or exact output.
-_BARE_GREETING=re.compile(r'\s*(?:hi|hello|hey|good (?:morning|afternoon|evening))[!. ]*\s*\Z',re.I)
-_REPLY_GREETING=re.compile(r'^\s*(?:hi|hello|hey|good (?:morning|afternoon|evening))\b',re.I)
-_SELF_NARRATION=re.compile(r'\b(?:I (?:should|must|need to|will respond|will answer)|the user (?:said|asked|wants)|let me (?:think|analyze)|respond (?:with|to)|as an AI)\b|</?think\b',re.I)
-
-
-def finalize_greeting(question,answer,evidence):
-    """Bound the final visible surface, only for an isolated greeting.
-    A substituted greeting is explicitly recorded, not a successful model eval.
-    """
-    if (not isinstance(question,str) or not _BARE_GREETING.fullmatch(question)
-            or not isinstance(answer,str) or any(evidence.get(k) for k in
-            ('external_attempts','python','tool_receipts','sources','artifact_status_receipt'))
-            or evidence.get('grounding_review',{}).get('sections')):
-        return answer
-    if len(answer)<=280 and _REPLY_GREETING.match(answer) and not _SELF_NARRATION.search(answer):
-        evidence['greeting_output']={'status':'model_reply_accepted'}
-        return answer
-    evidence['greeting_output']={'status':'boundary_fallback','model_answer_sha256':hashlib.sha256(answer.encode()).hexdigest()}
-    return 'Hi! How can I help you today?'

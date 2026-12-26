@@ -263,7 +263,8 @@
       text.append(node('strong',item.filename));
       const ready=item.lifecycle==='ready' && Number.isSafeInteger(item.byte_size) && item.byte_size>0 && /^[a-f0-9]{64}$/.test(item.sha256);
       text.append(node('small',ready?Math.ceil(item.byte_size/1024)+' KB · verified bytes'+(item.version>1?' · v'+item.version:''):(item.availability_reason || 'File unavailable')));
-      const format=(item.filename.split('.').pop()||'FILE').toUpperCase().slice(0,5);
+      const extension=/\.([a-z0-9]{1,8})$/i.exec(item.filename)?.[1];
+      const format=extension?.toUpperCase().slice(0,5)||'FILE';
       card.append(node('span',format,'artifact-format'),text);
       if(ready) {
         const link=node('a','Download');
