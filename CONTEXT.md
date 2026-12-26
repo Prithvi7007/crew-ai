@@ -1,6 +1,6 @@
 # CREW AI working context
 
-CREW AI is a standalone private chat workspace backed by desktop Ollama through the existing VPS connection. The first usable milestone is a versioned chat release with streaming, persistence, model selection, connection recovery, and honest inference metrics.
+BAI (formerly CREW AI) is a private local-model assistant with a FastAPI gateway, durable Engine V2 LangGraph execution, SQLite persistence, reviewed MCP capabilities, knowledge and authenticated artifact custody. Production runs two isolated profiles sharing the existing local inference provider. The current product and release evidence are documented in docs/bai-v1.0.md and docs/roadmap.md.
 
 ## Working agreements
 
@@ -18,7 +18,7 @@ CREW AI is a standalone private chat workspace backed by desktop Ollama through 
 
 ## Navigation
 
-- `app.py`: authenticated API, Ollama streaming, SQLite history.
+- `app.py`, `analysis_runs.py`, `engine_v2/`: authenticated API, durable V2 execution, local inference and run state.
 - `static/`: browser client and styles.
 - `tests/`: API tests and real-browser tests using a simulated Ollama server.
 - `scripts/package_release.py`: immutable source package and digest.
