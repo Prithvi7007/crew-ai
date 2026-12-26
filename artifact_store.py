@@ -53,11 +53,14 @@ def candidate(block,index):
 def blocks(raw):
     result=raw.get('result')
     if not isinstance(result,dict):return []
-    value=result.get('artifacts') if raw.get('kind')=='python' else result.get('content')
+    value=result.get('artifacts') if raw.get('kind') in ('python','provider_artifact') else result.get('content')
     return value if isinstance(value,list) else []
 
 
 def receipt_candidate(raw,block,index):
+    if raw.get('kind')=='provider_artifact':
+        if not isinstance(block,dict):return None
+        return block.get('name'),block.get('mime'),block.get('data'),block.get('unavailable') is True
     if raw.get('kind')!='python':return candidate(block,index)
     if not isinstance(block,dict):return None
     name=block.get('name')
@@ -104,11 +107,14 @@ async def prepare(conn,scope,run_id):
     prepared=[];total=0
     for op,serialized,when in rows(conn,scope,run_id):
         raw=json.loads(serialized)
-        if raw.get('kind') not in ('mcp','python'):continue
+        if raw.get('kind') not in ('mcp','python','provider_artifact'):continue
+        if raw.get('kind')=='provider_artifact':
+            from engine_v2.provider_exports import verify_parent
+            if not verify_parent(conn,scope,run_id,raw,op):continue
         if raw.get('kind')=='python' and not isinstance(raw.get('binding'),dict):continue
         observed=datetime.fromtimestamp(when,timezone.utc)
         envelope=result_envelope.normalize_result(scope,run_id,op,raw,'completed',observed)
-        if envelope.status not in ('read_returned','acknowledged'):continue
+        if envelope.status not in ('read_returned','acknowledged') and not (raw.get('kind')=='provider_artifact' and raw.get('result',{}).get('status')=='unavailable'):continue
         for index,block in enumerate(blocks(raw)):
             item=receipt_candidate(raw,block,index)
             if item is None:continue
@@ -123,14 +129,14 @@ async def prepare(conn,scope,run_id):
             if raw.get('kind')=='python' and mime=='application/octet-stream':kind='binary'
             reason=None;data=None
             if not valid_name(name):name=f"file-{index+1}";reason='Invalid filename.'
-            elif link:reason='Provider returned a resource link without verified bytes.'
+            elif link:reason='Reviewed provider export unavailable.' if raw.get('kind')=='provider_artifact' else 'Provider returned a resource link without verified bytes.'
             elif not kind or (kind!='binary' and PurePosixPath(name).suffix.lower()!=('.'+kind)):reason='Unsupported or mismatched media type.'
             else:
                 try:
                     data=decode(encoded);total+=len(data)
-                    if raw.get('kind')=='python' and (block.get('sha256')!=sha256(data).hexdigest() or
+                    if raw.get('kind') in ('python','provider_artifact') and (block.get('sha256')!=sha256(data).hexdigest() or
                             type(block.get('size')) is not int or block['size']!=len(data)):
-                        reason='Python output receipt byte identity mismatch.'
+                        reason='Output receipt byte identity mismatch.'
                     elif total>MAX_BYTES*2 or not await valid_bytes(kind,data):
                         reason='Artifact validation or run byte budget failed.'
                 except (ValueError,TypeError,OSError):reason='Invalid artifact bytes.'
@@ -152,6 +158,10 @@ def commit(conn,prepared):
     for artifact,(run,op,index,raw_hash) in prepared:
         row=conn.execute("SELECT result_json FROM tool_operations WHERE run_id=? AND operation=? AND state='completed'",(run,op)).fetchone()
         if not row or canonical_digest(json.loads(row[0]))!=raw_hash:raise ValueError('Artifact receipt changed before publication.')
+        raw=json.loads(row[0])
+        if raw.get('kind')=='provider_artifact':
+            from engine_v2.provider_exports import verify_parent
+            if not verify_parent(conn,artifact.scope,run,raw,op):raise ValueError('Provider export source proof changed before publication.')
         conn.execute("""INSERT OR IGNORE INTO bai_artifacts VALUES (?,?,?,?,?,?,?,?,?)""",
             (artifact.artifact_id,run,op,index,artifact.scope.profile_id,artifact.scope.project_id,
              artifact.scope.actor_id,raw_hash,artifact.model_dump_json()))
@@ -177,6 +187,9 @@ def open_ready(conn,scope,identifier):
     try:
         raw=json.loads(receipt[0])
         if canonical_digest(raw)!=row['raw_hash']:raise ValueError()
+        if raw.get('kind')=='provider_artifact':
+            from engine_v2.provider_exports import verify_parent
+            if not verify_parent(conn,artifact.scope,row['run_id'],raw,row['operation_id']):raise ValueError()
         item=receipt_candidate(raw,blocks(raw)[row['block_index']],row['block_index'])
         data=decode(item[2])
         if len(data)!=artifact.byte_size or sha256(data).hexdigest()!=artifact.sha256:raise ValueError()

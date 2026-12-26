@@ -23,7 +23,7 @@ def changed_since_read(evidence, server, fingerprint):
             return found
         if row.get('status')=='provider_acknowledged':
             found=True
-        job=job_snapshot(row.get('result'))
+        job=receipt_job(row)
         if row.get('status') in ('returned','provider_acknowledged') and job and job['state'] in TERMINAL:
             found=True
     return False
@@ -201,7 +201,14 @@ def fresh_status_read(cached,args,granted,tools):
     A replay of the *same* durable operation is handled before this function.
     Terminal/error receipts and ordinary reads retain deduplication.
     """
-    if not granted or monitor_tool(tools,granted.tool.server_id) is not granted:return False
+    if not granted:return False
+    if cached.get('provider_job'):
+        old=receipt_job(cached)
+        from .provider_exports import grant_key
+        return bool(old and old.get('provider_role')=='status' and set(args)=={'id'} and old['id']==args['id']
+                    and old['state'] in ACTIVE and granted.grant.risk=='read'
+                    and all(cached.get(k)==v for k,v in grant_key(granted).items()))
+    if monitor_tool(tools,granted.tool.server_id) is not granted:return False
     if set(args)!={'job_id'}:return False
     old=job_snapshot(cached.get('result'))
     return bool(old and old['id']==args['job_id'] and old['state'] in ACTIVE)
@@ -300,7 +307,7 @@ def repeat_blocked(evidence,server,fingerprint):
     failed_jobs=set()
     for r in evidence.get('tool_receipts',[]):
         if r.get('server_id')!=server:continue
-        job=job_snapshot(r.get('result'))
+        job=receipt_job(r)
         if r.get('fingerprint')==fingerprint:
             if r.get('status')=='error':failed=True
             if job:failed_jobs.add(job['id'])
@@ -336,13 +343,16 @@ def exact_receipt(operation,evidence):
 def exact_outcome(operation,evidence):
     receipt=exact_receipt(operation,evidence)
     if not receipt:return False,None
-    job=job_snapshot(receipt.get('result'))
+    job=receipt_job(receipt)
     args=operation.get('arguments') or {}
-    if operation.get('expects_job_snapshot') and not job:return False,None
+    if (operation.get('expects_job_snapshot') or receipt.get('provider_review')) and not job:return False,None
+    if operation.get('provider_review') and receipt.get('provider_review')!=operation['provider_review']:return False,None
     if job:
-        if args.get('job_id') and job['id']!=args['job_id']:return False,None
+        requested=args.get('id') if job.get('provider_role')=='status' else args.get('job_id')
+        if requested and job['id']!=requested:return False,None
         if args.get('workspace_id') and job.get('workspace')!=args['workspace_id']:return False,None
         latest=jobs(evidence).get((operation['server'],job['id']),job)
+        if job.get('provider_policy') and job['provider_policy']!=latest.get('provider_policy'):return False,None
         return latest['state'] in ('succeeded','success','completed'),latest
     return True,None
 
@@ -355,6 +365,8 @@ def explicit_report(operation,evidence):
         answer=report(evidence,{'servers':[operation['server']],'job_id':job['id']})
         diagnostic=failure_details(evidence)
         return answer+('\n\nProvider or access diagnostics:\n'+diagnostic if diagnostic else '')
+    if receipt and not complete and (operation.get('expects_job_snapshot') or receipt.get('provider_review')):
+        return 'Provider acknowledged the call, but no valid reviewed job completion was verified. No file is implied by this receipt.'
     if receipt and complete:
         title='Provider acknowledged the exact operation' if receipt.get('risk')=='approval_required' else 'Provider returned the exact requested result'
         return title+' ['+receipt['label']+'].\n\nProvider receipt:\n\n'+literal_output(receipt_payload(receipt.get('result',{})))
@@ -379,6 +391,14 @@ def job_snapshot(result):
     return {**data,'id':identity,'state':state}
 
 
+def receipt_job(receipt):
+    if not isinstance(receipt,dict):return None
+    if 'provider_review' in receipt or 'provider_job' in receipt:
+        from .provider_exports import typed_snapshot
+        return typed_snapshot(receipt)
+    return job_snapshot(receipt.get('result'))
+
+
 def _actual(receipt):
     return (receipt.get('kind')=='mcp' and receipt.get('status') in ('returned','provider_acknowledged')
             and isinstance(receipt.get('label'),str))
@@ -388,17 +408,30 @@ def jobs(evidence):
     latest={}
     for receipt in evidence.get('tool_receipts',[]):
         if not _actual(receipt):continue
-        j=job_snapshot(receipt.get('result'));sid=receipt.get('server_id')
+        j=receipt_job(receipt);sid=receipt.get('server_id')
         if j and isinstance(sid,str):
             key=(sid,j['id'])
             old=latest.get(key,{})
             # Provider snapshots are chronological within the recorded run.
             # A stale queued snapshot may not erase a terminal job receipt.
-            if old.get('state') in TERMINAL and j['state'] in ACTIVE:continue
+            if old.get('state') in TERMINAL and j['state'] in ACTIVE and not j.get('provider_policy'):continue
             # Read-only operations can also start asynchronous jobs (e.g. CI
             # verification). A status-only observation does not itself submit work.
-            submitted=not ('status' in str(receipt.get('tool_name','')).casefold() and receipt.get('risk')=='read')
-            latest[key]={**j,'label':receipt['label'],'monitor':bool(old.get('monitor') or submitted or receipt.get('risk')=='approval_required')}
+            if j.get('provider_policy'):
+                # No policy mixing or terminal contradiction may become success.
+                if old and old.get('provider_policy')!=j['provider_policy']:
+                    latest[key]={**j,'state':'error','monitor':False,'provider_conflict':True};continue
+                submitted=j.get('provider_role')=='submit'
+                if (old.get('provider_conflict') or (submitted and old.get('provider_submit_op'))
+                        or (old.get('state') in TERMINAL and (old['state']!=j['state'] or old.get('export_identity')!=j.get('export_identity')))):
+                    latest[key]={**old,'state':'error','monitor':False,'provider_conflict':True};continue
+                latest[key]={**j,'label':receipt['label'],'monitor':bool(old.get('monitor') or submitted),
+                    'provider_submit_op':receipt.get('operation_id') if submitted else old.get('provider_submit_op')}
+            else:
+                if old.get('provider_policy'):
+                    latest[key]={**old,'state':'error','monitor':False,'provider_conflict':True};continue
+                submitted=not ('status' in str(receipt.get('tool_name','')).casefold() and receipt.get('risk')=='read')
+                latest[key]={**j,'label':receipt['label'],'monitor':bool(old.get('monitor') or submitted or receipt.get('risk')=='approval_required')}
     return latest
 
 

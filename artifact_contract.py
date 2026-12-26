@@ -40,6 +40,24 @@ async def validate_bytes(kind, raw):
             await proc.wait()
 
 
+async def validate_provider_bytes(kind,raw,token):
+    # Pass the private literal through stdin only. The bounded archive worker
+    # checks both the compressed data and decoded member bytes.
+    import struct
+    if not isinstance(token,str):return False
+    secret=token.encode()
+    if not 1<=len(secret)<=4096 or kind!='pptx' or not 0<len(raw)<=MAX_BYTES:return False
+    proc=await asyncio.create_subprocess_exec(
+        sys.executable,'-I',str(Path(__file__).with_name('artifact_worker.py')),kind,str(MAX_BYTES),'--deny-reflection',
+        stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+    try:
+        await asyncio.wait_for(proc.communicate(struct.pack('>I',len(secret))+secret+raw),timeout=12)
+        return proc.returncode==0
+    except asyncio.TimeoutError:return False
+    finally:
+        if proc.returncode is None:proc.kill();await proc.wait()
+
+
 async def inspect_result(result, expected):
     """Validate only requested document types. Return a copy plus trusted verification metadata."""
     result = {**result, 'artifacts': [dict(a) for a in result.get('artifacts', [])]}

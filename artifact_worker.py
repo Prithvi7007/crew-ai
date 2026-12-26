@@ -32,7 +32,7 @@ def xml(raw):
     return ElementTree.fromstring(text)
 
 
-def office(raw, kind):
+def office(raw, kind, denied=()):
     part, root = ROOTS[kind]
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         infos = archive.infolist()
@@ -43,6 +43,8 @@ def office(raw, kind):
             raise ValueError('Unsafe or encrypted archive member')
         if archive.testzip() is not None:
             raise ValueError('Corrupt archive member')
+        if denied and any(secret in archive.read(i) for i in infos for secret in denied):
+            raise ValueError('Export contains reflected credentials')
         manifest = xml(archive.read('[Content_Types].xml'))
         if manifest.tag != '{http://schemas.openxmlformats.org/package/2006/content-types}Types':
             raise ValueError('Invalid content type manifest')
@@ -104,7 +106,16 @@ def png(raw):
 
 def main():
     kind = sys.argv[1]
+    denied=()
+    if len(sys.argv)>3 and sys.argv[3]=='--deny-reflection':
+        import base64
+        count=struct.unpack('>I',sys.stdin.buffer.read(4))[0]
+        if not 1<=count<=4096:raise ValueError('Invalid private validation input')
+        token=sys.stdin.buffer.read(count)
+        if len(token)!=count:raise ValueError('Invalid private validation input')
+        denied=(token,base64.b64encode(token))
     raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+    if denied and any(secret in raw for secret in denied):raise ValueError('Export contains reflected credentials')
     if not 0 < len(raw) <= MAX_BYTES:
         raise ValueError('Document exceeds validation bounds')
     if kind == 'png':
@@ -112,7 +123,7 @@ def main():
     elif kind == 'pdf':
         pdf(raw)
     else:
-        office(raw, kind)
+        office(raw, kind, denied)
 
 
 if __name__ == '__main__':

@@ -30,6 +30,9 @@ def normalize_result(scope,run_id,operation_id,receipt,ledger_state,observed_at)
     result=receipt.get('result')
     if ledger_state!='completed':
         status='unknown'
+    elif receipt.get('kind')=='provider_artifact':
+        # Local verified-byte acquisition, distinct from the provider's MCP result.
+        status='read_returned' if isinstance(result,dict) and result.get('status')=='bytes_verified' else 'error'
     elif not isinstance(result,dict) or type(result.get('isError')) is not bool or not isinstance(result.get('content'),list):
         status='error'
     elif result['isError'] or result.get('error'):
@@ -56,7 +59,7 @@ def ledger_envelopes(conn,scope,run_id):
         JOIN analysis_runs r ON r.id=t.run_id WHERE t.run_id=? AND r.project_id=?
         AND result_json IS NOT NULL ORDER BY t.created,t.operation""",(run_id,scope.project_id)):
         raw=json.loads(row[2])
-        if raw.get('kind') not in ('mcp','mcp_read_failure','python'):continue
+        if raw.get('kind') not in ('mcp','mcp_read_failure','python','provider_artifact'):continue
         if raw.get('kind')=='python' and not isinstance(raw.get('binding'),dict):continue
         records.append(normalize_result(accepted.scope,run_id,row[0],raw,row[1],
             datetime.fromtimestamp(row[3],timezone.utc)))

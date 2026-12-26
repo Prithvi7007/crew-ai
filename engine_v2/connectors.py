@@ -421,6 +421,20 @@ class ConnectorManager:
         finally:
             _private_sdk.reset(marker)
 
+    async def fetch_reviewed_export(self, admission):
+        # Internal-only transport; the runtime owns scope/grant checks and the
+        # separate durable read claim. No model-callable URL parameter.
+        from .provider_exports import fetch_bytes
+        status=admission.policy['status']
+        item=self._verified(status['server_id'],status['tool_name'])
+        if item.current_wire.get(status['tool_name'])!=item.wire[status['tool_name']]:
+            raise ConnectorUnavailable("Export status contract changed")
+        if _secret_bearing(admission.path,item.binding.token):
+            raise ConnectorUnavailable("Invalid export locator")
+        marker=_private_sdk.set(True)
+        try:return await fetch_bytes(admission,item.binding.endpoint,item.binding.token)
+        finally:_private_sdk.reset(marker)
+
     async def invoke(self, server_id, tool_name, arguments):
         """Dispatch once; caller must already recheck and claim its exact grant."""
         self.validate_arguments(server_id,tool_name,arguments)

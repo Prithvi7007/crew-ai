@@ -418,6 +418,19 @@ class Ports:
         return ([t for t in builtins if t.adapter in ('search','github_read')],
                 RegistryView(tuple(item for item in view.tools if item.grant.risk=='read'),view.diagnostics))
 
+    def provider_review(self,c,binding):
+        from . import provider_exports
+        policies=provider_exports.load_contracts()
+        if not policies:return None,None
+        scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
+        from v1_migrations import accepted_ref
+        accepted=accepted_ref(c,scope,self.run_id)
+        if not accepted or accepted.scope!=scope:return None,None
+        tools=self.view(c).tools
+        match=next((g for g in tools if all(provider_exports.grant_key(g).get(k)==v for k,v in binding.items())),None)
+        if not match:return None,None
+        return provider_exports.review_for(provider_exports.current_contracts(scope,tools,policies),provider_exports.grant_key(match))
+
     def exact_checkpoint(self,state,resolved,writer,metrics=None):
         evidence={**state['evidence']}
         if resolved['status']=='blocked':
@@ -428,8 +441,10 @@ class Ports:
                     'generation':state.get('generation',0)+1,'pending':[],'answer':resolved['reason'],'evidence':evidence,
                     'done_reason':'exact_native_blocked'}
         call=resolved['call'];binding=resolved['binding'];args=call['function']['arguments']
+        with closing(self.b['db']()) as c:_,review=self.provider_review(c,binding)
         operation={'status':'ready','operation_id':call['id'],'server':binding['server_id'],'name':binding['tool_name'],
-            'arguments':args,'expects_job_snapshot':resolved['expects_job_snapshot'],
+            'arguments':args,'expects_job_snapshot':resolved['expects_job_snapshot'] or bool(review),
+            **({'provider_review':review} if review else {}),
             'fingerprint':operations.call_fingerprint(binding['server_id'],binding['tool_name'],args)}
         writer({'type':'workflow','step':'Resolving exact reviewed native operation'})
         return {**({'metrics':metrics} if metrics is not None else {}),'explicit_operation':operation,'generation':state.get('generation',0)+1,
@@ -634,10 +649,18 @@ class Ports:
         # Read existing acknowledged receipts or terminal read diagnostics
         # before network preflight: a resumed checkpoint cannot repeat a call.
         with closing(self.b['db']()) as c:
-            prior=c.execute('SELECT state FROM tool_operations WHERE run_id=? AND operation=?',(self.run_id,op)).fetchone()
+            prior=c.execute('SELECT state,result_json FROM tool_operations WHERE run_id=? AND operation=?',(self.run_id,op)).fetchone()
             if prior:
+                if prior['result_json']:
+                    old=json.loads(prior['result_json'])
+                    if old.get('provider_review'):payload['provider_review']=old['provider_review']
                 result=agent_ledger.claim(c,self.run_id,op,payload)
                 return self.record(state,name,{**result,'operation_id':op},message)
+            policy,provider_review=self.provider_review(c,binding)
+            if provider_review:payload['provider_review']=provider_review
+            exact=state.get('explicit_operation') or {}
+            if exact.get('provider_review') and exact['provider_review']!=provider_review:
+                return message({'error':'Reviewed provider contract changed; no call was made.'})
             cached=agent_ledger.prior_read(c,self.run_id,payload)
             if cached:
                 current=self.view(c).tools
@@ -708,6 +731,9 @@ class Ports:
                     'operation_id':op,'fingerprint':fingerprint,'server_id':sid,
                     'tool_name':tool_name,'operation_state':'awaiting_approval'}}
                 return {'waiting':{'operation_id':op,'digest':row['digest']},'evidence':waiting_evidence}
+            current_policy,current_review=self.provider_review(c,binding)
+            if current_review!=provider_review:
+                return message({'error':'Reviewed provider contract changed; no call was made.'})
             if decision.status=='ready_for_atomic_claim':
                 approval_store.claim(c,self.run_id,self.project,op,row['digest'])
             prior=agent_ledger.claim(c,self.run_id,op,payload)
@@ -726,6 +752,7 @@ class Ports:
                 'fingerprint':fingerprint,**{k:binding[k] for k in operations.READ_BINDING},
                 'result':{'failed':True,'acknowledged':False,
                           'diagnostic':'Connector read was not acknowledged; no provider result is available. Use previously returned evidence; do not assume this read succeeded.'}}
+            if provider_review:diagnostic['provider_review']=provider_review
             with closing(self.b['db']()) as c,c:
                 c.execute('BEGIN IMMEDIATE');self.assert_worker(c)
                 agent_ledger.fail_read(c,self.run_id,op,diagnostic)
@@ -743,6 +770,19 @@ class Ports:
             wrapped['monitor_job_id']=monitor['job_id']
         with closing(self.b['db']()) as c,c:
             c.execute('BEGIN IMMEDIATE');self.assert_worker(c)
+            # Adapter projection is private operator-reviewed metadata. Preserve
+            # the original raw result even if enrollment or shape validation fails.
+            from . import provider_exports
+            if provider_review:
+                wrapped['provider_review']=provider_review
+                try:
+                    current_policy,current_review=self.provider_review(c,binding)
+                    projected=provider_exports.project_observation((policy,),wrapped,args) if current_review==provider_review else None
+                except Exception:projected=None
+                if projected:
+                    wrapped['provider_job']=projected
+                    if monitor and projected['role']=='status' and monitor.get('job_id')==args.get('id'):
+                        wrapped['monitor_job_id']=projected['id']
             agent_ledger.complete(c,self.run_id,op,wrapped)
             if decision.status=='ready_for_atomic_claim':approval_store.complete(c,self.run_id,self.project,op,result)
         return self.record(state,name,{**wrapped,'operation_id':op},message)
@@ -760,6 +800,9 @@ class Ports:
             except (ValueError,TypeError):body={}
             try: observed=operations.job_snapshot(json.loads(body.get('result',{}).get('text','')))
             except (ValueError,TypeError,AttributeError):observed=None
+            if current and current.get('provider_policy'):
+                row=next((r for r in reversed(evidence['tool_receipts']) if r.get('operation_id')==call.get('operation_id')),None)
+                observed=operations.receipt_job(row) if row else None
             if not current or not observed or observed['id']!=previous['job_id'] or body.get('error') or body.get('failed') or body.get('acknowledged') is False:
                 info['stopped']='status read did not return current provider evidence'
                 monitors[key]=info
@@ -778,8 +821,20 @@ class Ports:
                 monitors[key]={**info,'stopped':'monitor window elapsed; provider job may still run'}
                 evidence={**evidence,'warnings':[*evidence.get('warnings',[]),'Job '+jid+' still active when monitoring window elapsed.']}
                 continue
+            status_args={'job_id':jid}
             with closing(self.b['db']()) as c:
-                granted=operations.monitor_tool(self.view(c).tools,sid)
+                tools=self.view(c).tools
+                if job.get('provider_policy'):
+                    from . import provider_exports
+                    from crew_core.contracts import canonical_digest
+                    scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
+                    policies=provider_exports.current_contracts(scope,tools)
+                    policy=next((p for p in policies if canonical_digest(p)==job['provider_policy']),None)
+                    # Do not silently promote an approval-required status to read.
+                    granted=next((g for g in tools if policy and policy['status']['risk']=='read'
+                        and provider_exports.grant_key(g)==policy['status']),None)
+                    status_args={'id':jid}
+                else:granted=operations.monitor_tool(tools,sid)
             if not granted:
                 monitors[key]={**info,'stopped':'no unambiguous reviewed status tool'}
                 evidence={**evidence,'warnings':[*evidence.get('warnings',[]),'No reviewed status tool for job '+jid+'.']}
@@ -789,7 +844,7 @@ class Ports:
                 'connector_revision':granted.connection_revision,'grant_revision':granted.grant.revision}
             count=info['polls']+1
             op='monitor-'+key+'-'+str(count)
-            native={'id':op,'function':{'name':alias,'arguments':{'job_id':jid}}}
+            native={'id':op,'function':{'name':alias,'arguments':status_args}}
             monitors[key]={**info,'polls':count}
             get_stream_writer()({'type':'workflow','step':'Monitoring acknowledged provider job '+jid})
             if getattr(self,'lease',None):self.lease.park()
@@ -928,7 +983,7 @@ class Ports:
             if receipt.get('risk'):entry['risk']=receipt['risk']
             if receipt.get('fingerprint'):entry['fingerprint']=receipt['fingerprint']
             if receipt.get('operation_id'):entry['operation_id']=receipt['operation_id']
-            for k in (*operations.READ_BINDING,'monitor_job_id'):
+            for k in (*operations.READ_BINDING,'monitor_job_id','provider_review','provider_job'):
                 if k in receipt:entry[k]=receipt[k]
         evidence['tool_receipts'].append(entry)
         if kind=='search':
@@ -1280,6 +1335,13 @@ class Ports:
         capture=None if deferred else await memory_context.candidates(self.b,self.req,state['memory_revision'])
         prepared_artifacts=[]
         if state.get('run_ref_v1'):
+            from .provider_exports import acquire_for_run
+            def validate_export_scope(c):
+                assert_current_conversation(c,self.req,self.plan)
+                validate_files(self.b,self.req,self.plan)
+                if self.req.file_ids and 'files' not in workspace_store.project(c,self.project)['settings']['plugins']:
+                    raise HTTPException(409,'Selected file access changed.')
+            await acquire_for_run(self,validate_scope=validate_export_scope)
             with closing(self.b['db']()) as c:
                 scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
                 prepared_artifacts=await artifact_store.prepare(c,scope,self.run_id)

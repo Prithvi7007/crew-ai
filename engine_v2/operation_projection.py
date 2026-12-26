@@ -53,6 +53,7 @@ def _matches(approval,ledger,raw):
         binding={k:approval[k] for k in ('server_id','tool_name',*operations.READ_BINDING)}
         payload={'name':model_alias(binding['server_id'],binding['tool_name']),
                  'binding':binding,'arguments':args}
+        if raw.get('provider_review'):payload['provider_review']=raw['provider_review']
         immutable={k:approval[k] for k in ('run_id','project_id','operation_id',
                       'server_id','tool_name','schema_digest','grant_revision','connector_revision','arguments')}
         return (raw.get('kind')=='mcp' and raw.get('risk')=='approval_required'
@@ -95,42 +96,53 @@ def _source(approval,raw,evidence):
     return None,None
 
 
-def _job(approval,raw,ledger):
+def _job(approval,raw,ledger,approval_map=None):
     # Only a recognized actual job acknowledgement and backend-enqueued,
     # exact reviewed monitor reads for that same connector/job identity
     # can update the reported job state. This is not independent effect proof.
-    initial=operations.job_snapshot(raw['result'])
+    initial=operations.receipt_job(raw)
     if not initial:return None
-    job_id=initial['id'];state=initial['state'];hashes=[canonical_digest(raw)]
+    job_id=initial['id'];state=initial['state'];identity=initial.get('export_identity');hashes=[canonical_digest(raw)]
     after_dispatch=False
     for op,entry in ledger.items():
         if op==approval['operation_id']:
             after_dispatch=True;continue
         if not after_dispatch or entry['state']!='completed':continue
         value=_raw(entry)
-        if (not value or value.get('kind')!='mcp' or value.get('risk')!='read'
-                or value.get('server_id')!=approval['server_id']
-                or value.get('monitor_job_id')!=job_id):continue
+        if not value or value.get('kind')!='mcp' or value.get('server_id')!=approval['server_id']:continue
+        typed=bool(initial.get('provider_policy'))
+        if typed:
+            projected=operations.receipt_job(value)
+            if not projected or projected.get('provider_policy')!=initial['provider_policy'] or projected['id']!=job_id:continue
+            if projected.get('provider_role')=='submit':
+                state='conflicting';hashes=[hashes[-1],canonical_digest(value)];continue
+            if value.get('risk')=='approval_required':
+                a=(approval_map or {}).get(op)
+                if not a or a['state']!='completed' or not _matches(a,entry,value) or a['arguments']!={'id':job_id}:continue
+            elif value.get('risk')!='read':continue
+        elif value.get('risk')!='read' or value.get('monitor_job_id')!=job_id:continue
         try:
-            args={'job_id':job_id}
+            args={'id':job_id} if initial.get('provider_policy') else {'job_id':job_id}
             binding={k:value[k] for k in ('server_id','tool_name',*operations.READ_BINDING)}
             payload={'name':model_alias(binding['server_id'],binding['tool_name']),
                      'binding':binding,'arguments':args}
+            if value.get('provider_review'):payload['provider_review']=value['provider_review']
             if (agent_ledger.payload_digest(payload)!=entry['payload_sha256'] or
                     operations.call_fingerprint(binding['server_id'],binding['tool_name'],args)!=value.get('fingerprint')):
                 continue
             result=value['result']
             if (not isinstance(result,dict) or result.get('isError') is not False
                     or not isinstance(result.get('content'),list)):continue
-            job=operations.job_snapshot(result)
+            job=operations.receipt_job(value)
+            if initial.get('provider_policy') and (not job or job.get('provider_policy')!=initial['provider_policy'] or job.get('provider_role')!='status'):continue
             if not job or job['id']!=job_id:continue
             observed=job['state']
             if state=='conflicting':continue
-            if state in operations.TERMINAL and observed in operations.ACTIVE:continue
-            if state in operations.TERMINAL and observed in operations.TERMINAL and observed!=state:
+            if state in operations.TERMINAL and observed in operations.ACTIVE and not typed:continue
+            if state in operations.TERMINAL and (observed in operations.TERMINAL or typed) and (observed!=state or (typed and identity!=job.get('export_identity'))):
                 state='conflicting';hashes=[hashes[-1],canonical_digest(value)]
             else:
-                state=observed;hashes=[canonical_digest(value)]
+                state=observed;identity=job.get('export_identity');hashes=[canonical_digest(value)]
         except (KeyError,TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
             continue
     return {'id':job_id,'state':state,'receipt_hashes':hashes}
@@ -148,7 +160,7 @@ def collect(conn,run_id,project_id,evidence):
     # Do not pull large ordinary read/artifact bodies into the presentation
     # port. Include exact approval records (even incomplete/malformed ones),
     # orphan write receipts, and backend-bound job-monitor receipts only.
-    admitted="CASE WHEN json_valid(result_json) THEN (json_extract(result_json,'$.risk')='approval_required' OR json_extract(result_json,'$.monitor_job_id') IS NOT NULL) ELSE 0 END"
+    admitted="CASE WHEN json_valid(result_json) THEN (json_extract(result_json,'$.risk')='approval_required' OR json_extract(result_json,'$.monitor_job_id') IS NOT NULL OR json_extract(result_json,'$.provider_job') IS NOT NULL) ELSE 0 END"
     parameters=[run_id]
     if has_table:
         admitted+=" OR operation IN (SELECT operation_id FROM engine_v2_approvals WHERE run_id=? AND project_id=?)"
@@ -170,7 +182,7 @@ def collect(conn,run_id,project_id,evidence):
                 status='provider_error'
             else:
                 status='acknowledged';label,source_hash=_source(approval,raw,evidence)
-                job=_job(approval,raw,ledger)
+                job=_job(approval,raw,ledger,{a['operation_id']:a for a in approvals})
         else:status='unverified'
         rows.append({'operation_id':op,'tool_name':approval['tool_name'],'status':status,
                      'receipt_sha256':receipt_hash,'source_label':label,'source_sha256':source_hash,'job':job})
