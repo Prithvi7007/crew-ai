@@ -96,3 +96,14 @@ class ExposureTests(unittest.TestCase):
         self.assertEqual(len(self.exposure.select(view, target, 1_000_000,
                                                    prompt_bytes=1_000_000).selected_aliases), 185)
         self.assertEqual(self.exposure.select(view, target, 0, prompt_bytes=4000).schemas, ())
+
+    def test_progressive_budget_preserves_top_ranked_skill_protocol(self):
+        target=self.names["repo_status"]
+        hint="Use exact verified identity from a prior read before requesting write approval."
+        result=self.exposure.select(self.view,target,30000,prompt_bytes=1,
+                                    skill_hints={target:hint})
+        self.assertIn(target,result.selected_aliases)
+        self.assertIn(target,result.hinted_aliases)
+        self.assertTrue(result.search_available)
+        self.assertIn(hint,next(s["function"]["description"] for s in result.schemas
+                                if s["function"]["name"]==target))

@@ -124,7 +124,7 @@
         "wa_find_mentions",
         "wa_conversation_evidence"
       ],
-      "hint": "Resolve authorized chat and participant IDs; verify aliases; cite attributed message IDs/timestamps and bounded coverage; require exact write approval.",
+      "hint": "Use exact chat_id from wa_list_chats. For wa_reply, verify the exact chat_id/message_id pair via wa_get_message; never construct IDs. Discover hidden tools via tool_search. Verify aliases; require exact write approval and cite bounded evidence.",
       "observed_reviewed_risk": {
         "wa_status": "read",
         "wa_list_chats": "read",
