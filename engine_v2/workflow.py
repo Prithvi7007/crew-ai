@@ -12,6 +12,13 @@ VERSION = 3
 
 
 class State(TypedDict, total=False):
+    # Optional additive metadata keeps old V2 checkpoint shape readable.
+    # It never grants tool or approval authority.
+    run_ref_v1: dict
+    task_context_enabled: bool
+    task_objective: dict | None
+    task_delta: dict
+    completion_candidates: list[str]
     messages: list
     evidence: dict
     memory_revision: int
@@ -55,8 +62,9 @@ def build(ports, saver):
                 'messages': state['messages']+[result['message']],
                 'evidence': result.get('evidence', state['evidence']),
                 'query': result.get('query', state.get('query',''))}
-        # An acknowledged asynchronous job may enqueue only a reviewed read
-        # status call. Every poll has its own durable operation/receipt.
+        if 'task_delta' in result:update['task_delta']=result['task_delta']
+        # An acknowledged asynchronous job may propose an exactly reviewed
+        # status call. Every poll retains its own risk, approval and receipt.
         if hasattr(ports,'followup'):
             update.update(await ports.followup({**state,**update},call,result))
         return update

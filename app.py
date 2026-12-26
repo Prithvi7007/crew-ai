@@ -115,7 +115,7 @@ async def home():
 
 @app.get('/assets/{name}', dependencies=[Depends(auth)])
 async def asset(name: str):
-    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js', 'ui-shell.js', 'disclosure.js', 'icons.svg', 'engine-v2.js', 'engine-v2.css', 'tasks.js'}:
+    if name not in {'app.js', 'style.css', 'research.js', 'workspace.js', 'ui-shell.js', 'disclosure.js', 'icons.svg', 'engine-v2.js', 'engine-v2.css', 'tasks.js', 'bai-theme.js', 'bai-tokens.css', 'bai-shell.css'}:
         raise HTTPException(404)
     return FileResponse(ROOT / 'static' / name)
 
@@ -483,11 +483,19 @@ async def delete_conversation(cid: str, project_id: str | None = None):
     return Response(status_code=204)
 
 
+# Apply additive BAI migrations once before the existing background workers start.
+import v1_migrations
+v1_migrations.install(app, lambda: db())
+
 # The developer gateway reuses authentication, SQLite, and the inference lock.
 import developer_gateway
 developer_gateway.install(app, globals())
 import research_api
 research_api.install(app, globals())
+import artifact_api
+artifact_api.install(app, globals())
+import activity_api
+activity_api.install(app, globals())
 
 workspace_api.install(app, globals())
 mcp_write.install(app, globals())

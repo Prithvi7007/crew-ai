@@ -1,0 +1,9 @@
+"""Host-independent metadata port. Implementations never confer authorization."""
+from typing import Protocol
+from .contracts import Scope,TurnRequest,RunRef,RunEvent
+
+
+class RunEvents(Protocol):
+    def accept(self,scope:Scope,request:TurnRequest,run_id:str)->RunRef: ...
+    def publish(self,scope:Scope,event:RunEvent)->int: ...
+    def replay(self,scope:Scope,run_id:str,after:int=0)->list[RunEvent]: ...

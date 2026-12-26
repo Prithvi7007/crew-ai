@@ -1,10 +1,14 @@
-# CREW AI
+# BAI (formerly CREW AI)
 
-CREW AI is a private assistant powered by your existing local inference provider, with a FastAPI gateway, LangGraph, SQLite persistence, and a clean browser interface.
+BAI is a private assistant powered by your existing local inference provider, with a FastAPI gateway, LangGraph, SQLite persistence, reviewed MCP integrations and a responsive conversation workspace.
+
+Read [the BAI v1.0 guide](docs/bai-v1.0.md) for the current architecture, verified artifact handling, migration and release gates. Historical CREW AI API, configuration, package and service names are retained for compatibility.
+
+## Historical foundation
 
 **v0.18.3** adds semantic cross-conversation episodic recall, resilient hosted MCP execution and live private web search provisioning to the existing conversation continuity, semantic facts, two-profile isolation and persistent tasks. It retains the two isolated accounts and eight-character minimum password policy. The v0.18.0 design focuses on Chat, Memory, Tools, Tasks, and Settings. New browser chats select Engine V2 when the enabled runtime is available. The two-account installation runs the same code in two separately authenticated, privately stored runtime profiles while sharing the existing model backend. Production is not changed by a source release.
 
-Read [the v0.18.0 release guide](docs/crew-ai-simple-0.18.0.md) first for the new workflow, deployment boundaries, and acceptance checklist. The historical sections below explain preserved legacy APIs and previous capabilities, not the current default UI.
+The [v0.18.0 release guide](docs/crew-ai-simple-0.18.0.md) documents the earlier workflow, deployment boundaries and acceptance checklist. The historical sections below explain preserved legacy APIs and previous capabilities, not the current default UI.
 
 ## Run locally
 

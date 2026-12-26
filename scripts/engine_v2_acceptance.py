@@ -2,7 +2,7 @@
 
 Run from a clean candidate source tree with its V2 dependencies installed:
   python scripts/engine_v2_acceptance.py
-  python scripts/engine_v2_acceptance.py --live-qwen
+  python scripts/engine_v2_acceptance.py --live-qwen --thinking standard --lock-path /run/crew-ai-inference/model.lock
 
 Default uses a deterministic model and synthetic connector. --live-qwen uses
 only the private loopback Betelgeuse inference endpoint for synthetic prompts.
@@ -105,8 +105,15 @@ def main():
     mode.add_argument('--live-qwen',action='store_true')
     mode.add_argument('--browser',action='store_true')
     mode.add_argument('--bridge-read',action='store_true')
+    parser.add_argument('--thinking',choices=('standard','smart'),default='standard')
+    parser.add_argument('--omit-write-in-synthesis',action='store_true',
+                        help='Scripted regression: omit a known write result from model synthesis.')
+    parser.add_argument('--lock-path',help='Existing shared inference lock; required for real model runs')
     parser.add_argument('--browser-executable',help='Optional installed Chromium executable for --browser')
     args=parser.parse_args()
+    if args.live_qwen and not args.lock_path:parser.error('Live qualification requires the existing shared inference lock.')
+    if args.omit_write_in_synthesis and (args.live_qwen or args.browser or args.bridge_read):
+        parser.error('The omission regression is only for the scripted fixture.')
     if args.bridge_read:
         parser.error('In-product Development Bridge acceptance is retired in CREW AI 0.18. Use the synthetic connector acceptance instead.')
     root=Path(__file__).resolve().parents[1]
@@ -125,11 +132,23 @@ def main():
             CREW_INFERENCE_PROVIDER='betelgeuse',BETELGEUSE_URL='http://127.0.0.1:18080',
             CREW_MODEL_IDLE_SECONDS='90',CREW_MODEL_TOTAL_SECONDS='180',CREW_MEMORY_DEFAULT_MODE='off',
             LANGSMITH_TRACING='false',PYTHONUNBUFFERED='1')
+        if args.live_qwen:
+            os.environ.update(CREW_AI_INFERENCE_LOCK=args.lock_path,CREW_MODEL_IDLE_SECONDS='120',CREW_MODEL_TOTAL_SECONDS='600')
         import app as gateway
         from fastapi.testclient import TestClient
         from engine_v2 import connectors, runtime, catalog, registry
         import model_backend
         import answer_grounding
+        model_trace=directory/'actual_model.jsonl'
+        from scripts.live_model_contract import install_observer,cursor,evidence_since
+        if args.live_qwen:
+            import betelgeuse_backend
+            install_observer(betelgeuse_backend,model_trace,'Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf')
+        def verify_live(offset,case,native=False):
+            if not args.live_qwen:return
+            evidence=evidence_since(model_trace,offset,args.thinking=='smart')
+            check(not native or evidence['native_tool_requests']>0,'Actual native model tool request not observed')
+            print('ACTUAL_MODE_EVIDENCE '+json.dumps({'case':case,**evidence},sort_keys=True),flush=True)
 
         check(gateway.DB==directory/'acceptance.sqlite','Database isolation failed')
         check(runtime.available(),'V2 dependencies unavailable')
@@ -218,6 +237,11 @@ def main():
                     expected={'read_probe':token,'write_probe':write_token}.get(source['name'])
                     check(source['kind']=='mcp' and expected is not None and source['text']==expected,
                           'Synthesis did not receive the actual decoded connector evidence')
+                    if (args.omit_write_in_synthesis and source['name']=='write_probe'
+                            and any(r['name']=='read_probe' for r in rows)):
+                        # Reproduce the failure: the selected read is valid,
+                        # but the write receipt was never selected by the model.
+                        continue
                     sections.append({'text':'Fixture result: '+expected,'sources':[source['id']]})
                 yield terminal(json.dumps({'sections':sections,'next_read':''}),[])
                 return
@@ -251,14 +275,14 @@ def main():
 
         def submit(client,prompt,mode='auto'):
             request={'request_key':uuid4().hex,'chat':{'model':'qwen4:latest','content':prompt,
-                'project_id':'personal','execution_engine':'v2','tool_mode':mode,'context':8192,
-                'output_tokens':512,'context_mode':'recent','think':False,'generation_mode':'manual'}}
+                'project_id':'personal','execution_engine':'v2','tool_mode':mode,'context':16384 if args.live_qwen else 8192,
+                'output_tokens':2048 if args.live_qwen else 512,'context_mode':'recent','think':args.thinking=='smart','generation_mode':'manual'}}
             run=send(client,'POST','/api/runs',request)
             check(run['plan']['engine']=='v2','Run did not freeze V2')
             return run['id']
 
         def wait(client,rid,states,timeout=210):
-            deadline=time.monotonic()+timeout
+            deadline=time.monotonic()+(1200 if args.live_qwen else timeout)
             while time.monotonic()<deadline:
                 run=send(client,'GET','/api/runs/'+rid+'?project_id=personal&compact=true')
                 if run['state'] in states:return run
@@ -335,16 +359,21 @@ def main():
                         'tool_name':tool['tool_name'],'schema_digest':tool['schema_digest'],
                         'connector_revision':tool['connector_revision'],'expected_risk':tool['risk'],
                         'expected_revision':tool['grant_revision'],'action':'review'})
+                plain_offset=cursor(model_trace)
                 plain=submit(client,'PLAIN: Reply with exactly ACCEPTANCE-PLAIN. Do not call tools.','off')
                 result=wait(client,plain,{'completed'})
                 check('ACCEPTANCE-PLAIN' in result['response'] and not ledger(plain),'Plain model acceptance failed')
+                verify_live(plain_offset,'plain')
                 print('PASS plain V2 run and assets',flush=True)
+                read_offset=cursor(model_trace)
                 read=submit(client,'READ: Use the available read_probe tool exactly once to retrieve the unknown code. Reply with that actual code.')
                 result=wait(client,read,{'completed'})
                 check(token in result['response'],'Model did not use the actual read result')
                 verify_synthesis(result,token)
                 check(calls==[('read_probe',{})] and len(ledger(read))==1 and ledger(read)[0]['state']=='completed','Read was not dispatched exactly once')
+                verify_live(read_offset,'native-read',native=True)
                 print('PASS model-selected connector read and acknowledged receipt',flush=True)
+                write_offset=cursor(model_trace)
                 write_start=len(calls)
                 write=submit(client,'WRITE: Use write_probe with exactly {"value":"phase6-test"} after calling read_probe once to retrieve the unknown code. Initiate the native tool calls now. The gateway will pause before executing the write and request operator approval. Do not wait for a separate chat approval before proposing the tool call. After the gateway resumes, reply with the actual returned code.')
                 wait(client,write,{'awaiting_approval'})
@@ -356,7 +385,10 @@ def main():
 
             # Close and reopen FastAPI lifespan and SQLite graph saver, never
             # reuse an in-memory graph checkpoint or invoke the tool manually.
-            gateway.lock=asyncio.Lock()
+            if args.live_qwen:
+                from inference_slot import SharedInferenceSlot
+                gateway.lock=SharedInferenceSlot(args.lock_path)
+            else:gateway.lock=asyncio.Lock()
             with open_client() as client:
                 wait(client,write,{'awaiting_approval'})
                 restored=approval(client,write)
@@ -367,12 +399,33 @@ def main():
                 verify_pending_write(restored,calls[write_start:],ledger(write),state,token)
                 decide(client,write,row,True)
                 result=wait(client,write,{'completed'})
+                # Record independent post-decision diagnostics even when
+                # the answer assertion fails. Never log arguments, prose, or
+                # fixture token values.
+                post_rows=ledger(write)
+                post_approvals=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+write)['approvals']
+                try:
+                    verify_completed_write(row,calls[write_start:],post_rows,state,token,write_token)
+                    effect_verified=True
+                except AssertionError:effect_verified=False
+                review=result['evidence'].get('grounding_review',{})
+                print('POST_DECISION_DIAGNOSTIC '+json.dumps({
+                    'state':result['state'],'effect_verified':effect_verified,
+                    'fixture_calls':[name for name,_ in calls[write_start:]],
+                    'mutations':state['mutations'],
+                    'ledger_states':[r['state'] for r in post_rows],
+                    'approval_states':[a['state'] for a in post_approvals],
+                    'answer_contains_receipt':write_token in result['response'],
+                    'anchor_contains_receipt':any(write_token in a['quote'] for a in review.get('anchors',[])),
+                    'operation_outcome_states':[r['status'] for r in result['evidence'].get('operation_outcome_receipt',{}).get('rows',[])],
+                },sort_keys=True),flush=True)
                 check(write_token in result['response'],'Model did not report the actual write receipt')
                 verify_synthesis(result,write_token)
                 verify_completed_write(row,calls[write_start:],ledger(write),state,token,write_token)
                 final_approvals=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+write)['approvals']
                 check(len(final_approvals)==1 and final_approvals[0]['operation_id']==row['operation_id']
                       and final_approvals[0]['state']=='completed','Exact approval was not completed')
+                verify_live(write_offset,'native-approved-fixture',native=True)
                 print('PASS persisted approval through saver restart and single dispatch',flush=True)
 
                 # Deterministic failure cases are exercised even in live mode
@@ -401,7 +454,7 @@ def main():
                     rows=send(client,'GET','/api/engine-v2/approvals?project_id=personal&run_id='+lost)['approvals']
                     check(len(rows)==1 and rows[0]['state']=='unknown','Lost mutation not marked unknown')
                     print('PASS rejected and unknown mutations never replay',flush=True)
-        print('ENGINE_V2_ACCEPTANCE PASS mode='+('live-qwen/synthetic-connector' if args.live_qwen else 'scripted-model/synthetic-connector'),flush=True)
+        print('ENGINE_V2_ACCEPTANCE PASS mode='+('live-qwen/'+args.thinking+'/synthetic-connector' if args.live_qwen else 'scripted-model/synthetic-connector'),flush=True)
 
 
 if __name__=='__main__':

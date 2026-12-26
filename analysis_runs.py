@@ -35,10 +35,19 @@ class Submit(BaseModel):
 class Runs:
     def __init__(self,gateway):
         self.b=gateway
-        self.current=None
-        self.execution=None
+        self.active={}
+        self.tasks={}
+        self.claims={}
         self.stopping=False
         self.saver=None
+
+    @property
+    def current(self):
+        return next(iter(self.tasks),None)
+
+    @property
+    def execution(self):
+        return self.tasks.get(self.current)
 
     def row(self,c,identifier,project_id):
         row=c.execute('SELECT * FROM analysis_runs WHERE id=? AND project_id=?',(identifier,store.key(project_id))).fetchone()
@@ -111,17 +120,47 @@ class Runs:
             try:plan['history'],plan['history_omitted']=store.history(c,req.conversation_id,req,plan['instructions'])
             except ValueError as error:raise HTTPException(413,str(error)) from None
             plan['history_through']=c.execute('SELECT COALESCE(max(id),0) FROM messages WHERE conversation_id=?',(req.conversation_id or '',)).fetchone()[0]
-            c.execute('''INSERT OR IGNORE INTO analysis_runs
+            inserted=c.execute('''INSERT OR IGNORE INTO analysis_runs
                 (id,request_key,fingerprint,project_id,request_json,plan_json,state,created,updated,submitted_revision,parent_run_id)
                 VALUES (?,?,?,?,?,?,'queued',?,?,?,?)''',
                 (identifier,request.request_key,fingerprint,store.key(req.project_id),canonical,json.dumps(plan,ensure_ascii=False),now,now,self.b['REVISION'],request.parent_run_id))
             prior=c.execute('SELECT * FROM analysis_runs WHERE request_key=?',(request.request_key,)).fetchone()
             if prior['fingerprint']!=fingerprint:raise HTTPException(409,'This request key belongs to different run settings')
+            if inserted.rowcount==1 and engine_v2_runtime.v2(plan):
+                self.record_v1_acceptance(c,request,req,plan,identifier)
             return self.public(prior,True)
 
-    def flush(self,identifier,events,updates):
+    def record_v1_acceptance(self,c,request,req,plan,identifier):
+        # Compatibility ingress keeps analysis_runs as the single execution ledger.
+        # This is metadata bound transactionally to its exact ID, not another run.
+        from datetime import datetime, timezone
+        from crew_core.contracts import ObjectRef, RunEvent, TurnRequest, canonical_digest
+        from crew_run_events import SqliteRunEvents
+        scope=store.host_v1_scope(c,req.project_id,self.b['USERNAME'])
+        selected=tuple(name for name in ('web_search','python','github')
+                       if req.tool_mode!='off' and getattr(req,name))
+        turn=TurnRequest(
+            # Legacy request keys can contain spaces. The host still compares
+            # the full original fingerprint; use an opaque stable v1 identity.
+            client_request_id=canonical_digest({'legacy_key':request.request_key}),
+            conversation_id=req.conversation_id,
+            expected_conversation_version=plan['history_through'] if req.conversation_id else None,
+            user_text=req.content,
+            attachments=tuple(ObjectRef(object_id=fid,version=1,scope=scope)
+                              for fid in dict.fromkeys(req.file_ids)),
+            mode='smart' if req.think else 'standard',selected_tools=selected)
+        events=SqliteRunEvents(c)
+        ref=events.accept(scope,turn,identifier)
+        events.publish(scope,RunEvent(event_id='accept',run_id=ref.run_id,
+            type='run.accepted',stage='accepted',event_time=datetime.now(timezone.utc),
+            safe_summary='Request accepted',correlation_id=ref.run_id))
+
+    def flush(self,identifier,events,updates,token=None):
         if not events and not updates:return
+        from run_scheduler import assert_claim
         with closing(self.b['db']()) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            assert_claim(c,identifier,token,settling=True)
             c.executemany('INSERT INTO analysis_events VALUES (?,?,?)',[(identifier,n,json.dumps(item,ensure_ascii=False)) for n,item in events])
             if not c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone():
                 assignments=','.join(k+'=?' for k in updates)
@@ -129,12 +168,18 @@ class Runs:
         events.clear();updates.clear()
 
     async def execute(self,identifier):
+        from run_scheduler import bind_claim,assert_claim,ClaimLost
+        token=None
         with closing(self.b['db']()) as c,c:
             row=c.execute('SELECT * FROM analysis_runs WHERE id=?',(identifier,)).fetchone()
             if row is None or row['state']!='queued':return
             if c.execute("UPDATE analysis_runs SET state='running',application_revision=?,updated=? WHERE id=? AND state='queued'",(self.b['REVISION'],time.time(),identifier)).rowcount!=1:return
+            plan=json.loads(row['plan_json'])
+            if engine_v2_runtime.v2(plan) and c.execute('SELECT 1 FROM bai_turn_requests WHERE run_id=?',(identifier,)).fetchone():
+                token=uuid4().hex
+                bind_claim(c,identifier,token)
+                self.claims[identifier]=token
         req=self.b['Chat'].model_validate_json(row['request_json'])
-        plan=json.loads(row['plan_json'])
         with closing(self.b['db']()) as c:seq=c.execute('SELECT COALESCE(max(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
         events=[];updates={};last=time.monotonic();response='';evidence={};done=False
         try:
@@ -144,7 +189,8 @@ class Runs:
                 if self.saver is None:raise RuntimeError('Workflow persistence is not initialized')
                 async def graph_stream():
                     runner=engine_v2_runtime if engine_v2_runtime.v2(plan) else agent_workflow
-                    async for event in runner.events(self.b,req,plan,identifier,self.saver):yield json.dumps(event,ensure_ascii=False)
+                    kwargs={'worker_token':token} if engine_v2_runtime.v2(plan) and token is not None else {}
+                    async for event in runner.events(self.b,req,plan,identifier,self.saver,**kwargs):yield json.dumps(event,ensure_ascii=False)
                 iterator=graph_stream()
             else:
                 result=await self.b['chat_response'](req,plan);iterator=result.body_iterator
@@ -167,11 +213,13 @@ class Runs:
                     elif kind=='cancelled':updates.update(state='cancelled',error=item.get('message'))
                     if kind in {'sources','tool_result','context','memory','context_compaction'}:updates['evidence_json']=json.dumps(evidence,ensure_ascii=False)
                     if first_delta or time.monotonic()-last>=.25 or kind in {'workflow','model_progress','tool_start','tool_result','done','error','cancelled','approval_wait'}:
-                        self.flush(identifier,events,updates);last=time.monotonic()
+                        self.flush(identifier,events,updates,token);last=time.monotonic()
             if not done and 'state' not in updates:
                 with closing(self.b['db']()) as c:
                     state=c.execute('SELECT state FROM analysis_runs WHERE id=?',(identifier,)).fetchone()[0]
                 if state not in TERMINAL:updates.update(state='failed',error='Generation ended without a final result')
+        except ClaimLost:
+            return
         except asyncio.CancelledError:
             updates.update(state='interrupted' if self.stopping else 'cancelled',error='Execution stopped; partial output retained. Retry explicitly to start a new run.')
         except model_backend.ModelFailure as error:
@@ -187,48 +235,86 @@ class Runs:
             updates.update(state='failed',error='Analysis failed; partial output retained. Inspect the run and retry explicitly.')
         finally:
             with closing(self.b['db']()) as c:
+                try:assert_claim(c,identifier,token,settling=True)
+                except ClaimLost:return
                 committed=c.execute('SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone()
             if engine_v2_runtime.v2(plan):
                 with closing(self.b['db']()) as c,c:
+                    c.execute('BEGIN IMMEDIATE')
+                    try:assert_claim(c,identifier,token,settling=True)
+                    except ClaimLost:return
                     v2_approvals.mark_unknown(c,identifier)
                     actual=c.execute('SELECT state FROM analysis_runs WHERE id=?',(identifier,)).fetchone()[0]
                     if updates.get('state',actual) in ('failed','cancelled','completed'):v2_approvals.reject_run(c,identifier)
             if committed:updates.clear() # Final commit owns response/evidence/state atomically, even if checkpointing or a send failed.
-            self.flush(identifier,events,updates)
+            try:self.flush(identifier,events,updates,token)
+            except ClaimLost:return
+
+    def reap(self):
+        for identifier,task in list(self.tasks.items()):
+            if not task.done():continue
+            self.tasks.pop(identifier)
+            self.active.pop(identifier,None)
+            token=self.claims.pop(identifier,None)
+            if token is not None:
+                from run_scheduler import assert_claim,ClaimLost
+                with closing(self.b['db']()) as c:
+                    try:assert_claim(c,identifier,token,settling=True)
+                    except ClaimLost:continue
+            if task.cancelled():
+                # Cancellation before execute's very first instruction has no
+                # run-finally block. Reconcile only still-open rows.
+                with closing(self.b['db']()) as c,c:
+                    c.execute("UPDATE analysis_runs SET state=?,updated=? WHERE id=? AND state IN ('queued','running')",
+                        ('interrupted' if self.stopping else 'cancelled',time.time(),identifier))
+            elif task.exception() is not None:
+                # Unexpected worker errors must not strand a running row or
+                # kill the other conversation. Unknown outcomes are not replayed.
+                with closing(self.b['db']()) as c,c:
+                    v2_approvals.mark_unknown(c,identifier)
+                    c.execute("UPDATE analysis_runs SET state='interrupted',error='Worker failed; inspect saved receipts before resuming.',updated=? WHERE id=? AND state IN ('queued','running')",(time.time(),identifier))
 
     async def worker(self):
-        while not self.stopping:
-            with closing(self.b['db']()) as c,c:
-                for waiting in c.execute("SELECT id,project_id FROM analysis_runs WHERE state='awaiting_approval' AND application_revision=? AND COALESCE(json_extract(plan_json,'$.engine'),'v1')!='v2' ORDER BY updated",(self.b['REVISION'],)).fetchall():
-                    if mcp_write.run_ready(c,waiting['project_id'],waiting['id']):
-                        c.execute("UPDATE analysis_runs SET state='queued',response='',updated=? WHERE id=? AND state='awaiting_approval'",(time.time(),waiting['id']))
-                row=c.execute("SELECT id FROM analysis_runs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
-            if not row:
-                await asyncio.sleep(.2);continue
-            self.current=row[0]
-            self.execution=asyncio.create_task(self.execute(self.current))
-            try:await self.execution
-            except asyncio.CancelledError:
-                if self.stopping:raise
-                # An execution can be cancelled before its first step; never kill the queue.
+        import run_scheduler
+        try:
+            while not self.stopping:
+                self.reap()
                 with closing(self.b['db']()) as c,c:
-                    c.execute("UPDATE analysis_runs SET state='cancelled',updated=? WHERE id=? AND state IN ('queued','running')",(time.time(),self.current))
-            finally:self.execution=None;self.current=None
+                    for waiting in c.execute("SELECT id,project_id FROM analysis_runs WHERE state='awaiting_approval' AND application_revision=? AND COALESCE(json_extract(plan_json,'$.engine'),'v1')!='v2' ORDER BY updated",(self.b['REVISION'],)).fetchall():
+                        if mcp_write.run_ready(c,waiting['project_id'],waiting['id']):
+                            c.execute("UPDATE analysis_runs SET state='queued',response='',updated=? WHERE id=? AND state='awaiting_approval'",(time.time(),waiting['id']))
+                    row=run_scheduler.choose(c,self.active,time.time())
+                if row:
+                    identifier=row['id']
+                    self.active[identifier]=(row['engine'],row['project_id'],row['conversation_id'])
+                    self.tasks[identifier]=asyncio.create_task(self.execute(identifier))
+                    # Let the new task claim its durable row before admitting more.
+                    await asyncio.sleep(0)
+                    continue
+                if self.tasks:
+                    await asyncio.wait(tuple(self.tasks.values()),timeout=.2,return_when=asyncio.FIRST_COMPLETED)
+                else:await asyncio.sleep(.2)
+        finally:
+            for task in self.tasks.values():task.cancel()
+            if self.tasks:await asyncio.gather(*self.tasks.values(),return_exceptions=True)
+            self.reap()
 
     async def cancel(self,identifier,project_id):
         with closing(self.b['db']()) as c,c:
             row=self.row(c,identifier,project_id)
             if row['state'] in TERMINAL:return self.public(row)
-            if row['state']=='queued' or identifier!=self.current:
+            task=self.tasks.get(identifier)
+            if not task:
                 mcp_write.reject_run(c,row['project_id'],identifier)
                 v2_approvals.reject_run(c,identifier)
                 v2_approvals.mark_unknown(c,identifier)
                 c.execute("UPDATE analysis_runs SET state='cancelled',updated=? WHERE id=?",(time.time(),identifier))
                 return {'id':identifier,'state':'cancelled'}
-        task=self.execution
-        if task:
-            task.cancel()
-            with suppress(asyncio.CancelledError):await task
+        task.cancel()
+        with suppress(asyncio.CancelledError):await task
+        with closing(self.b['db']()) as c,c:
+            # Handle cancellation before the task claimed its queue row.
+            c.execute("UPDATE analysis_runs SET state='cancelled',updated=? WHERE id=? AND state IN ('queued','running')",(time.time(),identifier))
         return self.get(identifier,project_id)
 
     async def resume(self,identifier,project_id):
@@ -267,6 +353,7 @@ def install(app,gateway):
             with closing(gateway['db']()) as c,c:
                 c.execute("UPDATE mcp_write_proposals SET state='unknown',updated=? WHERE state='dispatching'",(time.time(),))
                 for row in c.execute("SELECT id FROM analysis_runs WHERE state='running'").fetchall():v2_approvals.mark_unknown(c,row[0])
+                c.execute("DELETE FROM bai_run_claims WHERE run_id IN (SELECT id FROM analysis_runs WHERE state='running')")
                 c.execute("UPDATE analysis_runs SET state='interrupted',error='Server restarted during execution. Retry explicitly; Python was not replayed.',updated=? WHERE state='running'",(time.time(),))
             async with aiosqlite.connect(str(gateway['DB'].with_suffix('.graph.sqlite3'))) as conn:
                 manager.saver=AsyncSqliteSaver(conn,serde=JsonPlusSerializer(allowed_msgpack_modules=[]))
@@ -279,7 +366,6 @@ def install(app,gateway):
                 try:yield
                 finally:
                     manager.stopping=True
-                    if manager.execution:manager.execution.cancel()
                     worker.cancel()
                     with suppress(asyncio.CancelledError):await worker
                     manager.saver=None

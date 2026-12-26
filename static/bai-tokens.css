@@ -1,0 +1,46 @@
+/* BAI v1 appearance tokens. Functional contrast is checked by fixture tests. */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151519;
+  --sidebar: #1D1D22;
+  --panel: #1D1D22;
+  --raised: #292930;
+  --text: #F3F1ED;
+  --muted: #B4B1B8;
+  --accent: #C8B9FF;
+  --accent-text: #201B35;
+  --functional-border: #89858F;
+  --border: #39383F;
+  --ok: #86EFAC;
+  --warn: #FCD34D;
+  --error: #FCA5A5;
+  --chrome-solid: var(--panel);
+  --chrome-glass: rgb(29 29 34 / 97%);
+  --chrome-edge: var(--border);
+  --chrome-rim: var(--border);
+  --chrome-shadow: 0 8px 24px rgb(0 0 0 / 15%);
+  --chat-width: 800px;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F7F6F3;
+  --sidebar: #FFFFFF;
+  --panel: #FFFFFF;
+  --raised: #EBE9E5;
+  --text: #202024;
+  --muted: #59565F;
+  --accent: #6245B8;
+  --accent-text: #FFFFFF;
+  --functional-border: #77727F;
+  --border: #DDD9D3;
+  --ok: #166534;
+  --warn: #92400E;
+  --error: #B91C1C;
+  --chrome-solid: var(--panel);
+  --chrome-glass: rgb(255 255 255 / 95%);
+  --chrome-edge: var(--border);
+  --chrome-rim: var(--border);
+  --chrome-shadow: 0 8px 24px rgb(23 37 43 / 8%);
+  --chat-width: 800px;
+}

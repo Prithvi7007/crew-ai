@@ -58,7 +58,7 @@ def setup(tmp_path, monkeypatch):
         prepare_invoke=AsyncMock(),invoke=AsyncMock())
     port=runtime.Ports.__new__(runtime.Ports)
     port.b={'db':db};port.req=SimpleNamespace(tool_mode='auto',file_ids=[]);port.plan={}
-    port.run_id='run';port.manager=manager;port.project='personal'
+    port.run_id='run';port.manager=manager;port.project='personal';port.worker_token=None # Direct pre-canonical fixture; fenced dispatch tested separately.
     events=[]
     monkeypatch.setattr(runtime,'get_stream_writer',lambda:events.append)
     monkeypatch.setattr(runtime,'validate_files',lambda *args:None)
@@ -67,6 +67,21 @@ def setup(tmp_path, monkeypatch):
     def pending(operation, name):
         return {'operation_id':operation,'call':{'id':operation,'function':{'name':aliases[name],'arguments':{}}}}
     return db,manager,port,state,pending,events
+
+
+def test_worker_fence_prevents_obsolete_provider_dispatch(setup):
+    from run_scheduler import bind_claim, ClaimLost
+    db,manager,port,state,pending,events=setup
+    with closing(db()) as c,c:
+        c.execute('CREATE TABLE bai_run_claims(run_id TEXT PRIMARY KEY,token TEXT NOT NULL)')
+        bind_claim(c,'run','replacement')
+    port.worker_token='obsolete'
+    with pytest.raises(ClaimLost):
+        asyncio.run(port.dispatch(state,pending('1','structure')))
+    manager.prepare_invoke.assert_not_awaited()
+    manager.invoke.assert_not_awaited()
+    with closing(db()) as c:
+        assert c.execute("SELECT COUNT(*) FROM tool_operations WHERE run_id='run'").fetchone()[0]==0
 
 
 def test_read_failure_preserves_prior_result_and_replays_only_local_diagnostic(setup):
@@ -638,3 +653,139 @@ def test_same_pinned_skill_guidance_reaches_native_model_and_synthesis(setup,mon
     assert result['evidence']['skill_synthesis_exposure']==expected
     assert 'Actual structure [M1]' in result['answer']
     manager.invoke.assert_not_awaited()
+
+
+def test_explicit_user_argument_mismatch_never_creates_approval(setup):
+    db,manager,port,state,pending,events=setup
+    port.req.content='Use read_detail with exactly {"value":"target"} after the prerequisite read.'
+    call=pending('wrong','read_detail')
+    call['call']['function']['arguments']={'value':'wrong'}
+    rejected=asyncio.run(port.dispatch(state,call))
+    assert 'do not match' in json.loads(rejected['message']['content'])['error']
+    assert 'waiting' not in rejected
+    assert not rejected['evidence']['external_attempts']
+    assert rejected['evidence']['argument_proposal_rejections'][0]['reason']=='exact_user_argument_mismatch'
+    manager.invoke.assert_not_awaited()
+    with closing(db()) as c:
+        assert approval_store.get(c,'run','personal','wrong') is None
+        assert c.execute('SELECT COUNT(*) FROM tool_operations').fetchone()[0]==0
+    state['evidence']=rejected['evidence']
+    corrected=pending('correct','read_detail')
+    corrected['call']['function']['arguments']={'value':'target'}
+    accepted=asyncio.run(port.dispatch(state,corrected))
+    assert accepted['waiting']['operation_id']=='correct'
+    manager.invoke.assert_not_awaited()
+    with closing(db()) as c:
+        row=approval_store.get(c,'run','personal','correct')
+        assert row['state']=='pending' and row['arguments']=={'value':'target'}
+
+
+def test_missing_read_review_is_advisory_and_bounded(setup,monkeypatch):
+    db,manager,port,state,pending,events=setup
+    alias=pending('one','structure')['call']['function']['name']
+    port.req.content='Get the structure of the record.'
+    port.req.context=8192
+    port.req.output_tokens=1024
+    port.req.think=True
+    port.b['OLLAMA']='fixture'
+    state.update(answer='The structure was not retrieved.',completion_candidates=[alias],
+                 metrics={'eval_count':0,'eval_duration':0,'load_duration':0})
+    model=AsyncMock(return_value=({'requirements':[{'alias':alias,'source_span':'Get the structure'}]},
+                                  {'eval_count':7}))
+    monkeypatch.setattr(runtime.model_backend,'complete_json',model)
+    result=asyncio.run(port.assess(state))
+    assert result['assessment']['continue'] is True
+    assert result['assessment']['requirements']==[{'alias':alias,'source_span':'Get the structure'}]
+    assert result['metrics']['eval_count']==7
+    assert model.await_args.kwargs['think'] is True
+    manager.invoke.assert_not_awaited()
+    stopped=asyncio.run(port.assess({**state,**result}))
+    assert stopped['assessment']['continue'] is False
+    assert stopped['assessment']['complete'] is False
+    assert 'not verified' in stopped['answer']
+    assert model.await_count==1
+    manager.invoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize('outcome',['complete','explicit','deny','rotate'])
+def test_typed_approval_job_monitors_without_model_or_implicit_permission(setup,monkeypatch,tmp_path,outcome):
+    """Pending provider status is workflow state, not another inference request."""
+    from crew_core.contracts import TurnRequest
+    from v1_migrations import migrate,accept_turn
+    from engine_v2 import provider_exports as ex
+    db,manager,port,state,_,events=setup
+    sid='direct-reviewed-fixture';revision='c'*64
+    snapshot=registry.ConnectorCatalog(sid,revision,normalize_catalog(sid,[
+        {'name':'submit_deck','inputSchema':{'type':'object','properties':{'brief':{'type':'string'}},'required':['brief']}},
+        {'name':'status_deck','inputSchema':{'type':'object','properties':{'id':{'type':'string'}},'required':['id']}},
+    ]))
+    manager.snapshots=[snapshot];port.b['USERNAME']='synthetic-monitor'
+    port.req.content='Create the synthetic deck and wait for completion.'
+    monkeypatch.setenv('CREW_AI_PROFILE','primary')
+    with closing(db()) as c,c:
+        migrate(c)
+        for tool in snapshot.catalog.tools:
+            registry.review_tool(c,[snapshot],project_id='personal',server_id=sid,tool_name=tool.name,
+                schema_digest=tool.schema_digest,connection_revision=revision,expected_risk=tool.risk)
+        scope=workspace_store.host_v1_scope(c,'personal',port.b['USERNAME'])
+        accept_turn(c,scope,TurnRequest(client_request_id='monitor',mode='standard',user_text=port.req.content),existing_run_id='run')
+        tools={g.tool.name:g for g in port.view(c).tools}
+    submit=ex.grant_key(tools['submit_deck']);status=ex.grant_key(tools['status_deck'])
+    assert submit['risk']==status['risk']=='approval_required'
+    policy={'adapter':ex.ADAPTER,'scope':ex.scope_key(scope),'review_revision':'fixture-review',
+            'endpoint':'https://provider.example/mcp','path_prefix':'/exports/users/synthetic/',
+            'identity_rule':'presentation_id_segment','submit':[submit],'status':status}
+    contract=tmp_path/'policy.json';contract.write_text(json.dumps({'schema':1,'contracts':[policy]}));contract.chmod(0o600)
+    monkeypatch.setenv('CREW_PROVIDER_EXPORT_CONTRACTS',str(contract))
+    alias=tools['submit_deck'].tool.alias;job='task-monitor-123'
+    call={'operation_id':'submit','call':{'id':'submit','function':{'name':alias,'arguments':{'brief':'synthetic'}}}}
+    state.update(offered={alias:{k:v for k,v in submit.items() if k!='risk'}},messages=[],pending=[],job_monitors={})
+    if outcome=='explicit':state['explicit_operation']={'provider_review':ex.review_marker(policy,submit)}
+    def result(phase):
+        data={'id':job,'status':phase}
+        if phase=='completed':data['data']={'path':'/exports/users/synthetic/p-fixture/deck.pptx','presentation_id':'p-fixture'}
+        return {'isError':False,'structuredContent':data,'content':[{'type':'text','text':json.dumps(data)}]}
+    manager.invoke.side_effect=[result('pending'),result('pending'),result('completed')]
+    monkeypatch.setattr(runtime.asyncio,'sleep',AsyncMock())
+    async def run():
+        async def apply(call):
+            r=await port.dispatch(state,call)
+            assert r.get('waiting')
+            with closing(db()) as c,c:approval_store.decide(c,'run','personal',call['operation_id'],r['waiting']['digest'],True)
+            return await port.dispatch(state,call)
+        initial=await apply(call);state['evidence']=initial['evidence'];state['messages'].append(initial['message'])
+        state.update(await port.followup(state,call,initial))
+        assert len(state['pending'])==1, 'Backend must schedule exact status without another model turn'
+        poll=state['pending'].pop();assert poll['call']['function']['arguments']=={'id':job}
+        assert poll['monitor']['provider_policy']==ex.canonical_digest(policy)
+        assert manager.invoke.await_count==1
+        waiting=await port.dispatch(state,poll)
+        assert waiting.get('waiting') and manager.invoke.await_count==1
+        if outcome=='rotate':
+            contract.write_text(json.dumps({'schema':1,'contracts':[{**policy,'review_revision':'rotated'}]}))
+        with closing(db()) as c,c:
+            receipt=approval_store.get(c,'run','personal',poll['operation_id'])
+            assert receipt['arguments']=={'id':job}
+            approval_store.decide(c,'run','personal',poll['operation_id'],waiting['waiting']['digest'],outcome!='deny')
+        observed=await port.dispatch(state,poll)
+        state['evidence']=observed['evidence'];state['messages'].append(observed['message'])
+        state.update(await port.followup(state,poll,observed))
+        if outcome not in ('complete','explicit'):
+            assert manager.invoke.await_count==1 and not state['pending']
+            assert next(iter(state['job_monitors'].values()))['stopped']
+            return
+        assert manager.invoke.await_count==2 and len(state['pending'])==1
+        second_poll=state['pending'].pop()
+        assert second_poll['operation_id']!=poll['operation_id']
+        assert second_poll['call']['function']['arguments']=={'id':job}
+        terminal=await apply(second_poll)
+        state['evidence']=terminal['evidence'];state['messages'].append(terminal['message'])
+        state.update(await port.followup(state,second_poll,terminal))
+        assert not state['pending'] and manager.invoke.await_count==3
+        assert runtime.operations.jobs(state['evidence'])[(sid,job)]['state']=='completed'
+        with closing(db()) as c:
+            admission,=ex.admit(c,scope,'run',policy)
+            assert admission.job_id==job and admission.submit_op=='submit'
+            assert approval_store.get(c,'run','personal',poll['operation_id'])['state']=='completed'
+            assert approval_store.get(c,'run','personal',second_poll['operation_id'])['state']=='completed'
+    asyncio.run(run())

@@ -133,6 +133,11 @@ async def stream_turn(ollama,req,messages,*,tools=None,output_tokens=None,format
             with suppress(asyncio.CancelledError):await monitor
     yield {'type':'model_result','text':''.join(text),'tool_calls':calls,
            'metrics':{k:data.get(k,0) or 0 for k in ('eval_count','eval_duration','load_duration','prompt_eval_count')},
+           'model_trace':{'model_id_validated':bool(use_betelgeuse),
+               'thinking':req.think if think is None else think,
+               'generated_tokens':data.get('eval_count') if type(data.get('eval_count')) is int else None,
+               'prompt_tokens':data.get('prompt_eval_count') if type(data.get('prompt_eval_count')) is int else None,
+               'elapsed_s':round(time.monotonic()-started,3)},
            'done_reason':data.get('done_reason')}
 
 

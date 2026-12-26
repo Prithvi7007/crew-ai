@@ -32,7 +32,7 @@ def xml(raw):
     return ElementTree.fromstring(text)
 
 
-def office(raw, kind):
+def office(raw, kind, denied=()):
     part, root = ROOTS[kind]
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         infos = archive.infolist()
@@ -43,6 +43,8 @@ def office(raw, kind):
             raise ValueError('Unsafe or encrypted archive member')
         if archive.testzip() is not None:
             raise ValueError('Corrupt archive member')
+        if denied and any(secret in archive.read(i) for i in infos for secret in denied):
+            raise ValueError('Export contains reflected credentials')
         manifest = xml(archive.read('[Content_Types].xml'))
         if manifest.tag != '{http://schemas.openxmlformats.org/package/2006/content-types}Types':
             raise ValueError('Invalid content type manifest')
@@ -69,14 +71,16 @@ def pdf(raw):
         _ = page.mediabox.width, page.mediabox.height
 
 
-def png(raw):
+def png(raw, denied=()):
     # Structural validation with bounded dimensions and streaming CRC checks.
-    # No image decoding, decompression or visual/factual quality claim.
+    # Provider credential scanning also bounds compressed IDAT expansion.
+    # No visual or factual quality claim.
     if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
         raise ValueError('Invalid PNG signature')
     offset=8
     count=0
     seen_data=False
+    compressed=bytearray()
     while offset+12<=len(raw):
         size,kind=struct.unpack_from('>I4s',raw,offset)
         end=offset+12+size
@@ -92,9 +96,24 @@ def png(raw):
             if color not in {0,2,3,4,6} or depth not in {1,2,4,8,16} or compression or filtering or interlace not in (0,1):
                 raise ValueError('Invalid PNG header')
         elif kind==b'IHDR':raise ValueError('Duplicate PNG header')
+        if denied:
+            # Restrict provider PNGs to known uncompressed ancillary chunks.
+            # Reject compressed text/profile and unknown opaque chunks.
+            if kind not in {b'IHDR',b'PLTE',b'IDAT',b'IEND',b'tEXt',b'pHYs',
+                            b'tRNS',b'sRGB',b'gAMA',b'cHRM',b'sBIT',b'bKGD',
+                            b'hIST',b'tIME'}:
+                raise ValueError('Unsupported provider PNG chunk')
+            if kind==b'IDAT':compressed.extend(data)
         if kind==b'IDAT' and size:seen_data=True
         if kind==b'IEND':
             if size or not seen_data or end!=len(raw):raise ValueError('Invalid PNG ending')
+            if denied:
+                dec=zlib.decompressobj()
+                expanded=dec.decompress(compressed,MAX_EXPANDED+1)
+                if len(expanded)>MAX_EXPANDED or dec.unconsumed_tail or not dec.eof or dec.unused_data:
+                    raise ValueError('Provider PNG expansion exceeds validation bounds')
+                if any(secret in expanded for secret in denied):
+                    raise ValueError('Export contains reflected credentials')
             return
         count+=1
         if count>4096:raise ValueError('Too many PNG chunks')
@@ -104,15 +123,24 @@ def png(raw):
 
 def main():
     kind = sys.argv[1]
+    denied=()
+    if len(sys.argv)>3 and sys.argv[3]=='--deny-reflection':
+        import base64
+        count=struct.unpack('>I',sys.stdin.buffer.read(4))[0]
+        if not 1<=count<=4096:raise ValueError('Invalid private validation input')
+        token=sys.stdin.buffer.read(count)
+        if len(token)!=count:raise ValueError('Invalid private validation input')
+        denied=(token,base64.b64encode(token))
     raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+    if denied and any(secret in raw for secret in denied):raise ValueError('Export contains reflected credentials')
     if not 0 < len(raw) <= MAX_BYTES:
         raise ValueError('Document exceeds validation bounds')
     if kind == 'png':
-        png(raw)
+        png(raw,denied)
     elif kind == 'pdf':
         pdf(raw)
     else:
-        office(raw, kind)
+        office(raw, kind, denied)
 
 
 if __name__ == '__main__':

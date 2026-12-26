@@ -70,7 +70,22 @@
         } catch (error) { feedback(error.message); }
         finally { pending = false; updateUpload(false); controls(); }
       };
-      li.append(label, download, remove); byId('file-list').append(li);
+      const indexed=Boolean(file.knowledge && file.knowledge.status==='indexed');
+      const index=node('button',indexed?'Remove from knowledge':'Add to knowledge');
+      index.type='button';index.setAttribute('aria-pressed',String(indexed));
+      index.setAttribute('aria-label',(indexed?'Remove from knowledge: ':'Add to knowledge: ')+file.name);
+      index.onclick=async()=>{
+        if(pid!==projectId() || !li.isConnected || pending || busy || !enabled('files'))return;
+        pending=true;updateUpload(true);controls();
+        try {
+          const response=await request(scoped('/api/files/'+encodeURIComponent(file.id)+'/index'),{method:indexed?'DELETE':'POST'});
+          if(pid!==projectId())return;
+          file.knowledge=indexed?null:await response.json();
+          renderFiles();feedback(indexed?'Removed from future knowledge retrieval.':'Indexed locally. Relevant excerpts may be used in Auto mode.');
+        } catch(error){feedback(error.message);}
+        finally {pending=false;updateUpload(false);controls();}
+      };
+      li.append(label,download,index,remove); byId('file-list').append(li);
     }
     if (!files.length) byId('file-list').append(node('li', 'Upload files to use them in a message.'));
     controls();
@@ -228,10 +243,55 @@
         else link.download = source.name;
         card.append(link);
       }
+      if(source.knowledge_ref)card.append(node('small','Project knowledge · indexed version '+source.knowledge_ref.version+' · local retrieval'));
       if (source.retrieved) card.append(node('small', `Retrieved ${new Date(source.retrieved).toLocaleString()}`));
       card.append(node('pre', source.text)); details.append(card);
     }
     parent.append(details);
+  }
+  function renderArtifacts(parent,evidence) {
+    parent.querySelector('.artifact-results')?.remove();
+    const artifacts=evidence.artifacts || [];
+    if(!Array.isArray(artifacts) || !artifacts.length)return;
+    const panel=node('section',undefined,'artifact-results');
+    panel.setAttribute('aria-label','Generated files');
+    panel.append(node('h3','Generated files'));
+    for(const item of artifacts) {
+      if(!item || typeof item.filename!=='string' || !/^[a-f0-9]{64}$/.test(item.artifact_id))continue;
+      const card=node('div',undefined,'artifact-card');
+      const text=node('div',undefined,'artifact-info');
+      text.append(node('strong',item.filename));
+      const ready=item.lifecycle==='ready' && Number.isSafeInteger(item.byte_size) && item.byte_size>0 && /^[a-f0-9]{64}$/.test(item.sha256);
+      text.append(node('small',ready?Math.ceil(item.byte_size/1024)+' KB · verified bytes'+(item.version>1?' · v'+item.version:''):(item.availability_reason || 'File unavailable')));
+      card.append(text);
+      if(ready) {
+        const link=node('a','Download');
+        link.href=scoped('/api/artifacts/'+encodeURIComponent(item.artifact_id)+'/download');
+        link.download=item.filename;
+        link.setAttribute('aria-label','Download '+item.filename);
+        const actions=node('div',undefined,'artifact-actions');actions.append(link);
+        if(['text/plain','text/csv','text/markdown','application/json','application/pdf'].includes(item.media_type)){
+          const pid=projectId(),reuse=node('button','Use in chat');reuse.type='button';
+          reuse.onclick=async()=>{
+            if(pid!==projectId() || !card.isConnected || busy || pending || !enabled('files'))return;
+            pending=true;updateUpload(true);controls();reuse.disabled=true;
+            const status=node('small','Preparing file…');status.setAttribute('role','status');text.append(status);
+            try{
+              const saved=await (await request(scoped('/api/artifacts/'+encodeURIComponent(item.artifact_id)+'/reuse'),{method:'POST'})).json();
+              if(pid!==projectId())return;
+              if(!files.some(f=>f.id===saved.id))files.unshift(saved);
+              selected.add(saved.id);renderFiles();status.textContent='Selected for your next message.';
+              reuse.textContent='Selected';reuse.setAttribute('aria-pressed','true');
+            }catch(error){status.textContent=error.message;}
+            finally{pending=false;updateUpload(false);controls();reuse.disabled=false;}
+          };
+          actions.append(reuse);
+        }
+        card.append(actions);
+      }
+      panel.append(card);
+    }
+    if(panel.children.length>1)parent.append(panel);
   }
   function renderPython(parent, result, running = false) {
     parent.querySelector('.python-running')?.remove();
@@ -248,7 +308,10 @@
       if (result.stderr) details.append(node('b', 'Standard error'), node('pre', result.stderr));
       if (result.truncated) details.append(node('p', 'Output reached the runner resource limit.', 'tool-warning'));
       if(result.document_validation){const v=result.document_validation;details.append(node('p',v.accepted.length?'Structurally verified: '+v.accepted.map(x=>x.toUpperCase()).join(', ')+'. Content accuracy and visual quality are not guaranteed.':'No requested document passed verification.',v.accepted.length?'source-note':'tool-warning'));if(v.rejected.length)details.append(node('p','Rejected files: '+v.rejected.join(', '),'tool-warning'));}
-      for (const artifact of result.artifacts || []) {
+      if(result.managed_artifacts && result.artifacts?.length){
+        details.append(node('p','Generated files are available in the verified files section after the run is saved.','source-note'));
+      }
+      for (const artifact of result.managed_artifacts?[]:(result.artifacts || [])) {
         const button = node('button', `Download ${artifact.name} (${artifact.size} bytes)`); button.type = 'button';
         button.onclick = () => {
           try {
@@ -367,12 +430,13 @@
       if(evidence.context)renderContext(parent,evidence.context);
       renderMemory(parent,evidence.memory);
       renderSources(parent, evidence);
+      renderArtifacts(parent,evidence);
       for (const result of evidence.python || []) renderPython(parent, result);
     },
     event(parent, item) {
       if (item.type === 'memory')renderMemory(parent,item.memory);
       if (item.type === 'context')renderContext(parent,item.allocation);
-      if (item.type === 'sources') renderSources(parent, item.evidence);
+      if (item.type === 'sources') {renderSources(parent,item.evidence);renderArtifacts(parent,item.evidence);}
       if (item.type === 'tool_start') renderPython(parent, {code: item.code,plugin:item.plugin}, true);
       if (item.type === 'tool_result') renderPython(parent, item.result);
     }

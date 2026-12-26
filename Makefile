@@ -14,7 +14,8 @@ check:
 	node --check static/disclosure.js
 	node --check static/engine-v2.js
 	node --check static/tasks.js
-	node --test tests/test_history_races.mjs tests/test_workspace_races.mjs tests/test_disclosure.mjs
+	node --check static/bai-theme.js
+	node --test tests/test_history_races.mjs tests/test_workspace_races.mjs tests/test_disclosure.mjs tests/test_bai_theme.mjs
 
 browser:
 	$(PYTHON) -m playwright install chromium

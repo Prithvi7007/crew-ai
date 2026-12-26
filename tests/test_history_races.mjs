@@ -16,6 +16,13 @@ class Element {
   }
   get options() { return this.children; }
   append(...nodes) { for (const node of nodes) { if (typeof node === 'object') node.parent = this; this.children.push(node); } }
+  after(...nodes) {
+    if (!this.parent) return;
+    const siblings = this.parent.children;
+    const offset = siblings.indexOf(this);
+    for (const node of nodes) if (typeof node === 'object') node.parent = this.parent;
+    siblings.splice(offset + 1, 0, ...nodes);
+  }
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
   querySelector(selector) {
@@ -61,6 +68,7 @@ async function client() {
     document: {getElementById: element, createElement: tag => new Element(tag),
       querySelectorAll: () => [element('dlg-rename'), element('dlg-delete')], hidden: false,
       addEventListener() {}},
+    navigator: {clipboard: {writeText: async value => { lab.copied = value; }}},
     fetch, AbortController, AbortSignal, history: nativeHistory,
     setInterval: callback => { lab.healthTick = callback; return 1; },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
@@ -312,6 +320,17 @@ test('completed V2 turn requires its committed transcript, then sends exact Orio
   assert.equal(await lab.ui.showDurableChat(completed),true);
   assert.equal(lab.ui.cid(),'orion');
   assert.equal(remembered.at(-1),'orion');
+  const assistant=lab.element('messages').children.find(row=>row.className==='turn assistant');
+  const controls=assistant.children.filter(row=>row.className==='response-actions');
+  assert.equal(controls.length,1);
+  assert.equal(controls[0].hidden,false);
+  await controls[0].children[0].onclick();
+  assert.equal(lab.copied,completed.response);
+  assert.equal(controls[0].children[1].textContent,'Copied');
+  assert.equal(await lab.ui.showDurableChat({...completed,evidence:{warnings:['Synthetic evidence update']}}),true);
+  assert.deepEqual(assistant.children.filter(row=>row.className==='response-actions'),controls);
+  await controls[0].children[0].onclick();
+  assert.equal(lab.copied,completed.response);
   lab.element('prompt').value=prompts[1];
   await lab.element('form').onsubmit({preventDefault(){}});
   assert.equal(submitted.at(-1).conversation_id,'orion');

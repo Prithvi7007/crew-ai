@@ -34,6 +34,24 @@ class FakePorts:
 
 @unittest.skipIf(build is None,'LangGraph unavailable in SDK-only contract environment')
 class TestWorkflow(unittest.IsolatedAsyncioTestCase):
+    async def test_optional_run_ref_survives_approval_checkpoint(self):
+        from crew_core.contracts import RunRef, Scope
+        ref=RunRef(run_id='scope-test',scope=Scope(profile_id='primary',
+            project_id='personal',actor_id='fixture',permission_version='fixture-review'))
+        class ScopedPorts(FakePorts):
+            async def prepare(self):
+                return {**await super().prepare(),'run_ref_v1':ref.model_dump(mode='json')}
+        ports=ScopedPorts();saver=InMemorySaver()
+        config={'configurable':{'thread_id':'scope-test'}}
+        graph=build(ports,saver)
+        await graph.ainvoke({},config,durability='sync')
+        saved=(await graph.aget_state(config)).values
+        self.assertEqual(RunRef.model_validate(saved['run_ref_v1']),ref)
+        ports.approved=True
+        await build(ports,saver).ainvoke(Command(resume=True),config,durability='sync')
+        self.assertEqual(ports.dispatches,['1','2'])
+        self.assertEqual(RunRef.model_validate((await graph.aget_state(config)).values['run_ref_v1']),ref)
+
     async def test_interrupt_resume_does_not_replay_checkpointed_tool(self):
         ports=FakePorts()
         saver=InMemorySaver()

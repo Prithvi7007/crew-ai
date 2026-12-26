@@ -4,6 +4,12 @@
   const layout = document.querySelector('.layout');
   const sidebar = $('sidebar'), dialog = $('navigation-dialog'), toggle = $('sidebar-toggle');
   const mobile = matchMedia('(max-width: 800px)');
+  let appearanceStorage;
+  try { appearanceStorage=localStorage; } catch {}
+  globalThis.BaiTheme?.mount({document,control:$('appearance-theme'),
+    media:matchMedia('(prefers-color-scheme: dark)'),storage:appearanceStorage});
+  $('activity-open')?.addEventListener('click',()=>{closeNavigation();$('runs-open').click();});
+
   // Browser-local display preference; never modifies project or account settings.
   const transparency = $('reduce-transparency');
   if (transparency) {
@@ -69,6 +75,48 @@
   mobile.addEventListener('change', reconcile);
   $('chats-open').onclick = () => { closeNavigation(); $('prompt').focus(); };
   $('files-open').onclick = () => $('files-dialog').showModal();
+  // Popovers must stay above the actual composer, even when mobile controls
+  // wrap, a status message appears, or viewport height changes.
+  const composer=document.querySelector('.composer');
+  const measureComposer=()=>{
+    const clearance=Math.max(0,Math.ceil(innerHeight-composer.getBoundingClientRect().top));
+    document.documentElement.style.setProperty('--composer-clearance',clearance+'px');
+  };
+  if(typeof ResizeObserver==='function')new ResizeObserver(measureComposer).observe(composer);
+  addEventListener('resize',measureComposer);
+  measureComposer();
+
+  // The actual project checkbox is the single source of truth, including
+  // project restoration and submit locks. Mode changes never send messages.
+  function syncMode() {
+    const think=$('think');
+    for (const [id,value] of [['mode-standard',false],['mode-smart',true]]) {
+      $(id).setAttribute('aria-pressed',String(think.checked===value));
+      $(id).disabled=think.disabled;
+    }
+  }
+  $('think').addEventListener('change',syncMode);
+  for (const [id,value] of [['mode-standard',false],['mode-smart',true]]) {
+    $(id).addEventListener('click',()=>{
+      if($('think').disabled)return;
+      $('think').checked=value;
+      $('think').dispatchEvent(new Event('change',{bubbles:true}));
+    });
+  }
+  $('messages').addEventListener('click',event=>{
+    const action=event.target.closest('.home-actions button');
+    if(!action || $('prompt').disabled)return;
+    if(action.dataset.open==='files') {
+      if(!$('files-open').disabled)$('files-open').click();
+      return;
+    }
+    if(!$('prompt').value && action.dataset.prompt) {
+      $('prompt').value=action.dataset.prompt;
+      $('prompt').dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    $('prompt').focus();
+  });
+
   for(const id of ['project-dialog','plugin-dialog','runs-dialog','compare-dialog','memory-dialog','tasks-dialog'])$(id).addEventListener('close',()=>{
     if(mobile.matches && !dialog.open && document.activeElement===document.body)toggle.focus();
   });
@@ -83,12 +131,12 @@
     $('health-toggle').setAttribute('aria-label','Connection details: '+$('health-label').textContent+($('health-activity').hidden?'':' · '+$('health-activity').title));
   }
   globalThis.CrewShell = {
-    closeNavigation, refreshTools, connection,
+    closeNavigation, refreshTools, connection, syncMode,
     projectChanged(project) { $('workspace-name').textContent = project.name; refreshTools(); },
     filesChanged(count, busy) { countBadge('selected-files-count', count); $('files-open').disabled = busy; }
   };
   globalThis.bindDisclosureMenus(document);
-  reconcile(); refreshTools();
+  reconcile(); refreshTools(); syncMode();
   try { countBadge('selected-files-count',globalThis.CrewResearch?.snapshot().file_ids.length || 0); } catch {}
   connection($('dot').classList.contains('online'),$('connection').textContent);
   const project = globalThis.CrewWorkspace?.project;

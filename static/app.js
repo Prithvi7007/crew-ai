@@ -229,6 +229,21 @@ function updatePresentationNotice(row) {
 function renderTurnMarkdown(row,text,complete=true) {
   try{renderMarkdown(row.body,text,complete);row.markdownWarning=false;}
   catch{row.body.className='body';row.body.textContent=text;row.markdownWarning=true;}
+  if(!row.copyResponse){
+    const actions=document.createElement('div');actions.className='response-actions';
+    const copy=document.createElement('button');copy.type='button';copy.textContent='Copy response';
+    copy.setAttribute('aria-label','Copy response');
+    const receipt=document.createElement('span');receipt.setAttribute('role','status');
+    copy.onclick=async()=>{
+      try{await navigator.clipboard.writeText(row.answerText);receipt.textContent='Copied';}
+      catch{receipt.textContent='Could not copy. Select the response text instead.';}
+    };
+    actions.append(copy,receipt);row.body.after(actions);
+    row.copyResponse={actions,receipt};
+  }
+  if(row.answerText!==text)row.copyResponse.receipt.textContent='';
+  row.answerText=text;
+  row.copyResponse.actions.hidden=!complete || !text.trim();
   updatePresentationNotice(row);
 }
 function renderTurnEvidence(row,evidence) {
@@ -285,7 +300,7 @@ function turn(role, text = '') {
   element.className = `turn ${role}`;
   const label = document.createElement('div');
   label.className = 'role';
-  label.textContent = role === 'user' ? 'You' : 'CREW AI';
+  label.textContent = role === 'user' ? 'You' : 'BAI';
   const body = document.createElement('div');
   body.className = 'body';
   element.append(label,body);
@@ -481,7 +496,7 @@ async function pollHealth() {
     connected = false;
     $('connection').textContent = 'Gateway unavailable';
     $('health-summary').textContent = 'Gateway unavailable · connection status unknown';
-    $('health-detail').textContent = 'Cannot reach CREW AI. Your draft and displayed history are kept. Automatic checks will retry.';
+    $('health-detail').textContent = 'Cannot reach BAI. Your draft and displayed history are kept. Automatic checks will retry.';
     $('activity-count').textContent = 'Activity unknown';$('health-activity').hidden=true;
     connectionControls();
   } finally {
@@ -543,6 +558,7 @@ function setBusy(value) {
   $('stop').hidden = !value;
   $('history-search').disabled = value;
   for (const name of ['new', 'model', 'context', 'think', 'retry']) $(name).disabled = value;
+  globalThis.CrewShell?.syncMode();
   updateToolbar();
 }
 let submitting = false;
@@ -756,7 +772,7 @@ globalThis.CrewChatUI = {
     }
     const evidenceKey=JSON.stringify(run.evidence || {});
     if(durableView.evidenceKey!==evidenceKey){
-      for(const child of [...output.element.children].slice(1))if(child!==output.body && !child.classList.contains('write-proposal-evidence') && !child.classList.contains('work-activity'))child.remove();
+      for(const child of [...output.element.children].slice(1))if(child!==output.body && child!==output.copyResponse?.actions && !child.classList.contains('write-proposal-evidence') && !child.classList.contains('work-activity'))child.remove();
       renderTurnEvidence(output,run.evidence || {});durableView.evidenceKey=evidenceKey;
     } else {
       try{globalThis.CrewResearch?.refreshApprovals(output.element);}

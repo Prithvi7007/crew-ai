@@ -375,3 +375,52 @@ def test_new_v2_workspace_defaults_to_summary_without_rewriting_saved_policy(tmp
         monkeypatch.setenv('CREW_ENGINE','v2')
         workspace_store.schema(c)
         assert workspace_store.project(c)['settings']['context_mode']=='strict'
+
+
+def test_v1_turn_acceptance_binds_existing_v2_run_and_is_idempotent(client,monkeypatch):
+    """The compatibility route must not create a second run or duplicate work."""
+    import v1_migrations
+    import workspace_store
+    monkeypatch.setenv('CREW_ENGINE','v2')
+    c,_=client
+    p=project(c,'BAI ingress fixture')
+    body={'request_key':'BAI acceptance fixture','chat':chat(
+        p,execution_engine='v2',tool_mode='off')}
+    first=c.post('/api/runs',json=body)
+    assert first.status_code==200,first.text
+    run=first.json()['id']
+    second=c.post('/api/runs',json=body)
+    assert second.status_code==200 and second.json()['id']==run
+    changed=c.post('/api/runs',json={**body,'chat':{**body['chat'],'content':'Changed input'}})
+    assert changed.status_code==409
+    with closing(a.db()) as db:
+        scope=workspace_store.host_v1_scope(db,p,a.USERNAME)
+        accepted=v1_migrations.accepted_ref(db,scope,run)
+        assert accepted is not None and accepted.run_id==run
+        assert db.execute("SELECT count(*) FROM analysis_runs WHERE project_id=?",(p,)).fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM bai_turn_requests WHERE project_id=?",(p,)).fetchone()[0]==1
+        events=v1_migrations.read_events(db,accepted.scope,run)
+        assert [(e.seq,e.type) for e in events]==[(1,'run.accepted')]
+        assert all('Forecast synthetic attendance' not in e.safe_summary for e in events)
+
+
+def test_v1_stale_conversation_ref_fails_runtime_preflight_without_provider(client):
+    from fastapi import HTTPException
+    from engine_v2 import runtime
+    from task_state import conversation_version
+    c,calls=client
+    p=project(c,'Versioned context fixture')
+    with closing(a.db()) as db,db:
+        db.execute("INSERT INTO conversations VALUES ('versioned','Fixture','fixture',1)")
+        a.workspace_store.attach(db,'conversation','versioned',p)
+        db.execute("INSERT INTO messages(conversation_id,role,content) VALUES ('versioned','user','Initial')")
+        expected=conversation_version(db,p,'versioned')
+    req=a.Chat.model_validate(chat(p,conversation_id='versioned',execution_engine='v2'))
+    plan={'files':[],'history_through':expected}
+    runtime.validate_files(vars(a),req,plan)
+    with closing(a.db()) as db,db:
+        db.execute("INSERT INTO messages(conversation_id,role,content) VALUES ('versioned','user','Correction')")
+    with pytest.raises(HTTPException) as exc:
+        runtime.validate_files(vars(a),req,plan)
+    assert exc.value.status_code==409
+    assert calls==[]

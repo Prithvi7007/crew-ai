@@ -317,25 +317,39 @@
   }
   function renderConnector(container, serverId, rows) {
     const reviewed=rows.filter(row=>row.status==='reviewed').length;
-    const availableRows=rows.filter(row=>['unreviewed','review_required','revoked'].includes(row.status) && validReview(row));
+    const availableRows=new Set(rows.filter(row=>['unreviewed','review_required','revoked'].includes(row.status) && validReview(row)));
     container.append(node('p', `${reviewed} of ${rows.length} tools reviewed`, 'connector-count'));
     const details=node('details',undefined,'engine-v2-disclosure');
-    details.append(node('summary',availableRows.length ? `Review tools · ${availableRows.length} need review` : 'Manage tool access'));
+    details.append(node('summary',availableRows.size ? `Review tools · ${availableRows.size} need review` : 'Manage tool access'));
     const checks=[];
     for (const row of rows) {
       const item=card(row.tool_name || 'Unnamed tool', row.risk === 'read' ? 'Read-only' : row.risk === 'approval_required' ? 'Approval for every operation' : 'Unknown risk · cannot grant', row.status);
       if (row.description) item.append(node('p', row.description));
-      if (availableRows.includes(row)) {
+      if (availableRows.has(row)) {
         const label=node('label',undefined,'connector-checkbox'), check=node('input');check.type='checkbox';
         check.setAttribute('aria-label','Select '+row.tool_name+' for review');
         label.append(check,node('span','Grant this tool'));checks.push({row,check});item.append(label);
         check.onchange=()=>updateBatch();
       }
       const advanced=node('details',undefined,'engine-v2-disclosure');
-      advanced.append(node('summary','Exact schema and revisions'),facts([
-        ['Exact tool alias',row.tool_alias],['Schema SHA-256',row.schema_digest],['Connector revision',row.connector_revision],['Grant revision',row.grant_revision],['Risk',row.risk]
-      ]));
-      if(row.input_schema && typeof row.input_schema==='object')advanced.append(jsonBlock(format(row.input_schema),'Exact tool input schema'));
+      const advancedSummary=node('summary','Exact schema and revisions');
+      advanced.append(advancedSummary);
+      // The catalog can contain hundreds of large schemas. Keep the exact
+      // advanced data available on demand, not serialized/rendered in every
+      // closed disclosure. Native details preserves keyboard and focus behavior.
+      advanced.addEventListener('toggle',()=>{
+        if(advanced.open){
+          if(advanced.children.length>1)return;
+          const fragment=document.createDocumentFragment();
+          fragment.append(facts([
+            ['Exact tool alias',row.tool_alias],['Schema SHA-256',row.schema_digest],['Connector revision',row.connector_revision],['Grant revision',row.grant_revision],['Risk',row.risk]
+          ]));
+          if(row.input_schema && typeof row.input_schema==='object')fragment.append(jsonBlock(format(row.input_schema),'Exact tool input schema'));
+          advanced.append(fragment);
+        }else{
+          while(advanced.lastElementChild!==advancedSummary)advanced.lastElementChild.remove();
+        }
+      });
       item.append(advanced);
       if (['reviewed','review_required','unavailable'].includes(row.status) && known(row.grant_revision))
         item.append(action('Revoke access',true,()=>reviewTool(row,'revoke')));
