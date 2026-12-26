@@ -71,7 +71,7 @@ def install(app,gateway):
     async def catalog(project_id:str|None=None):
         runtime.require_enabled()
         from .connectors import open_catalogs
-        from .registry import index_catalogs
+        from .registry import index_catalogs, review_state
         from .migration import collect_legacy_reads, collect_legacy_writes, preview
         import mcp_registry,mcp_direct,mcp_write
         with closing(db()) as c:
@@ -84,11 +84,9 @@ def install(app,gateway):
                 tools=[]
                 for key,(tool,rev) in live.items():
                     g=grants.pop(key,None)
-                    state='unreviewed' if g is None else 'revoked' if not g.review.active else (
-                        'reviewed' if (g.review.schema_digest,g.connector_revision,g.review.risk)==(tool.schema_digest,rev,tool.risk)
-                        else 'review_required')
+                    state,risk=review_state(tool,rev,g)
                     tools.append({'server_id':tool.server_id,'tool_name':tool.name,'tool_alias':tool.alias,'description':tool.description,
-                       'input_schema':tool.input_schema,'risk':tool.risk,'schema_digest':tool.schema_digest,
+                       'input_schema':tool.input_schema,'risk':risk,'schema_digest':tool.schema_digest,
                        'connector_revision':rev,'grant_revision':g.review.revision if g else None,'status':state,'live':True})
                 for g in grants.values():
                     if mcp_direct.bridge_tool(g.review.tool_name):continue
