@@ -58,6 +58,45 @@ class RegistryTests(unittest.TestCase):
         view = available(self.db, "a", [])
         self.assertTrue(any(d.name == "read" for d in view.diagnostics))
 
+    def test_review_projection_matches_runtime_for_overrides_and_drift(self):
+        from engine_v2.registry import available, review_state
+        from engine_v2.authorization import authorize
+
+        status = self.unknown
+        bound = self.store.review(self.db, project_id="a", server_id=status.server_id,
+                                  tool_name=status.name, connector_revision="epoch",
+                                  schema_digest=status.schema_digest, risk="read",
+                                  risk_override="read")
+        self.assertEqual(status.risk, "approval_required")
+        self.assertEqual(review_state(status, "epoch", bound), ("reviewed", "read"))
+        offered = available(self.db, "a", [self.snapshot]).tools
+        self.assertEqual([(g.tool.name, g.grant.risk) for g in offered], [(status.name, "read")])
+        self.assertEqual(authorize(status, bound.review, {}, project_id="a",
+                                   operation_id="one").status, "read_allowed")
+
+        for changed, revision in [
+            (status, "stale"),
+            (replace(status, schema_digest="b"*64), "epoch"),
+            (replace(status, annotations={"destructiveHint": True}), "epoch"),
+            (replace(status, annotations={"readOnlyHint": "true"}), "epoch"),
+        ]:
+            with self.subTest(changed=changed.annotations, revision=revision):
+                self.assertEqual(review_state(changed, revision, bound),
+                                 ("review_required", "approval_required"))
+        self.assertEqual(review_state(status, "epoch", None), ("unreviewed", "approval_required"))
+        self.assertEqual(available(self.db, "b", [self.snapshot]).tools, ())
+        revoked = self.store.revoke(self.db, "a", status.server_id, status.name, bound.review.revision)
+        self.assertEqual(review_state(status, "epoch", revoked), ("revoked", "approval_required"))
+        self.assertEqual(available(self.db, "a", [self.snapshot]).tools, ())
+
+        strict = self.store.review(self.db, project_id="a", server_id=self.read.server_id,
+                                   tool_name=self.read.name, connector_revision="epoch",
+                                   schema_digest=self.read.schema_digest, risk="approval_required",
+                                   risk_override="approval_required")
+        self.assertEqual(review_state(self.read, "epoch", strict), ("reviewed", "approval_required"))
+        self.assertEqual([(g.tool.name, g.grant.risk) for g in available(self.db, "a", [self.snapshot]).tools],
+                         [(self.read.name, "approval_required")])
+
     def test_approval_required_tool_only_offered_after_exact_review(self):
         from engine_v2.registry import available
         self.reviewed(self.unknown)
