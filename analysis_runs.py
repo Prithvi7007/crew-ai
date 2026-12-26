@@ -80,7 +80,13 @@ class Runs:
                 result['events']=[{'seq':r['seq'],**json.loads(r['payload'])} for r in c.execute(
                     'SELECT seq,payload FROM analysis_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(identifier,after))]
             progress=c.execute("SELECT json_extract(payload,'$.step'),seq FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='workflow' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
-            result['progress']=progress[0] if progress else None
+            # Finalization commits the saved answer and terminal state before
+            # the asynchronous workflow event buffer necessarily flushes.
+            # Use the authoritative commit for the stable completion milestone;
+            # never invent a durable event or move the client's event cursor.
+            committed=(row['state']=='completed' and c.execute(
+                'SELECT 1 FROM run_commits WHERE run_id=?',(identifier,)).fetchone() is not None)
+            result['progress']='Saving response and memory' if committed else progress[0] if progress else None
             # Project-scoped, durable public milestones; no model thought text,
             # arguments, raw provider output or prompt content.
             activity=c.execute("""SELECT seq,json_extract(payload,'$.step') AS step
@@ -89,7 +95,7 @@ class Runs:
             result['activity']=[{'seq':r['seq'],'step':r['step']} for r in reversed(activity)
                                 if isinstance(r['step'],str)]
             observed=c.execute("SELECT payload,seq FROM analysis_events WHERE run_id=? AND json_extract(payload,'$.type')='model_progress' ORDER BY seq DESC LIMIT 1",(identifier,)).fetchone()
-            result['model_progress']=json.loads(observed[0]) if observed and (not progress or observed[1]>progress[1]) else None
+            result['model_progress']=json.loads(observed[0]) if row['state'] not in TERMINAL and observed and (not progress or observed[1]>progress[1]) else None
             result['last_seq']=c.execute('SELECT COALESCE(MAX(seq),0) FROM analysis_events WHERE run_id=?',(identifier,)).fetchone()[0]
             return result
 

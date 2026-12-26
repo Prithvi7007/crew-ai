@@ -54,6 +54,40 @@ def test_graph_runs_python_once_records_receipt_and_saves_memory_evidence(client
     assert c.post('/api/runs/'+run['id']+'/resume').status_code==409
     with closing(a.db()) as db:assert db.execute('SELECT count(*) FROM tool_operations').fetchone()[0]==1
 
+
+@pytest.mark.parametrize('engine',['v1','v2'])
+def test_committed_run_never_projects_stale_generation_before_event_flush(client,engine):
+    # Reproduce the actual commit/stream-buffer race without timing or model calls.
+    from engine_v2.workflow import VERSION as V2_VERSION
+    c,calls,ran,_,_=client
+    rid='committed-before-flush';cid='committed-conversation'
+    plan={'workflow_version':w.VERSION} if engine=='v1' else {'engine':'v2','workflow_version':V2_VERSION}
+    metrics=json.dumps({'tokens':10})
+    with closing(a.db()) as db,db:
+        db.execute('INSERT INTO conversations VALUES (?,?,?,?)',(cid,'Synthetic','fixture',0))
+        mid=db.execute("INSERT INTO messages(conversation_id,role,content) VALUES (?,'assistant','verified answer')",(cid,)).lastrowid
+        db.execute("INSERT INTO analysis_runs(id,request_key,fingerprint,project_id,request_json,plan_json,state,conversation_id,created,updated,application_revision) VALUES (?,?,?,?,?,?,'running',?,0,0,?)",
+                   (rid,rid,'fixture','personal',a.Chat(model='fixture',content='Synthetic').model_dump_json(),json.dumps(plan),cid,a.REVISION))
+        events=[{'type':'workflow','step':'Generating response'},{'type':'model_progress','stage':'generating'}]
+        db.executemany('INSERT INTO analysis_events VALUES (?,?,?)',[(rid,i,json.dumps(e)) for i,e in enumerate(events,1)])
+    active=c.get('/api/runs/'+rid).json()
+    assert active['progress']=='Generating response' and active['model_progress']['stage']=='generating'
+    with closing(a.db()) as db,db:
+        db.execute('INSERT INTO run_commits VALUES (?,?,?,?)',(rid,cid,mid,metrics))
+        db.execute("UPDATE analysis_runs SET state='completed',response='verified answer',metrics_json=? WHERE id=?",(metrics,rid))
+    # The final workflow event intentionally has not yet been flushed.
+    for compact in (False,True):
+        data=c.get('/api/runs/'+rid,params={'compact':compact}).json()
+        assert data['state']=='completed' and data['progress']=='Saving response and memory'
+        assert data['model_progress'] is None and data['metrics']['tokens']==10
+        assert data['activity']==[{'seq':1,'step':'Generating response'}] and data['last_seq']==2
+        assert data['response']=='verified answer'
+    with closing(a.db()) as db,db:
+        db.execute('INSERT INTO analysis_events VALUES (?,?,?)',(rid,3,json.dumps({'type':'workflow','step':'Saving response and memory'})))
+    final=c.get('/api/runs/'+rid).json()
+    assert final['progress']=='Saving response and memory' and final['last_seq']==3
+    assert not calls and not ran
+
 def test_bad_arguments_are_repaired_without_dispatching_invalid_code(client):
     c,calls,ran,_,control=client;control['mode']='repair';run=wait(c,submit(c,python=True))
     assert ran==['print(42)'] and len(calls)==3
