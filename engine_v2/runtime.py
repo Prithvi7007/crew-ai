@@ -658,9 +658,25 @@ class Ports:
                 return self.record(state,name,{**result,'operation_id':op},message)
             policy,provider_review=self.provider_review(c,binding)
             if provider_review:payload['provider_review']=provider_review
+            # A durable backend monitor is a proposal, not an authority. A
+            # changed/removed reviewed provider contract must block it even if
+            # the ordinary tool grant would otherwise still allow an approval.
+            scheduled=pending.get('monitor') or {}
+            monitor_policy=scheduled.get('provider_policy')
+            if monitor_policy and (not provider_review or provider_review.get('role')!='status'
+                    or provider_review.get('policy_sha256')!=monitor_policy
+                    or scheduled.get('server')!=sid or args!={'id':scheduled.get('job_id')}):
+                return message({'error':'Reviewed provider monitor contract changed; no call was made.'})
             exact=state.get('explicit_operation') or {}
-            if exact.get('provider_review') and exact['provider_review']!=provider_review:
-                return message({'error':'Reviewed provider contract changed; no call was made.'})
+            expected=exact.get('provider_review')
+            if expected and expected!=provider_review:
+                # Only a backend-generated status for the same approved
+                # submission policy may extend an exact submit. It still
+                # passes the ordinary argument, grant, and approval checks.
+                same_monitor=(monitor_policy and expected.get('role')=='submit'
+                              and expected.get('policy_sha256')==monitor_policy)
+                if not same_monitor:
+                    return message({'error':'Reviewed provider contract changed; no call was made.'})
             cached=agent_ledger.prior_read(c,self.run_id,payload)
             if cached:
                 current=self.view(c).tools
@@ -693,6 +709,10 @@ class Ports:
             if not match or (match.tool.schema_digest,match.connection_revision,match.grant.revision)!=(
                     binding['schema_digest'],binding['connector_revision'],binding['grant_revision']):
                 return message({'error':'Tool grant, connection, or schema changed; review again.'})
+            if monitor_policy:
+                _,current_review=self.provider_review(c,binding)
+                if current_review!=provider_review:
+                    return message({'error':'Reviewed provider monitor contract changed; no call was made.'})
             row=approval_store.get(c,self.run_id,self.project,op)
             if not row and match.grant.risk=='approval_required':
                 argument_error=operations.proposal_argument_error(
@@ -830,9 +850,12 @@ class Ports:
                     scope=workspace_store.host_v1_scope(c,self.project,self.b['USERNAME'])
                     policies=provider_exports.current_contracts(scope,tools)
                     policy=next((p for p in policies if canonical_digest(p)==job['provider_policy']),None)
-                    # Do not silently promote an approval-required status to read.
+                    # Both read and approval-required status are proposals
+                    # through the original dispatcher. Never reclassify risk.
                     granted=next((g for g in tools if policy and policy['status']['risk']=='read'
                         and provider_exports.grant_key(g)==policy['status']),None)
+                    if not granted:
+                        granted=provider_exports.approval_status_monitor(c,scope,self.run_id,tools,sid,job,policies=policies)
                     status_args={'id':jid}
                 else:granted=operations.monitor_tool(tools,sid)
             if not granted:
@@ -848,10 +871,21 @@ class Ports:
             monitors[key]={**info,'polls':count}
             get_stream_writer()({'type':'workflow','step':'Monitoring acknowledged provider job '+jid})
             if getattr(self,'lease',None):self.lease.park()
-            await asyncio.sleep(min(8,1+max(0,now-info['started'])/10))
+            # Do not immediately request repeated approvals for a pending
+            # observation. The first proposal is prompt; later polls are paced
+            # using wall time, without acquiring the shared inference slot.
+            delay=(min(30,15+max(0,now-info['started'])/20) if count>1 and granted.grant.risk=='approval_required'
+                   else min(8,1+max(0,now-info['started'])/10))
+            await asyncio.sleep(min(delay,max(0,window-(time.time()-info['started']))))
+            if time.time()-info['started']>=window:
+                monitors[key]={**info,'stopped':'monitor window elapsed; provider job may still run'}
+                evidence={**evidence,'warnings':[*evidence.get('warnings',[]),'Job '+jid+' still active when monitoring window elapsed.']}
+                continue
+            monitor={'key':key,'server':sid,'job_id':jid}
+            if job.get('provider_policy'):monitor['provider_policy']=job['provider_policy']
             return {'job_monitors':monitors,'evidence':evidence,
                 'offered':{**state.get('offered',{}),alias:binding},
-                'pending':[{'operation_id':op,'call':native,'monitor':{'key':key,'server':sid,'job_id':jid}}],
+                'pending':[{'operation_id':op,'call':native,'monitor':monitor}],
                 'messages':state['messages']+[{'role':'assistant','content':'','tool_calls':[native]}]}
         return {'job_monitors':monitors,'evidence':evidence}
 

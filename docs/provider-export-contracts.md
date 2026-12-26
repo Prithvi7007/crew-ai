@@ -45,10 +45,19 @@ credential ownership is separate from granting MCP tools. Never synthesize
 a binding from a display label, model text, or a provider's self-description.
 
 The enrollment cannot confer access or change risk. The status tool may
-auto-poll only if it already has a current explicitly reviewed read grant.
-Otherwise the ordinary exact operation approval still applies. Any binding
-change or permission change invalidates new acquisition. Remove the row or
-unset the configuration to disable new acquisitions.
+auto-execute only if it already has a current explicitly reviewed read grant.
+For an approval-required status, the backend may **propose** the exact same-job
+status after verifying the current private policy, project scope, schema and
+the same run's durable completed approved submission. Each poll requires a
+new ordinary exact operation approval and atomic claim; no approval is reused
+and no grant is promoted to read. Do not ask the model to poll while an owned
+provider job is pending: the backend parks the inference lease, paces successive
+status proposals, and stops on a terminal observation, failed/rejected status,
+changed review or elapsed monitoring window. The original submit is never
+replayed. A status-only observation does not authorize this approval-required
+monitor. A changed or removed binding is rechecked before proposal and dispatch.
+Any binding or permission change invalidates new acquisition. Remove the row
+or unset the configuration to disable new acquisitions.
 
 ## Custody and failure behavior
 

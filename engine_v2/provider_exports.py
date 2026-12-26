@@ -241,6 +241,45 @@ def _proof(conn,scope,run,row,raw,args):
     except (KeyError,TypeError,ValueError,RecursionError,UnicodeError):return False
 
 
+def approval_status_monitor(conn,scope,run_id,granted,server,job,*,policies=None):
+    """Propose (never authorize) a same-run enrolled status with its original risk.
+
+    The job ID must come from a completed, exact-approved durable submission.
+    A provider review and project grant must both still match. A status-only
+    observation, stale checkpoint, or arbitrary model-supplied ID is insufficient.
+    """
+    try:
+        jid=job.get('id');op=job.get('provider_submit_op')
+        if (not isinstance(jid,str) or not ID.fullmatch(jid) or not isinstance(op,str) or not op
+                or job.get('state') not in operations.ACTIVE or job.get('provider_conflict')):
+            return None
+        from v1_migrations import accepted_ref
+        accepted=accepted_ref(conn,scope,run_id)
+        if not accepted or accepted.scope!=scope:return None
+        matches=[p for p in current_contracts(scope,granted,policies)
+                 if canonical_digest(p)==job.get('provider_policy') and p['status']['server_id']==server
+                 and p['status']['risk']=='approval_required']
+        if len(matches)!=1:return None
+        policy=matches[0]
+        candidates=[g for g in granted if grant_key(g)==policy['status']]
+        if len(candidates)!=1:return None
+        from .catalog import schema_validator
+        try:
+            if not schema_validator(candidates[0].tool.input_schema).is_valid({'id':jid}):return None
+        except Exception:return None
+        row=conn.execute("SELECT operation,state,payload_sha256,result_json FROM tool_operations WHERE run_id=? AND operation=?",
+                         (run_id,op)).fetchone()
+        raw=_raw(row) if row else None
+        if not raw or raw_key(raw) not in policy['submit']:return None
+        if raw.get('provider_review')!=review_marker(policy,raw_key(raw)):return None
+        snapshot=typed_snapshot(raw)
+        if not snapshot or snapshot['id']!=jid or snapshot['provider_role']!='submit' or not _proof(conn,scope,run_id,row,raw,None):
+            return None
+        return candidates[0]
+    except (LookupError,TypeError,ValueError,AttributeError,RecursionError,UnicodeError):
+        return None
+
+
 @dataclass(frozen=True)
 class Admission:
     policy: dict

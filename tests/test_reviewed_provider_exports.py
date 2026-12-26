@@ -249,6 +249,58 @@ class ProviderExports(unittest.IsolatedAsyncioTestCase):
         g[1].grant.revision='changed';self.assertEqual(ex.current_contracts(self.scope,g,(self.policy,)),())
         self.assertEqual(ex.current_contracts(self.scope.model_copy(update={'actor_id':'other'}),g,(self.policy,)),())
 
+    def monitor_fixture(self):
+        def granted(b):
+            schema={'type':'object','properties':{'id':{'type':'string'}},'required':['id']} if b==self.status else {'type':'object'}
+            return SimpleNamespace(tool=SimpleNamespace(server_id=b['server_id'],name=b['tool_name'],schema_digest=b['schema_digest'],input_schema=schema),
+                connection_revision=b['connector_revision'],grant=SimpleNamespace(active=True,risk=b['risk'],revision=b['grant_revision'],project_id='personal'))
+        g=[granted(self.submit),granted(self.status)]
+        raw=self.start()
+        evidence={'tool_receipts':[{**raw,'operation_id':'submit-op','status':'provider_acknowledged','label':'M1'}]}
+        job=operations.jobs(evidence)[('provider',self.job)]
+        return g,job
+
+    def monitor(self,g,job,scope=None,run='run',policies=None):
+        fn=getattr(ex,'approval_status_monitor',None)
+        self.assertTrue(callable(fn),'The reviewed approval-preserving monitor selector is missing')
+        return fn(self.c,scope or self.scope,run,g,'provider',job,policies=(self.policy,) if policies is None else policies)
+
+    def test_approval_status_monitor_preserves_exact_grant_and_job(self):
+        g,job=self.monitor_fixture()
+        self.assertIs(self.monitor(g,job),g[1])
+        self.assertEqual(g[1].grant.risk,'approval_required')
+        pending=self.complete('status-pending',state='pending')
+        sub=self.c.execute("SELECT result_json FROM tool_operations WHERE run_id='run' AND operation='submit-op'").fetchone()[0]
+        evidence={'tool_receipts':[{**json.loads(sub),'operation_id':'submit-op','status':'provider_acknowledged','label':'M1'},
+                {**pending,'operation_id':'status-pending','status':'provider_acknowledged','label':'M2'}]}
+        self.assertIs(self.monitor(g,operations.jobs(evidence)[('provider',self.job)]),g[1])
+
+    def test_approval_status_monitor_refuses_no_submit_or_wrong_job(self):
+        g,job=self.monitor_fixture()
+        for altered in ({**job,'provider_submit_op':None},{**job,'id':'task-other'},{**job,'state':'completed'},{**job,'provider_submit_op':'other'},
+                        {**job,'provider_policy':'f'*64},{**job,'provider_conflict':True}):
+            self.assertIsNone(self.monitor(g,altered))
+        self.assertIsNone(self.monitor(g,job,run='other-run'))
+
+    def test_approval_status_monitor_refuses_changed_scope_grant_and_policy(self):
+        g,job=self.monitor_fixture()
+        self.assertIsNone(self.monitor(g,job,scope=self.scope.model_copy(update={'permission_version':'changed'})))
+        self.assertIsNone(self.monitor(g,job,scope=self.scope.model_copy(update={'actor_id':'different-owner'})))
+        self.assertIsNone(self.monitor(g,job,policies=()))
+        self.assertIsNone(self.monitor(g+[g[1]],job))
+        self.assertIsNone(self.monitor(g,job,policies=({**self.policy,'review_revision':'changed'},)))
+        g[1].grant.revision='changed'
+        self.assertIsNone(self.monitor(g,job))
+
+    def test_approval_status_monitor_refuses_unproven_submit_and_bad_schema(self):
+        g,job=self.monitor_fixture()
+        g[1].tool.input_schema={'type':'object','properties':{'wrong':{'type':'string'}},'required':['wrong']}
+        self.assertIsNone(self.monitor(g,job))
+        g[1].tool.input_schema={'type':'object','properties':{'id':{'type':'string'}},'required':['id']}
+        # The same in-memory state is insufficient after durable evidence disappears.
+        with self.c:self.c.execute("DELETE FROM tool_operations WHERE run_id='run' AND operation='submit-op'")
+        self.assertIsNone(self.monitor(g,job))
+
     async def test_authenticated_opaque_export_requires_review_and_exact_job_receipts(self):
         self.path='/exports/users/synthetic/Quarterly%20review-81.pptx'
         self.policy['identity_rule']='authenticated_status_path'
