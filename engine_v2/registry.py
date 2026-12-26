@@ -77,6 +77,27 @@ def index_catalogs(snapshots: list[ConnectorCatalog]):
     return result, diagnostics
 
 
+def review_state(tool: ToolRecord, revision: str, bound: grant_store.BoundGrant | None) -> tuple[str, str]:
+    """Project the same review/risk used by runtime exposure, without changing grants.
+
+    A reviewed override is effective only for an active exact schema and connector
+    binding and only when the live risk classifier accepts it. Otherwise present
+    the raw discovery risk for a new explicit review.
+    """
+    if bound is None:
+        return "unreviewed", tool.risk
+    grant = bound.review
+    if not grant.active:
+        return "revoked", tool.risk
+    if (grant.server_id, grant.tool_name, grant.schema_digest, bound.connector_revision) != (
+            tool.server_id, tool.name, tool.schema_digest, revision):
+        return "review_required", tool.risk
+    effective = classify_risk(tool.annotations, grant.risk_override)
+    if grant.risk != effective:
+        return "review_required", tool.risk
+    return "reviewed", effective
+
+
 def available(db, project_id: str, snapshots: list[ConnectorCatalog]) -> RegistryView:
     """One current project-grant query; never a substitute for dispatch recheck."""
     live, diagnostics = index_catalogs(snapshots)
@@ -84,10 +105,10 @@ def available(db, project_id: str, snapshots: list[ConnectorCatalog]) -> Registr
     tools = []
     for key, (tool, revision) in live.items():
         bound = grants.get(key)
-        if not bound or not bound.review.active:
+        state, _ = review_state(tool, revision, bound)
+        if state in ("unreviewed", "revoked"):
             diagnostics.append(RegistryDiagnostic(*key, "no active project review"))
-        elif (bound.connector_revision != revision or bound.review.schema_digest != tool.schema_digest
-              or bound.review.risk != classify_risk(tool.annotations, bound.review.risk_override)):
+        elif state != "reviewed":
             diagnostics.append(RegistryDiagnostic(*key, "connection, schema or risk changed; review required"))
         else:
             tools.append(GrantedTool(tool, bound.review, revision))

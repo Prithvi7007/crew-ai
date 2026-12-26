@@ -84,6 +84,50 @@ class OperatorTests(unittest.TestCase):
 
     @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('mcp','jsonschema','referencing')),
                          'Optional Engine V2 connector SDK unavailable in this offline runner')
+    def test_catalog_projects_exact_reviewed_risk_without_granting_other_tools(self):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+        from engine_v2.catalog import normalize_catalog
+        from engine_v2.registry import ConnectorCatalog,index_catalogs,available
+        from engine_v2 import connectors,grant_store
+
+        catalog=normalize_catalog('direct-test',[
+            {'name':'status','inputSchema':{'type':'object'}},
+            {'name':'submit','inputSchema':{'type':'object'}},
+            {'name':'destructive','inputSchema':{'type':'object'},'annotations':{'destructiveHint':True}},
+            {'name':'fresh','inputSchema':{'type':'object'}},
+        ])
+        snapshot=ConnectorCatalog('direct-test','connection',catalog,{t.name:'a'*64 for t in catalog.tools})
+        live,_=index_catalogs([snapshot])
+        with closing(self.db()) as c,c:
+            for name,risk,override in [('status','read','read'),('submit','approval_required',None),
+                                       ('destructive','read','read')]:
+                tool,revision=live[('direct-test',name)]
+                grant_store.review(c,project_id='personal',server_id=tool.server_id,tool_name=tool.name,
+                                   schema_digest=tool.schema_digest,connector_revision=revision,
+                                   risk=risk,risk_override=override)
+        @asynccontextmanager
+        async def manager(ids=None):
+            yield SimpleNamespace(snapshots=[snapshot],diagnostics=[],skill_connector_keys={})
+
+        def get(project):
+            reply=self.client.get('/api/engine-v2/catalog',params={'project_id':project},headers=self.headers)
+            self.assertEqual(reply.status_code,200,reply.text)
+            return {r['tool_name']:(r['status'],r['risk']) for r in reply.json()['tools']}
+
+        with patch.object(connectors,'open_catalogs',side_effect=manager):
+            self.assertEqual(get('personal'),{'status':('reviewed','read'),
+                'submit':('reviewed','approval_required'),'destructive':('review_required','approval_required'),
+                'fresh':('unreviewed','approval_required')})
+            self.assertTrue(all(row==('unreviewed','approval_required') for row in get(self.other).values()))
+        with closing(self.db()) as c:
+            self.assertEqual({g.tool.name:g.grant.risk for g in available(c,'personal',[snapshot]).tools},
+                             {'status':'read','submit':'approval_required'})
+            self.assertEqual(grant_store.list_grants(c,self.other),[])
+
+
+    @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('mcp','jsonschema','referencing')),
+                         'Optional Engine V2 connector SDK unavailable in this offline runner')
     def test_explicit_batch_review_atomic_and_project_scoped(self):
         from contextlib import asynccontextmanager
         from engine_v2.catalog import normalize_catalog
