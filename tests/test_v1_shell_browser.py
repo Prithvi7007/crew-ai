@@ -301,6 +301,9 @@ def test_product_home_layout_has_task_cards_and_visible_composer(browser_page,th
             card.scroll_into_view_if_needed()
             assert card.evaluate("""el=>{const r=el.getBoundingClientRect(),m=document.querySelector('#messages').getBoundingClientRect();return r.height>=64 && r.top>=m.top-1 && r.bottom<=m.bottom+1}""")
         page.locator("#messages").evaluate("el=>el.scrollTop=0")
+        expect(page.locator("#jump-to-bottom")).not_to_be_visible()
+        if width<=380 and height<=620:
+            assert cards.first.evaluate("""el => el.getBoundingClientRect().bottom <= document.querySelector('#messages').getBoundingClientRect().bottom+1""")
     page.screenshot(path=str(review/f"bai-product-{theme}-{width}.png"),animations="disabled")
     cards.first.click()
     expect(page.locator("#prompt")).to_have_value("Research ")

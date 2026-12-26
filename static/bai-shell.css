@@ -202,8 +202,8 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
   #sidebar {padding:24px 16px 16px}
   #chat-main:has(#messages>.welcome) #messages {flex:0 1 auto;margin-top:auto;display:block;overflow:auto;padding-block:28px 12px}
   #chat-main:has(#messages>.welcome) .composer {margin-bottom:auto;padding-top:12px;padding-bottom:36px}
-  #chat-main:has(#messages>.welcome) .jump-row {display:none}
 }
+#chat-main:has(#messages>.welcome) .jump-row {display:none}
 .brand-wordmark {display:flex;flex-direction:column;line-height:1.1;gap:5px}
 #sidebar .new {justify-content:center;min-height:48px;box-shadow:0 4px 12px rgb(0 0 0 / 10%)}
 #sidebar .workspace-actions {padding-top:12px;gap:3px}
@@ -271,6 +271,15 @@ body {font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont
  .welcome-identity {margin-bottom:10px}
  .welcome h1 {font-size:29px;letter-spacing:-1px}
  .home-actions button {min-height:64px;padding-block:9px}
+}
+/* The smallest short screens need room for the cards, not duplicate copy. */
+@media(max-width:380px) and (max-height:620px) {
+  #chat-main:has(#messages>.welcome) #messages {padding-top:12px}
+  .welcome {padding-top:0}
+  .welcome-identity {gap:8px;font-size:16px;margin-bottom:9px}
+  .welcome-identity .welcome-mark {width:28px;height:28px;font-size:16px;border-radius:8px}
+  .welcome h1 {font-size:26px;letter-spacing:-.9px;margin-bottom:12px}
+  .welcome p.welcome-description {display:none}
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after {scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important} }
 
